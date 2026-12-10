@@ -537,7 +537,7 @@ def _main(argv=None):
     helps = {"reaches": "everything that depends on the targets, grouped by entry classification",
              "siblings": "code related to a symbol: class hierarchy, the same method in sibling classes, shared resources, co-callers",
              "writers": "code that writes a table, a column (`table.column`) or a stored property `Type.prop`",
-             "readers": "code that reads a table, a column (`table.column`) or a stored property `Type.prop`",
+             "readers": "code that reads a table, a column (`table.column`), a stored property `Type.prop` or a constant / enum case `Class::NAME`",
              "impact": "callers of a method up to their entry points (reverse walk), overrides listed apart",
              "stats": "node / edge counts of a graph DB",
              "node": "one node's details and its incoming / outgoing edges",
@@ -999,9 +999,11 @@ def _main(argv=None):
         groups = Q.access(st, a.spec, a.cmd, a.connection)
         rows = [r for g in groups for r in g["rows"]]
         if a.json:
-            print(json.dumps(rows, indent=1)); return
+            amb = Q.const_ambiguity(st, groups)
+            print(json.dumps({"status": "ambiguous", "spec": a.spec, "candidates": amb} if amb else rows, indent=1)); return
         if not rows:
-            print(Q.explain_no_connection(st, a.spec, a.connection, a.cmd) if a.connection else Q.explain_no_writers(st, a.spec, a.cmd))
+            print(Q.const_notice(st, a.spec, a.cmd, groups)
+                  or (Q.explain_no_connection(st, a.spec, a.connection, a.cmd) if a.connection else Q.explain_no_writers(st, a.spec, a.cmd)))
             return
         print("\n".join(Q.render_access(groups)))
         verb = "write" if a.cmd == "writers" else "read"

@@ -494,7 +494,7 @@ def _resolve_direct_one(st: GraphStore, spec: str) -> list[str]:
     spec = spec.lstrip("\\")
     if "::" in spec:
         rows = st.q("SELECT id FROM nodes WHERE kind='method' AND (fqn=? OR fqn LIKE ?)", (spec, "%\\" + spec))
-        return [r["id"] for r in rows]
+        return [r["id"] for r in rows] or const_nodes(st, spec)
     rows = st.q("SELECT id, fqn FROM nodes WHERE kind IN ('class','interface','trait','enum') AND (fqn=? OR fqn LIKE ?)", (spec, "%\\" + spec))
     out = []
     for r in rows:
@@ -1629,6 +1629,9 @@ def impact(st: GraphStore, spec: str, min_conf="heuristic", platform: str | None
 # point at data nodes, so following them never widens the walk above the first code hop
 DATA_USE = ["CONNECTS_TO", "USES_CONNECTION", "READS_TABLE", "WRITES_TABLE", "MAPS_TO_TABLE", "READS_COLUMN", "WRITES_COLUMN"]
 DATA_TARGET = ("external:", "connection:", "table:", "column:")
+# a constant / enum case: the code that reads it (READS_CONST; the older USES_VALUE of the other languages) counts as its callers
+CONST_TARGET = ("constant:", "enum_case:")
+CONST_READS = ["READS_CONST", "USES_VALUE"]
 
 
 def impact_connections(st: GraphStore, targets: list[str]) -> list[dict]:
@@ -1703,6 +1706,8 @@ def _impact(st: GraphStore, spec: str, min_conf: str, platform: str | None) -> d
     kinds = CALL_LIKE + DATA_USE if any(t.startswith(DATA_TARGET) for t in targets) else CALL_LIKE
     if any(t.startswith("i18n:") for t in targets):
         kinds = kinds + ["USES_I18N"]   # the components / pages showing a translation key are its callers (#182)
+    if any(t.startswith(CONST_TARGET) for t in targets):
+        kinds = kinds + CONST_READS      # a constant's readers are its callers
     si = _has_class_target(targets)
     rel = override_relations(st, targets, min_conf)
     below = override_seeds(st, spec, targets, min_conf)
@@ -1851,6 +1856,130 @@ def prop_access(st: GraphStore, spec: str, kind: str) -> list[dict]:
     return out
 
 
+CONST_KINDS = ("constant", "enum_case")
+
+
+def _ns_suffix(name: str) -> str:
+    """LIKE pattern (ESCAPE '\\') for a fqn that ends in `\\name`: a name at a namespace boundary."""
+    return "%" + _like("\\") + _like(name)
+
+
+def _const_ancestors(st: GraphStore, cls_ids: list[str]) -> list[str]:
+    """The classes / interfaces / traits above `cls_ids` (EXTENDS, IMPLEMENTS, USES_TRAIT), nearest first."""
+    seen, queue, out = set(cls_ids), list(cls_ids), []
+    while queue:
+        cur = queue.pop(0)
+        for r in st.q("SELECT dst FROM edges WHERE src=? AND kind IN ('EXTENDS','IMPLEMENTS','USES_TRAIT')", (cur,)):
+            if r["dst"] not in seen:
+                seen.add(r["dst"])
+                out.append(r["dst"])
+                queue.append(r["dst"])
+    return out
+
+
+def const_nodes(st: GraphStore, spec: str) -> list[str]:
+    """Constant / enum case nodes a spec names: a node id (`constant:App\\M\\Batch::KIND`), `Class::NAME` (short class, FQN,
+    or a subclass that inherits NAME), `Kind.Opening` / `MAX` (TypeScript, Python...: the fqn or its tail) or a bare `NAME`
+    (every constant of that name: the caller lists the candidates when there are several)."""
+    spec = spec.strip().lstrip("\\")
+    if spec.startswith(CONST_TARGET):
+        return [r["id"] for r in st.q("SELECT id FROM nodes WHERE id=?", (spec,))]
+    if not re.fullmatch(r"[\\\w$.:#/@-]+", spec):
+        return []
+    kq = ",".join("?" * len(CONST_KINDS))
+    if "::" in spec:
+        rows = st.q(f"SELECT id FROM nodes WHERE kind IN ({kq}) AND (fqn=? OR fqn LIKE ? ESCAPE '\\') ORDER BY id",
+                    (*CONST_KINDS, spec, _ns_suffix(spec)))
+        if rows:
+            return [r["id"] for r in rows]
+        cls, _, name = spec.rpartition("::")     # `Child::NAME`, NAME declared on an ancestor
+        cids = [r["id"] for r in st.q("SELECT id FROM nodes WHERE kind IN ('class','interface','trait','enum') "
+                                      "AND (fqn=? OR fqn LIKE ? ESCAPE '\\')", (cls, _ns_suffix(cls)))]
+        for a in _const_ancestors(st, cids):
+            hit = st.q(f"SELECT id FROM nodes WHERE kind IN ({kq}) AND fqn=?", (*CONST_KINDS, f"{a.split(':', 1)[1]}::{name}"))
+            if hit:
+                return [hit[0]["id"]]
+        return []
+    if "." in spec and "\\" not in spec:
+        rows = st.q(f"SELECT id FROM nodes WHERE kind IN ({kq}) AND (fqn=? OR fqn LIKE ? ESCAPE '\\' OR fqn LIKE ? ESCAPE '\\') ORDER BY id",
+                    (*CONST_KINDS, spec, "%." + _like(spec), "%#" + _like(spec)))
+        return [r["id"] for r in rows]
+    if re.fullmatch(r"[A-Za-z_$][\w$]*", spec):
+        return [r["id"] for r in st.q(f"SELECT id FROM nodes WHERE kind IN ({kq}) AND name=? ORDER BY id", (*CONST_KINDS, spec))]
+    return []
+
+
+def const_access(st: GraphStore, ids: list[str]) -> list[dict]:
+    """Read sites of constant / enum case nodes `ids`: READS_CONST, and the older USES_VALUE other languages record (one row
+    per reader and line); test readers (TEST_USES with attrs.orig = the kind) come last with `test: True`."""
+    if not ids:
+        return []
+    q = ",".join("?" * len(ids))
+    rows = st.q(f"""SELECT e.src, e.kind, e.dst, e.file, e.line, e.confidence, e.attrs, n.module, n.fqn, n.kind AS src_kind
+                    FROM edges e JOIN nodes n ON n.id = e.src
+                    WHERE e.dst IN ({q}) AND (e.kind IN ('READS_CONST', 'USES_VALUE')
+                          OR (e.kind = 'TEST_USES' AND (e.attrs LIKE '%"orig": "READS_CONST"%' OR e.attrs LIKE '%"orig": "USES_VALUE"%')))
+                    ORDER BY e.kind IN ('TEST_USES'), n.module, n.fqn, e.line, e.kind <> 'READS_CONST'""", tuple(ids))
+    ents = entry_info(st, list({r["src"] for r in rows}))
+    out, seen = [], set()
+    for r in rows:
+        d = dict(r)
+        d["attrs"] = json.loads(d["attrs"] or "{}")
+        d["test"] = r["kind"] == "TEST_USES"
+        key = (d["src"], d["dst"], d["line"], d["test"])
+        if key in seen:                 # READS_CONST first: the older USES_VALUE twin of the same read is dropped
+            continue
+        seen.add(key)
+        d["kind"] = "READS_CONST" if not d["test"] else d["kind"]
+        d["entry_kinds"] = {k: v[0] for k, v in ents.get(r["src"], {}).items()}
+        out.append(d)
+    return out
+
+
+def const_candidates(st: GraphStore, ids: list[str]) -> list[dict]:
+    """`[{id, kind, file, line, readers}]` for an ambiguous constant spec."""
+    out = []
+    for i in ids:
+        n = st.node(i)
+        rd = {r["src"] for r in const_access(st, [i]) if not r["test"]}
+        out.append({"id": i, "kind": n["kind"] if n else "?", "file": n["file"] if n else None,
+                    "line": n["line"] if n else None, "readers": len(rd)})
+    return out
+
+
+def const_ambiguity(st: GraphStore, groups: list[dict]) -> list[dict] | None:
+    """The candidates of a constant spec that named several constants (`KIND_OPENING` on two classes), when nothing else
+    answered: `[{id, kind, file, line, readers}]`; else None."""
+    if any(g["rows"] for g in groups):
+        return None
+    for g in groups:
+        if g["target_kind"] == "constant" and len(g.get("ids") or ()) > 1:
+            return const_candidates(st, g["ids"])
+    return None
+
+
+def const_notice(st: GraphStore, spec: str, what: str, groups: list[dict]) -> str | None:
+    """Text for a `readers` / `writers` spec that named constants but has no rows to list: several matches (the candidates,
+    with their reader counts), a constant nothing reads, or `writers` of a constant. None when it is something else."""
+    if any(g["rows"] for g in groups):
+        return None
+    cands = const_ambiguity(st, groups)
+    if cands:
+        out = [f"{len(cands)} constants match {spec!r}; name one as Class::NAME or by id:"]
+        out += [f"  {c['id']}  [{c['kind']}]  {c['file']}:{c['line']}  {c['readers']} reader{'' if c['readers'] == 1 else 's'}" for c in cands]
+        return "\n".join(out)
+    for g in groups:
+        if g["target_kind"] == "constant" and len(g.get("ids") or ()) == 1:
+            n = st.node(g["ids"][0])
+            where = f"{n['file']}:{n['line']}" if n and n["file"] else "no source location"
+            if what == "writers":
+                return (f"{g['ids'][0]} is a constant (declared at {where}): nothing writes it. "
+                        f"`readers {spec}` lists who reads it.")
+            return (f"no readers recorded for constant {g['ids'][0]} (declared at {where}). It may be unused, read "
+                    f"through a dynamic class name (`$class::NAME`, `constant('X::NAME')`), or only in code cg does not index.")
+    return None
+
+
 def _bare_spec(spec: str) -> tuple[str, str | None]:
     """`(name, forced kind)`: `table:X` -> (X, 'table'), `column:t.c` -> (t.c, 'column'), anything else -> (spec, None)."""
     spec = spec.strip()
@@ -1874,6 +2003,10 @@ def access_targets(st: GraphStore, spec: str) -> list[dict]:
         fids = prop_fields(st, spec)
         if fids:
             out.append({"target_kind": "property", "ids": fids, "name": spec})
+    if forced is None:
+        cids = const_nodes(st, spec)
+        if cids:
+            out.append({"target_kind": "constant", "ids": cids, "name": spec})
     if forced in (None, "table") and name and _node_or_edge(st, f"table:{name}"):
         out.append({"target_kind": "table", "id": f"table:{name}", "name": name})
     if forced in (None, "column") and "." in name and _node_or_edge(st, f"column:{name}"):
@@ -1909,7 +2042,13 @@ def access(st: GraphStore, spec: str, what: str, connection: str | None = None) 
     for t in targets:
         tk, name = t["target_kind"], t["name"]
         tag = f"{tk} {name}: " if multi else ""
-        if tk == "property":
+        if tk == "constant":
+            rows = const_access(st, t["ids"]) if what == "readers" and len(t["ids"]) == 1 else []
+            for r in rows:
+                r["target_kind"], r["group"] = "constant", "constant"
+            groups.append({"target_kind": tk, "group": "constant", "label": f"constant {name}" if multi else None, "rows": rows,
+                           "ids": t["ids"]})
+        elif tk == "property":
             rows = prop_access(st, spec, "READS_PROP" if what == "readers" else "WRITES_PROP")
             for r in rows:
                 r["target_kind"], r["group"] = "property", "property"
@@ -1941,7 +2080,7 @@ def access(st: GraphStore, spec: str, what: str, connection: str | None = None) 
     if connection:
         for g in groups:
             g["rows"] = [r for r in g["rows"] if r.get("connection") == connection]
-    return [g for g in groups if g["rows"]]
+    return [g for g in groups if g["rows"] or g["target_kind"] == "constant"]    # an empty constant group still carries its ids
 
 
 def readers(st: GraphStore, spec: str, connection: str | None = None) -> list[dict]:
@@ -1960,6 +2099,8 @@ def render_access(groups: list[dict], limit: int | None = None) -> list[str]:
     (table-level writes, mentions, per-column reads, or every group when several targets match) gets an indented header."""
     out, n = [], 0
     for g in groups:
+        if not g["rows"]:
+            continue
         ind = "  " if g["label"] else ""
         if g["label"]:
             out.append(g["label"] + ":")

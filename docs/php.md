@@ -23,6 +23,10 @@ A plain `= v` is a write. These are writes with `via`, plus the read the walk re
 reads for model attributes and relations are unchanged, so every other edge stays the same. This was checked on koel
 and laravel.io.
 
+## Constants
+
+Class constants, enum cases and global constants (`define('NAME', ...)`, `const NAME = ...`) are nodes. `READS_CONST` edges (attr `how`: `class`, `typed`, `global`, `name`) link each reader, with its line, to the constant it reads: `Foo::BAR`, `\Ns\Foo::BAR`, an imported alias, `self::`, `static::`, `parent::`, inherited and interface constants, `Status::Paid` (and `->value`), `$typed::BAR`, and a global constant by its bare name (the namespaced one first, then the global one). The reader is the enclosing method or function; a read in a property default, a constant or enum case value, or an attribute argument belongs to the class, and one in a parameter default or a method attribute to the method. `resolved` when the class resolves; `heuristic` when it does not, only if exactly one project constant has that name. The older `USES_VALUE` edge is still recorded next to it. `cg readers StockBatch::KIND_OPENING` lists the readers ([CLI](cli.md#constant-readers)).
+
 ## Column writes by mass assignment (#177)
 
 `$book->update($request->validated())`, `Book::create($data)`, `$book->fill(...)`, `new Book($data)` followed by `save()` and a query-builder `->update($data)` write columns whose names are not in the call. cg takes the keys from the request array the argument carries and records `WRITES_COLUMN` at `resolved`, so `cg writers books.age_rating` and `cg routes --reaches books.age_rating` list the route that writes the column.

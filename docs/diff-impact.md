@@ -61,6 +61,10 @@ Line numbers are matched on the side of the diff the graph was built from: the o
 base (the usual review case), the new side when it is at the head or unknown. An insertion inside a function
 counts as a change to that function; an insertion between two functions changes neither.
 
+## Constants
+
+When a changed line is a constant or enum case (`const KIND_OPENING = 'opening';`), its readers are its callers: each reader of `READS_CONST` (or, in other languages, `USES_VALUE`) is listed under callers with `(reads const)` in place of its kind, at the line of the read (JSON: `edge`: `READS_CONST`, `reads_const`: true). Changing a constant's value shows every reader, including class-level ones (a property default, another constant). `--overlay` and the stale marks work as for other callers.
+
 ## Stale marks
 
 Each caller, callee, test or client hit whose file changed between the graph's commit and the head (the working

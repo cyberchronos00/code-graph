@@ -99,6 +99,7 @@ class PhpClass:
     methods: dict  # lower name -> PhpFunc
     cases: list = field(default_factory=list)    # PHP 8.1 enum cases (#84)
     attributes: list = field(default_factory=list)  # PHP 8 attributes on the class, with literal arguments
+    cfacts: list = field(default_factory=list)   # class-level constant reads: property defaults, constant / case values, attributes
 
 
 class ResolveCtx:
@@ -157,7 +158,8 @@ class PhpProgram:
                 pc = PhpClass(fqcn=c["fqcn"], kind=c["kind"], file=f, line=c["line"], end_line=c["end_line"], doc=c.get("doc"),
                               extends=c["extends"], implements=c["implements"], traits=c["traits"], abstract=c.get("abstract", False),
                               props={p["name"]: p for p in c["props"]}, consts=c["consts"], methods={},
-                              cases=c.get("cases") or [], attributes=c.get("attributes") or [])
+                              cases=c.get("cases") or [], attributes=c.get("attributes") or [],
+                              cfacts=c.get("cfacts") or [])
                 for m in c["methods"]:
                     fn = PhpFunc(id=f"method:{pc.fqcn}::{m['name']}", name=m["name"], cls=pc.fqcn, file=f, line=m["line"],
                                  end_line=m["end_line"], doc=m.get("doc"), params=m["params"], returns=m["returns"], facts=m["facts"],
@@ -433,6 +435,78 @@ class PhpProgram:
         for s in self.scripts.values():
             b.add_node("script", s.file, name=s.file, file=s.file, line=1, module=module_of(s.file), lang="php",
                        attrs={"test": True} if is_test_path(s.file) else {})
+        self._emit_global_consts()
+
+    def _emit_global_consts(self):
+        """Global constants: `define('NAME', ...)` and file-level `const NAME = ...` (namespaced: `App\\NAME`) become
+        `constant:` nodes (attrs.global); also the name index READS_CONST's heuristic fallback uses."""
+        b = self.b
+        self.gconsts: dict[str, str] = {}
+        for fn in self.all_funcs:
+            for f in fn.facts:
+                if f.get("t") != "gconst" or not f.get("n"):
+                    continue
+                n = f["n"]
+                vid = b.add_node("constant", n, name=n.split("\\")[-1], fqn=n, file=fn.file, line=f.get("line"),
+                                 module=module_of(fn.file), lang="php", attrs={"global": True, **({"define": True} if f.get("define") else {})})
+                self.gconsts[n.lower()] = vid
+                if fn.id.startswith("script:"):
+                    b.add_edge(fn.id, vid, "CONTAINS", fn.file, f.get("line"), EXACT)
+        by_name = defaultdict(set)
+        for c in self.classes.values():
+            if c.fqcn in self.test_classes:
+                continue
+            for kind, vals in (("enum_case", c.cases), ("constant", c.consts)):
+                for v in vals:
+                    by_name[v["name"]].add(f"{kind}:{c.fqcn}::{v['name']}")
+        for n, vid in self.gconsts.items():
+            by_name[n.split("\\")[-1]].add(vid)
+        self._const_names = by_name
+
+    def _read_const(self, src: str, file: str, line, vid: str | None, how: str, conf: str = RESOLVED):
+        """READS_CONST `src` -> constant / enum case `vid` at `line` (recorded next to the older USES_VALUE edge, which stays)."""
+        if vid and self.b.has(vid):
+            self.stats["const_reads"] += 1
+            self.b.add_edge(src, vid, "READS_CONST", file, line, conf, how=how)
+            return True
+        return False
+
+    def _const_guess(self, src: str, file: str, line, name: str):
+        """A `Foo::BAR` whose class is not in the project, or `$x::BAR` whose class is unknown: the one project constant
+        or enum case named BAR, as a heuristic edge; nothing when the name is ambiguous or absent."""
+        ids = self._const_names.get(name) or ()
+        if len(ids) == 1 and self._read_const(src, file, line, next(iter(ids)), "name", HEURISTIC):
+            self.stats["const_reads_heuristic"] += 1
+        else:
+            self.stats["const_reads_unresolved"] += 1
+
+    def _classref_const(self, src: str, file: str, f: dict):
+        """READS_CONST for a `Class::NAME` fact: the class resolves (self / static / parent / imported alias / FQN) and declares
+        or inherits NAME -> resolved; the class is not in the project -> heuristic by unique name."""
+        name = f.get("const")
+        if not name or name == "class":
+            return
+        c = self.cls(f["class"])
+        if c:
+            self._read_const(src, file, f.get("line"), self.value_of(c.fqcn, name), "class")
+        else:
+            self._const_guess(src, file, f.get("line"), name)
+
+    def _emit_class_consts(self):
+        """Constant reads at class level (property defaults, constant and enum case values, attribute arguments): the edge
+        starts at the class, interface, trait or enum."""
+        for c in self.classes.values():
+            for f in c.cfacts:
+                if f.get("t") == "classref" and f.get("class"):
+                    self._classref_const(f"{c.kind}:{c.fqcn}", c.file, f)
+                elif f.get("t") == "constref":
+                    self._gconst_read(f"{c.kind}:{c.fqcn}", c.file, f)
+
+    def _gconst_read(self, src: str, file: str, f: dict):
+        for key in (f.get("ns"), f.get("n")):
+            vid = self.gconsts.get((key or "").lower())
+            if vid and self._read_const(src, file, f.get("line"), vid, "global"):
+                return
 
     @staticmethod
     def _is_stored(p: dict | None) -> bool:
@@ -514,6 +588,7 @@ class PhpProgram:
         # test code: calls / instantiations / class refs plus the test-only handlers; framework handlers (columns,
         # bindings, schedules, listeners...) never run on tests, so a test cannot add facts to the application graph
         self._emit_refs(self.test_funcs, self.test_fact_handlers)
+        self._emit_class_consts()
 
     def _emit_refs(self, funcs, handlers):
         b = self.b
@@ -550,6 +625,17 @@ class PhpProgram:
                         vid = self.value_of(c.fqcn, f.get("const"))
                         if vid:
                             b.add_edge(fn.id, vid, "USES_VALUE", fn.file, line, EXACT)
+                    self._classref_const(fn.id, fn.file, f)
+                elif t == "cdyn":
+                    types = [x for x in ctx.type_of(f.get("recv")) if self.cls(x)] if f.get("recv") else []
+                    hit = [self.value_of(x, f.get("const")) for x in types]
+                    if any(hit):
+                        for vid in dict.fromkeys(h for h in hit if h):
+                            self._read_const(fn.id, fn.file, line, vid, "typed")
+                    elif not types:
+                        self._const_guess(fn.id, fn.file, line, f.get("const"))
+                elif t == "constref":
+                    self._gconst_read(fn.id, fn.file, f)
                 for h in handlers:
                     h(self, fn, f, ctx)
             b.current_gate = None

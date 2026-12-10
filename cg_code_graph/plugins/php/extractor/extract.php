@@ -254,6 +254,10 @@ function walkNode(Node $node, Ctx $c, \PhpParser\NameContext $nc): void {
         addFact($c, ['t' => 'call', 'kind' => 'static', 'class' => resolveSpecial(nameStr($node->class), $c), 'm' => nameStr($node->name), 'args' => argsDesc($node->args, $c), 'parentcall' => (nameStr($node->class) === 'parent')], $node);
     } elseif ($node instanceof Expr\FuncCall) {
         addFact($c, ['t' => 'call', 'kind' => 'func', 'n' => nameStr($node->name), 'args' => argsDesc($node->args, $c)], $node);
+        if ($node->name instanceof Node\Name && strtolower($node->name->toString()) === 'define' && isset($node->args[0])
+            && $node->args[0] instanceof Node\Arg && $node->args[0]->value instanceof Scalar\String_) {
+            addFact($c, ['t' => 'gconst', 'n' => ltrim($node->args[0]->value->value, '\\'), 'define' => true], $node);
+        }
     } elseif ($node instanceof Expr\New_) {
         $cls = ($node->class instanceof Stmt\Class_) ? null : resolveSpecial(nameStr($node->class), $c);
         addFact($c, ['t' => 'new', 'class' => $cls, 'args' => argsDesc($node->args, $c)], $node);
@@ -264,6 +268,22 @@ function walkNode(Node $node, Ctx $c, \PhpParser\NameContext $nc): void {
     } elseif ($node instanceof Expr\ClassConstFetch) {
         $cls = resolveSpecial(nameStr($node->class), $c);
         if ($cls) addFact($c, ['t' => 'classref', 'class' => $cls, 'const' => nameStr($node->name)], $node);
+        elseif ($node->class instanceof Expr && $node->name instanceof Node\Identifier && $node->name->toString() !== 'class') {
+            // `$batch::KIND_OPENING`, `$this->kind::X`: the class is an expression; the Python side types it (#READS_CONST)
+            addFact($c, ['t' => 'cdyn', 'recv' => desc($node->class, $c), 'const' => $node->name->toString()], $node);
+        }
+    } elseif ($node instanceof Expr\ConstFetch) {
+        // a global constant read (`LIMIT`, `\App\LIMIT`, `use const App\LIMIT`): `ns` is the namespaced candidate PHP tries first
+        $cn = $node->name->toString();
+        if (!in_array(strtolower($cn), ['true', 'false', 'null'], true) && !str_starts_with($cn, '__')) {
+            $nsn = $node->name->getAttribute('namespacedName');
+            addFact($c, ['t' => 'constref', 'n' => ltrim($cn, '\\'), 'ns' => $nsn ? $nsn->toString() : null], $node);
+        }
+    } elseif ($node instanceof Stmt\Const_) {
+        foreach ($node->consts as $k) {
+            $nsn = $k->namespacedName ?? null;
+            addFact($c, ['t' => 'gconst', 'n' => $nsn ? $nsn->toString() : $k->name->toString()], $k);
+        }
     } elseif ($node instanceof Stmt\Return_ && $node->expr) {
         addFact($c, ['t' => 'return', 'expr' => desc($node->expr, $c)], $node);
     }
@@ -349,6 +369,12 @@ function funcLike($fn, Ctx $c, \PhpParser\NameContext $nc, ?string $doc): array 
         walk($p->default, $c, $nc);
         for ($i = $lo; $i < count($c->facts); $i++) $c->facts[$i]['default_arg'] = $p->var->name;
     }
+    // `#[Attr(Foo::BAR)]` on the function-like: constant reads, marked `attr`
+    if (!empty($fn->attrGroups)) {
+        $lo = count($c->facts);
+        walk($fn->attrGroups, $c, $nc);
+        for ($i = $lo; $i < count($c->facts); $i++) $c->facts[$i]['attr'] = true;
+    }
     return ['params' => $params, 'returns' => $returns, 'returns_nullable' => $nullable, 'facts' => $c->facts, 'skel' => $skel];
 }
 
@@ -366,6 +392,14 @@ function classLike(Stmt\ClassLike $cl, Ctx $c, \PhpParser\NameContext $nc, strin
     $docProps = [];
     if ($cdoc && preg_match_all('/@property(?:-read|-write)?\s+(\S+)\s+\$(\w+)/', $cdoc, $mm, PREG_SET_ORDER)) {
         foreach ($mm as $m) $docProps[] = ['name' => $m[2], 'types' => docTypes($m[1], $nc), 'src' => 'doc'];
+    }
+    // class-level constant reads: property defaults, constant values, enum case values, attribute arguments
+    $cc = new Ctx(); $cc->class = $fq; $cc->parent = $c->parent;
+    walk($cl->attrGroups, $cc, $nc);
+    foreach ($cl->stmts as $s) {
+        if ($s instanceof Stmt\Property) { walk($s->attrGroups, $cc, $nc); foreach ($s->props as $p) if ($p->default) walk($p->default, $cc, $nc); }
+        elseif ($s instanceof Stmt\ClassConst) { walk($s->attrGroups, $cc, $nc); foreach ($s->consts as $k) walk($k->value, $cc, $nc); }
+        elseif ($s instanceof Stmt\EnumCase) { walk($s->attrGroups, $cc, $nc); if ($s->expr) walk($s->expr, $cc, $nc); }
     }
     foreach ($cl->stmts as $s) {
         if ($s instanceof Stmt\TraitUse) {
@@ -399,7 +433,7 @@ function classLike(Stmt\ClassLike $cl, Ctx $c, \PhpParser\NameContext $nc, strin
     $abstract = $cl instanceof Stmt\Class_ ? $cl->isAbstract() : false;
     return ['kind' => $kind, 'fqcn' => $fq, 'extends' => $extends, 'implements' => $impl, 'traits' => $traits, 'abstract' => $abstract,
         'line' => $cl->getStartLine(), 'end_line' => $cl->getEndLine(), 'doc' => $cdoc, 'props' => $props, 'consts' => $consts, 'cases' => $cases,
-        'attributes' => attrArgs($cl->attrGroups), 'methods' => $methods];
+        'cfacts' => $cc->facts, 'attributes' => attrArgs($cl->attrGroups), 'methods' => $methods];
 }
 
 /** PHP 8 attributes with literal arguments (route attributes, and any other attribute the framework layer reads). */

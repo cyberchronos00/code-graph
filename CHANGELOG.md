@@ -8,6 +8,20 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-11
+
+### Added
+- `READS_CONST` edges (PHP): who reads a class constant, enum case or global constant, with the line. Forms: `Foo::BAR`, `\Ns\Foo::BAR`, an imported alias, `self::` / `static::` / `parent::` (resolved to the right class, including inherited and interface constants), `Status::Paid` (also `->value`), `$typed::BAR`, and global `define()` / `const` constants (now nodes). Reads in property defaults, constant and enum case values and attribute arguments start at the class; parameter defaults and method attributes at the method. `resolved` when the class resolves, `heuristic` (unique name) when it does not. The older `USES_VALUE` edge is kept.
+- `cg readers Class::CONST` (also the FQN, a subclass that inherits it, a bare `NAME`, `Status::Paid`, a global constant). A bare name that matches several constants lists the candidates with reader counts. `writers` of a constant says nothing writes it. Also in the MCP `readers` tool, with `--overlay` and the stale marks.
+- `impact` of a constant lists its readers as callers; `diff-impact` shows them under callers as `(reads const)`, so changing a constant's value shows every reader.
+
+### Changed
+- `cg readers` / `writers` on an unread constant no longer fail with a traceback; they say nothing reads (or writes) it.
+
+### Not yet
+- A TypeScript-specific `READS_CONST`: `readers` serves TypeScript, Python, Kotlin and Swift constants from their existing `USES_VALUE` edges.
+- Dynamic reads (`constant('X::NAME')`, `$class::NAME` with an untyped `$class`) are heuristic by name only.
+
 ## [0.25.0] - 2026-12-11
 
 ### Added
@@ -1912,7 +1926,8 @@ First open-source release.
 - Fictional bookstore sample apps, an example plan, `scripts/reproduce.sh`, docs, MIT license, contributing guide
   and security policy.
 
-[Unreleased]: https://github.com/cyberchronos00/code-graph/compare/v0.25.0...HEAD
+[Unreleased]: https://github.com/cyberchronos00/code-graph/compare/v0.26.0...HEAD
+[0.26.0]: https://github.com/cyberchronos00/code-graph/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/cyberchronos00/code-graph/compare/v0.24.1...v0.25.0
 [0.24.1]: https://github.com/cyberchronos00/code-graph/compare/v0.24.0...v0.24.1
 [0.24.0]: https://github.com/cyberchronos00/code-graph/compare/v0.23.14...v0.24.0

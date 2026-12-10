@@ -813,6 +813,8 @@ def _prop_lines(rows: list, limit: int) -> list[str]:
         if a.get("variant_platforms"):        # one of a property's per-platform declarations (#219)
             ex = f"{ex} platforms={','.join(a['variant_platforms'])}".strip()
         ek = ",".join(sorted(r["entry_kinds"])) or "-"
+        if r.get("group") == "constant":          # a constant read: say how sure the binding is
+            ex = f"({r['confidence']}) {ex}".strip()
         out.append(f"  {'[test] ' if r.get('test') else ''}{r['fqn']}  @{os.path.basename(r['file'] or '?')}:{r['line']}"
                    f"  {ex}  entries: {ek}")
     if len(rows) > limit:
@@ -878,20 +880,23 @@ def _access_text(st, spec: str, what: str, limit: int, connection: str | None = 
     groups = Q.access(st, spec, what, connection)
     rows = [r for g in groups for r in g["rows"]]
     if not rows:
-        return Q.explain_no_connection(st, spec, connection, what) if connection else Q.explain_no_writers(st, spec, what)
-    if all(g["target_kind"] == "property" for g in groups) and len(groups) == 1:
+        return Q.const_notice(st, spec, what, groups) or (
+            Q.explain_no_connection(st, spec, connection, what) if connection else Q.explain_no_writers(st, spec, what))
+    if all(g["target_kind"] in ("property", "constant") for g in groups) and len(groups) == 1:
         return _prop_text(st, spec, what, rows, limit)
     verb = "write" if what == "writers" else "read"
     kinds = "/".join(dict.fromkeys(g["target_kind"] for g in groups))
     out = [f"{kinds} {Q._bare_spec(spec)[0]}: {len(rows)} {verb} edges from {len({r['src'] for r in rows})} {what}"]
     left = limit
     for g in groups:
+        if not g["rows"]:
+            continue
         if left <= 0:
             out.append("… more groups not shown (raise limit)")
             break
         if g["label"]:
             out.append(g["label"] + ":")
-        if g["target_kind"] == "property":
+        if g["target_kind"] in ("property", "constant"):
             out += _prop_lines(g["rows"], left)
         elif g["target_kind"] == "table" and g["group"] == "table" and what == "writers":
             out += _table_writer_lines(g["rows"], left)
@@ -933,10 +938,13 @@ def lint_async_state(include_tests: bool = False, limit: int = 80, rules: str = 
 
 @tool
 def readers(prop: str, limit: int = 60, connection: str | None = None) -> str:
-    """Who reads a DB table, a column or a stored property. `prop` is `table`, `table:X`, `table.column` / `column:table.column`
+    """Who reads a DB table, a column, a stored property or a constant. `prop` is `table`, `table:X`, `table.column` / `column:table.column`
     (READS_TABLE / READS_COLUMN edges, grouped by column; heuristic string-literal MENTIONS_COLUMN matches come last and are
-    labelled) or `Type.prop` / `Class::$prop` (READS_PROP edges: Swift, Kotlin, Python, TypeScript, PHP). Each site with the
-    entry-point kinds that reach it; test code's property reads come last. An unknown spec lists what was tried, the table's
+    labelled), `Type.prop` / `Class::$prop` (READS_PROP edges: Swift, Kotlin, Python, TypeScript, PHP) or a constant / enum case
+    `Class::NAME`, `StockBatch::KIND_OPENING`, a bare `KIND_OPENING` or a global `LIMIT` (READS_CONST edges in PHP: self / static /
+    parent, imported aliases, enum cases, `->value`, class-level defaults and attributes; the older USES_VALUE edges of the other
+    languages; several matches list the candidates with reader counts). Each site with the
+    entry-point kinds that reach it; test code's reads come last. An unknown spec lists what was tried, the table's
     columns and close matches. A site on a database connection other than the default shows `conn=<name>`; `connection`
     keeps only the sites on that connection (no match lists the connections seen)."""
     st = _st()

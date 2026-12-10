@@ -394,6 +394,8 @@ def diff_impact(st, db: str, root, base: str, head: str | None = None, *, depth:
     for row, where in [(r, "site") for r in callers] + [(r, "def") for r in callees]:
         n = meta.get(row["id"]) or {}
         row["name"], row["kind"] = n.get("name") or Q.short_id(row["id"]), n.get("kind") or "?"
+        if where == "site" and row.get("edge") in ("READS_CONST", "USES_VALUE") and str(row["via"]).startswith(Q.CONST_TARGET):
+            row["reads_const"] = True       # the seed is a constant / enum case and this caller reads it
         if where == "def" and n.get("file"):
             row["file"], row["line"] = n["file"], n.get("line")
         else:
@@ -586,7 +588,8 @@ def render(res: dict) -> str:
             elif k in ("callers", "callees"):
                 hop = f"  hop {r['hop']}" if r["hop"] > 1 else ""
                 arrow = "->" if k == "callers" else "<-"
-                out.append(f"  {_loc(r)}  {r['name']}  ({r['kind']})  {arrow} {r['via']}{hop}{_st_tail(r)}")
+                kind = "reads const" if r.get("reads_const") else r["kind"]
+                out.append(f"  {_loc(r)}  {r['name']}  ({kind})  {arrow} {r['via']}{hop}{_st_tail(r)}")
             elif k == "tests":
                 extra = f", {r['tests']} tests" if r.get("tests", 1) > 1 else ""
                 out.append(f"  {_loc(r)}  {r['name']}  ({r['kind']}{extra})  -> {r['via']}{_st_tail(r)}")
