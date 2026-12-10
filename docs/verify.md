@@ -38,6 +38,12 @@ scope: app/Services/*
 |---|---|
 | `change: Symbol` | the PR changes that symbol (any spec `cg impact` takes) |
 | `add: Symbol` | the symbol exists at head and is not in the graph (or the PR changes it) |
+
+Symbols also match a Vue component's file name in either spelling (`StaffPanel`, `staff-panel`, `OrderDesk` for
+`order-desk.vue`, also through a Nuxt directory prefix such as `AdminOrderDesk`) and a `defineOptions({ name })` /
+`export default { name }` name. `test:` takes `Class::method`, `ClassName`, a test file (`test: e2e/foo.spec.ts`), and a
+Playwright / Vitest case by `file#title` (`test: e2e/foo.spec.ts#shows the list`, also `describe > test`) or a
+`file#prefix*` glob.
 | `writes: table.column` | a changed symbol, or code it calls, writes the column (`WRITES_COLUMN`) |
 | `route: METHOD /path` | the route exists at head; `route+auth:` also needs an auth middleware (`auth`, `can`, `sanctum`, `jwt`, `role`, `permission`, `verified`) |
 | `test: Class::method` | the test exists at head |

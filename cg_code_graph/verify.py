@@ -151,6 +151,18 @@ def test_ids(st, spec: str) -> tuple[list[str], str]:
     """Test cases a `test:` line names, and its form: `Class::method` (method), `ClassName` / `Ns\\ClassName` (any test
     method of that class: class) or `tests/path/File.php` (any test in that file: file)."""
     spec = spec.strip().strip("`")
+    m = re.fullmatch(r"(?P<file>[^#]+\.(?:spec|test|e2e-spec|e2e|cy)\.[cm]?[jt]sx?)#(?P<title>.+)", spec)
+    if m:       # `e2e/foo.spec.ts#some_title` (title may be a glob `prefix*`, or `describe > test`)
+        path = m["file"].lstrip("./").replace("%", "").replace("_", "\\_")
+        pat = m["title"].strip().replace("%", "\\%").replace("_", "\\_")
+        glob = "*" in pat
+        like = pat.replace("*", "%") if glob else "%" + pat + "%"
+        rows = st.q("SELECT id, name, file FROM nodes WHERE kind='test' AND (file=? OR file LIKE ?) AND "
+                    "(name LIKE ? ESCAPE '\\' OR id LIKE ? ESCAPE '\\') ORDER BY file, line",
+                    (path, "%/" + path, like, "%" + like))
+        t = m["title"].strip()
+        exact = [r["id"] for r in rows if not glob and (r["name"] == t or (r["name"] or "").endswith(" > " + t))]
+        return (exact or [r["id"] for r in rows]), "case"
     if "/" in spec or spec.endswith(_TEST_FILE_EXT):
         path = spec.lstrip("./")
         rows = st.q("SELECT id FROM nodes WHERE kind='test' AND (file=? OR file LIKE ?) ORDER BY file, line",
@@ -311,7 +323,7 @@ def verify(st: GraphStore, main_st: GraphStore, db: str, root, items: list[dict]
                 ids = [i for i in _resolve(cx, st, spec) if i.startswith("test:") or (st.node(i) or {})["kind"] in ("method", "function", "test")]
             if ids:
                 n = st.node(ids[0])
-                why = "test exists" if form == "method" else f"{len(ids)} test(s) in that {form}"
+                why = "test exists" if form in ("method", "case") else f"{len(ids)} test(s) in that {form}"
                 row.update(status="done", at=loc(n["file"], n["line"]) if n else None, why=why, tests=[_tid(i) for i in ids])
                 claimed.update(ids)
                 for i in ids:

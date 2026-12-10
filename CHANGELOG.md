@@ -8,6 +8,13 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.33.1] - 2026-12-11
+
+### Fixed
+- `cg verify` `test: e2e/foo.spec.ts#some_title` no longer says "no such test file at head": `test:` accepts `file#title` (the case title, or `describe > test`) and a `file#prefix*` glob. The Playwright / Vitest / Jest case nodes themselves were already indexed, also by the overlay.
+- A Vue component resolves by its file name in either spelling (`StaffPanel`, `staff-panel`, `OrderDesk` for `order-desk.vue`, with or without a Nuxt directory prefix) and by a `defineOptions({ name })` / `export default { name }` name, in verify `add:` / `change:` items and in `cg search` / `cg node` (CLI and MCP). Before, a new component showed in the overlay but `add: NewCard` said "not added".
+
+
 ## [0.33.0] - 2026-12-11
 
 ### Added

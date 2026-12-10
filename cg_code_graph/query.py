@@ -40,7 +40,11 @@ def resolve_targets(st: GraphStore, spec: str) -> list[str]:
     out = _resolve_direct(st, spec)
     if out:
         return out
-    return [i["method"] for i in inherited_targets(st, spec)]
+    out = [i["method"] for i in inherited_targets(st, spec)]
+    if out:
+        return out
+    from .vue_names import components_named      # `StaffPanel` / `staff-panel` / a declared component name
+    return components_named(st, spec)
 
 
 
@@ -2888,6 +2892,14 @@ def search(st: GraphStore, name: str, kind: str | None = None, limit: int = 20, 
             if low in nm.lower() or low in e["dst"].lower():
                 if not any(g["route"] == e["src"] for g in guards.get(nm, [])):
                     guards[nm].append({"route": e["src"], "file": e["file"], "line": e["line"], "via": "USES_MIDDLEWARE"})
+    if kind in (None, "component", "page", "layout") and re.fullmatch(r"[A-Za-z][\w-]*", name or ""):
+        have = {n["id"] for n in nodes}
+        from .vue_names import components_named
+        extra_ids = [i for i in components_named(st, name) if i not in have and i not in xn]
+        if extra_ids:
+            q2 = ",".join("?" * len(extra_ids))
+            nodes = ([with_generated(dict(r)) for r in st.q(
+                f"SELECT id, kind, file, line, attrs FROM nodes WHERE id IN ({q2})", tuple(extra_ids))] + nodes)[:limit]
     out = {"query": name, "kind": kind, "nodes": nodes, "guards": dict(sorted(guards.items()))}
     if platform:
         from .platforms import filter_info
