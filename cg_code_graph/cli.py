@@ -441,7 +441,7 @@ def _main(argv=None):
     p.add_argument("--unit-only", action="store_true", help="leave out UI / snapshot / screenshot tests")
     p.add_argument("--max-targets", type=int, default=200, help="walk at most N changed symbols (0: no cap)")
     p = sub.add_parser("diff-impact", usage="cg diff-impact <base> [<head>] --db DB [--root ROOT] [--depth N] [--limit N] "
-                                            "[--json] [--clients CLIENT_DB] [--no-tests] [--phpunit] [--overlay] [--siblings] "
+                                            "[--json] [--clients CLIENT_DB] [--no-tests] [--phpunit] [--overlay] [--siblings] [--siblings-limit N] "
                                             "[--min-confidence {heuristic,resolved,exact}]", help="review scope of a git diff from a prebuilt graph: changed symbols, their "
                                             "callers and callees, the tests and client call sites that reach them")
     p.add_argument("base", help="git revision the change is compared with (e.g. origin/main)")
@@ -464,6 +464,8 @@ def _main(argv=None):
                    help="add a `Siblings not changed` section: for each changed symbol, sibling code paths the diff did "
                    "not change (same method in sibling classes, other implementations / overrides, parallel code accessing "
                    "the same table or column). Default from .cg.yaml diff_impact.siblings; --no-siblings turns it off")
+    p.add_argument("--siblings-limit", type=int, default=None, metavar="N", help="at most N siblings, strongest first "
+                   "(default 10, .cg.yaml diff_impact.siblings_limit; 0: all)")
     p = sub.add_parser("parity", help="port gap report: types, functions, enum cases and constants of --db with no "
                                        "counterpart in --against (e.g. an iOS app and its Android port)")
     p.add_argument("--db", required=True, help="source graph"); p.add_argument("--against", required=True, help="target graph")
@@ -496,9 +498,17 @@ def _main(argv=None):
                        "missed siblings; --draft proposes a block from the issue text (docs/verify.md)")
     p.add_argument("--issue", help="issue number, URL (read with gh, read-only) or a file")
     p.add_argument("--pr", help="PR number, URL or a file (its body is the fallback plan)")
-    p.add_argument("--db", required=True); p.add_argument("--root", help="checkout to diff (default: the one you are in)")
+    p.add_argument("--db", help="graph DB (default: out/graph.db, .codegraph/graph.db or graph.db in the checkout)")
+    p.add_argument("--root", help="checkout to diff (default: the one you are in)")
     p.add_argument("--base", help="git revision to diff from (default: the graph's commit)")
-    p.add_argument("--md", action="store_true", help="Markdown 'Plan check' table (for a PR comment)")
+    p.add_argument("--md", action="store_true", help="Markdown 'Plan check' table (for a PR comment); compact: the tests "
+                   "column shows a count and the top 3 (--full for all)")
+    p.add_argument("--full", action="store_true", help="every test in the tests column")
+    p.add_argument("--strict", action="store_true", help="exit 1 for an untested item too")
+    p.add_argument("--all-changes", action="store_true", help="list every unplanned change (default: properties, "
+                   "constants, tests and migrations are counted, not listed)")
+    p.add_argument("--siblings-limit", type=int, default=None, metavar="N", help="at most N missed siblings, strongest "
+                   "first (default 10, .cg.yaml diff_impact.siblings_limit; 0: all)")
     p.add_argument("--json", action="store_true")
     p.add_argument("--draft", action="store_true", help="propose a cg-plan block from the issue's text and the graph")
     p.add_argument("--no-overlay", action="store_true", help="check against the graph only (default: graph plus PR overlay)")
@@ -1201,19 +1211,33 @@ def verify_cmd(a) -> int:
     """`cg verify`: exit 0 when every item is done (or untested / unclear) and nothing changed outside `scope:`; 1 for a
     missing / violated item or scope creep; 2 for bad input (no plan block, no graph, gh failure)."""
     from . import verify as V
+    from .config import ConfigError, load as load_config
+    limit = a.siblings_limit
+    if limit is None:
+        try:
+            limit = ((load_config(a.root or os.getcwd()) or {}).get("diff_impact") or {}).get("siblings_limit")
+        except ConfigError as ex:
+            print(f"cg verify: {ex}", file=sys.stderr)
+            return 2
     try:
         res = V.run(a.db, a.issue, a.pr, root=a.root, base=a.base, use_overlay=not a.no_overlay, draft_mode=a.draft,
-                    warn=lambda m: print(f"cg verify: {m}", file=sys.stderr))
+                    warn=lambda m: print(f"cg verify: {m}", file=sys.stderr), strict=a.strict,
+                    all_changes=a.all_changes, siblings_limit=limit)
     except (V.VerifyError, ValueError) as ex:
         print(f"cg verify: {ex}", file=sys.stderr)
         return 2
     if res["mode"] == "draft":
         print(json.dumps(res, indent=1) if a.json else res["block"])
+        if not res["lines"]:
+            print("cg verify --draft: nothing in the issue resolved to the graph. Name symbols in backticks "
+                  "(`Class::method`, `ClassName`), give file refs (app/Foo.php:120-140) or column / config names, "
+                  "or check that --db is the graph of this repo", file=sys.stderr)
+            return 2
         return 0
     if a.json:
         print(json.dumps(res, indent=1, default=str))
     else:
-        print(V.render_md(res) if a.md else V.render_text(res))
+        print(V.render_md(res, full=a.full) if a.md else V.render_text(res, full=a.full))
     return 0 if res["ok"] else 1
 
 
@@ -1240,6 +1264,7 @@ def diff_impact_cmd(a) -> int:
         return 2
     deep = dicfg.get("deep_paths") or []
     siblings = a.siblings if a.siblings is not None else bool(dicfg.get("siblings"))
+    sib_limit = a.siblings_limit if a.siblings_limit is not None else dicfg.get("siblings_limit")
     ov_info, query_st = None, st
     if a.overlay or os.environ.get("CG_OVERLAY") == "1":
         from .overlay import OverlayError, build
@@ -1253,7 +1278,8 @@ def diff_impact_cmd(a) -> int:
         res = DI.diff_impact(query_st, a.db, root, a.base, a.head, depth=a.depth, limit=a.limit, deep_paths=deep,
                              tests=not a.no_tests, clients=GraphStore(a.clients) if a.clients else None,
                              min_conf=a.min_confidence, phpunit=a.phpunit, overlay=ov_info,
-                             main_st=st if ov_info else None, siblings=siblings)
+                             main_st=st if ov_info else None, siblings=siblings,
+                             siblings_limit=sib_limit)
     except ValueError as ex:
         print(f"cg diff-impact: {ex}", file=sys.stderr)
         return 2

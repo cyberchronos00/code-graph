@@ -52,6 +52,7 @@ lossy: [squash, "toDisplay*"]          # extra lossy-transform names / globs for
 diff_impact:
   deep_paths: ["src/billing/**", "Ledger"]   # `cg diff-impact`: matching symbols get 2 hops
   siblings: true                             # `cg diff-impact`: add the `Siblings not changed` section by default
+  siblings_limit: 10                         # `cg diff-impact` / `cg verify`: siblings shown, strongest first (0: all)
 ```
 
 Comments in the file are the meanings. Flags and env vars that override a key:

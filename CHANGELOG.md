@@ -8,6 +8,26 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-11
+
+### Changed
+- `diff-impact --siblings` and `cg verify`'s siblings are ranked by reason strength (an override or other implementation of the same method, then the same method in a sibling class, writing the same column, reading it, the same table) and capped at 10 with `… N more (--siblings-limit 0 for all)`. A table more than 15 methods access no longer makes them siblings (its columns still do). `--siblings-limit N` on both commands and `.cg.yaml` `diff_impact.siblings_limit`; JSON rows carry `rank`, plus `siblings_more` and `counts.siblings`.
+- `cg verify --md` is compact: an item with more than 3 tests shows the count and the top 3. `--full` shows every test.
+- `cg verify` counts changed properties, constants, tests and migrations on one `not listed:` line instead of listing them as unplanned; `--all-changes` lists them. Tests and migrations are never scope creep.
+
+### Added
+- `cg verify --draft` resolves `path/File.php:362-370` and `File.php:362` references (to the enclosing method or class), bare snake_case names (columns, config and env keys), UPPER_CASE constants and enum cases, class and component names in prose, and backticked `Class::method` names by FQN suffix. Tests per mentioned symbol are ranked (a test class named after its class, then direct calls, then hop count) and capped at 3. With nothing resolved it exits 2 with a hint.
+- `test: ClassName` (any test of that class) and `test: tests/path/File.php` (any test in that file).
+- `cg verify --strict`: an untested item exits 1.
+- `cg verify` finds the graph at `out/graph.db`, `.codegraph/graph.db` or `graph.db` when `--db` is not given.
+
+### Fixed
+- Laravel: a test calling `Artisan::call('...')`, `Artisan::queue('...')` or Pest's `artisan('...')` now reaches the command (and its `handle()` callees), like `$this->artisan(...)` already did, so `cg tests` and `cg verify` count it.
+
+### Not yet
+- When the graph is newer than the PR's base, files the PR adds can be marked `stale: re-read` rather than `(new in PR)`: the overlay does not compare against the merge-base yet.
+- The MCP `verify` tool takes no `strict`, `all_changes` or `siblings_limit` (it uses the defaults).
+
 ## [0.29.0] - 2026-12-11
 
 ### Fixed

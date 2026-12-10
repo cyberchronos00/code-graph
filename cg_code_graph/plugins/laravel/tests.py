@@ -55,6 +55,18 @@ class LaravelTests:
         kind = f["kind"]
         m = (f.get("m") if kind == "method" else (f.get("n") or "").split("\\")[-1] if kind == "func" else None) or ""
         ml = m.lower()
+        args0 = f.get("args") or []
+        # Artisan::call('stock:load') / Artisan::queue(...) and Pest's artisan('stock:load'): the command runs in
+        # process like $this->artisan(), so the test reaches its handle() and what that calls
+        if args0 and args0[0].get("k") == "str" and (
+                (kind == "static" and (f.get("class") or "").lstrip("\\") in ("Illuminate\\Support\\Facades\\Artisan", "Artisan")
+                 and (f.get("m") or "").lower() in ("call", "queue"))
+                or (kind == "func" and ml == "artisan")):
+            lb = self.lp.b
+            lb.add_edge(fn.id, lb.add_node("command", args0[0]["v"].split(" ")[0]), "DISPATCHES", fn.file, f["line"],
+                        EXACT, via="Artisan::call" if kind == "static" else "artisan()")
+            self.lp.stats["test_artisan_calls"] += 1
+            return
         if kind == "method":
             base = _base(f.get("recv"))
             if base.get("k") != "this" and not (base.get("k") == "func" and (base.get("n") or "").split("\\")[-1].lower() in ("actingas", "withheaders", "withoutmiddleware")):

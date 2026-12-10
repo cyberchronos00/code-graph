@@ -339,7 +339,8 @@ def _client_calls(cst, handler: str, route_ids: list[str]) -> list[dict]:
 def diff_impact(st, db: str, root, base: str, head: str | None = None, *, depth: int = 1, limit: int = 50,
                 deep_paths: list[str] | None = None, tests: bool = True, clients=None,
                 min_conf: str = "heuristic", near_depth: int | None = 3, phpunit: bool = False,
-                overlay: dict | None = None, main_st=None, siblings: bool = False) -> dict:
+                overlay: dict | None = None, main_st=None, siblings: bool = False,
+                siblings_limit: int | None = None) -> dict:
     """Review scope of base..head. Raises ValueError for a bad revision or a root that is not a checkout.
     `overlay`: the info of overlay.build(); `st` is then the overlay DB and `main_st` the main graph."""
     base_sha = _sha(root, base)
@@ -466,11 +467,16 @@ def diff_impact(st, db: str, root, base: str, head: str | None = None, *, depth:
     for k in SECTIONS:
         out[k] = [{kk: vv for kk, vv in r.items() if kk not in ("site_file", "site_line")} for r in shown[k]]
     if sib_rows is not None:
-        out["siblings"] = sib_rows
+        out["siblings"], out["siblings_more"] = cap_siblings(sib_rows, SIB_LIMIT if siblings_limit is None else siblings_limit)
+        out["counts"]["siblings"] = len(sib_rows)
     return out
 
 
 SIB_DISPATCH = ("OVERRIDDEN_BY", "IMPLEMENTED_BY")
+# reason strength, highest first in the list
+RANK = {"override": 5, "same_method": 4, "class": 3, "writes": 3, "column": 2, "table": 1}
+SIB_LIMIT = 10
+BUSY_TABLE = 15      # a table more methods access than this is no sibling signal (its columns still are)
 SIB_CALLABLE = ("method", "function")
 SIB_TABLE_KINDS = ("READS_COLUMN", "WRITES_COLUMN", "MENTIONS_COLUMN", "READS_TABLE", "WRITES_TABLE")
 
@@ -489,10 +495,11 @@ def siblings_not_changed(st, changed: list[dict], hit_stale: set | None = None) 
     changed_ids = {c["id"] for c in changed}
     found: dict[str, dict] = {}
 
-    def add(sid: str, of: str, why: str):
+    def add(sid: str, of: str, why: str, rank: int = 0):
         if sid in changed_ids or sid == of:
             return
-        row = found.setdefault(sid, {"id": sid, "of": [], "why": []})
+        row = found.setdefault(sid, {"id": sid, "of": [], "why": [], "rank": 0})
+        row["rank"] = max(row["rank"], rank)
         o = Q.short_id(of)
         if o not in row["of"]:
             row["of"].append(o)
@@ -512,41 +519,56 @@ def siblings_not_changed(st, changed: list[dict], hit_stale: set | None = None) 
             parents.setdefault(h["sibling"], (h["kind"], h["parent"]))
         if c["kind"] in Q.CLASS_KINDS:
             for sc, (k, p) in parents.items():
-                add(sc, cid, f"sibling class: both {k.lower()} {Q.short_id(p)}")
+                add(sc, cid, f"sibling class: both {k.lower()} {Q.short_id(p)}", RANK["class"])
         for m in sib["same_method_in_siblings"]:
             owner = [p for sc, (k, p) in parents.items()
                      if m["id"].startswith(f"method:{sc.split(':', 1)[1]}::")]
             via = f" (sibling class through {Q.short_id(owner[0])})" if owner else ""
-            add(m["id"], cid, f"same method in a sibling class{via}")
+            add(m["id"], cid, f"same method in a sibling class{via}", RANK["same_method"])
         if c["kind"] in SIB_CALLABLE:
             dq = ",".join("?" * len(SIB_DISPATCH))
             # the methods this one overrides / implements, and their other implementations
             for r in st.q(f"SELECT src AS parent FROM edges WHERE dst=? AND kind IN ({dq})", (cid, *SIB_DISPATCH)):
                 p = r["parent"]
                 for o in st.q(f"SELECT dst FROM edges WHERE src=? AND kind IN ({dq})", (p, *SIB_DISPATCH)):
-                    add(o["dst"], cid, f"other implementation of {Q.short_id(p)}")
+                    add(o["dst"], cid, f"other implementation of {Q.short_id(p)}", RANK["override"])
             # overrides / implementations of the changed method itself
             for r in st.q(f"SELECT dst, kind FROM edges WHERE src=? AND kind IN ({dq})", (cid, *SIB_DISPATCH)):
                 word = "override" if r["kind"] == "OVERRIDDEN_BY" else "implementation"
-                add(r["dst"], cid, f"{word} of the changed {Q.short_id(cid)}")
+                add(r["dst"], cid, f"{word} of the changed {Q.short_id(cid)}", RANK["override"])
             # parallel classes: other methods accessing the same table / column
             kq = ",".join("?" * len(SIB_TABLE_KINDS))
-            mine = {x["dst"] for x in st.q(f"SELECT DISTINCT dst FROM edges WHERE src=? AND kind IN ({kq})",
-                                           (cid, *SIB_TABLE_KINDS))}
-            if mine:
-                q = ",".join("?" * len(mine))
-                agg: dict[str, set] = defaultdict(set)
-                for x in st.q(f"SELECT src, dst FROM edges WHERE dst IN ({q}) AND kind IN ({kq}) AND src != ?",
-                              (*mine, *SIB_TABLE_KINDS, cid)):
-                    agg[x["src"]].add(x["dst"])
+            mine: dict[str, set] = defaultdict(set)
+            for x in st.q(f"SELECT DISTINCT dst, kind FROM edges WHERE src=? AND kind IN ({kq})", (cid, *SIB_TABLE_KINDS)):
+                mine[x["dst"]].add(x["kind"])
+            # a table many methods access says nothing about a sibling: only its columns count then
+            busy = set()
+            for t in [d for d in mine if d.startswith("table:")]:
+                n = st.q(f"SELECT COUNT(DISTINCT src) AS n FROM edges WHERE dst=? AND kind IN ({kq})", (t, *SIB_TABLE_KINDS))
+                if n and n[0]["n"] > BUSY_TABLE:
+                    busy.add(t)
+            keys = [d for d in mine if d not in busy]
+            if keys:
+                q = ",".join("?" * len(keys))
+                agg: dict[str, dict] = defaultdict(dict)
+                for x in st.q(f"SELECT src, dst, kind FROM edges WHERE dst IN ({q}) AND kind IN ({kq}) AND src != ?",
+                              (*keys, *SIB_TABLE_KINDS, cid)):
+                    agg[x["src"]].setdefault(x["dst"], set()).add(x["kind"])
                 for other, shared in agg.items():
                     if not other.startswith(("method:", "function:")):
                         continue
-                    cols = sorted(s for s in shared if s.startswith("column:"))
-                    tabs = sorted(s for s in shared if s.startswith("table:"))
-                    # a shared column already names its table
-                    shown = cols + [t for t in tabs if not any(col.startswith(t + ".") for col in cols)]
-                    add(other, cid, "parallel code: accesses the same " + ", ".join(_short_res(s) for s in shown))
+                    cols = sorted(d for d in shared if d.startswith("column:"))
+                    tabs = sorted(d for d in shared if d.startswith("table:"))
+                    both_write = [c for c in cols if "WRITES_COLUMN" in shared[c] and "WRITES_COLUMN" in mine[c]]
+                    if both_write:
+                        add(other, cid, "parallel code: writes the same " + ", ".join(_short_res(c) for c in both_write),
+                            RANK["writes"])
+                        continue
+                    if cols:
+                        add(other, cid, "parallel code: accesses the same " + ", ".join(_short_res(c) for c in cols),
+                            RANK["column"])
+                        continue
+                    add(other, cid, "parallel code: accesses the same " + ", ".join(_short_res(t) for t in tabs), RANK["table"])
     rows = _rows(st, list(found))
     out = []
     for sid, row in found.items():
@@ -557,10 +579,17 @@ def siblings_not_changed(st, changed: list[dict], hit_stale: set | None = None) 
         if any(w.startswith("same method in a sibling class") for w in why):
             why = [w for w in why if not w.startswith("other implementation of ")]
         out.append({"id": sid, "name": Q.short_id(sid), "kind": n["kind"], "file": n.get("file"), "line": n.get("line"),
-                    "of": row["of"], "why": why,
+                    "of": row["of"], "why": why, "rank": row["rank"],
                     **({"stale": True} if hit_stale and n.get("file") in hit_stale else {})})
-    out.sort(key=lambda r: (r["file"] or "", r["line"] or 0, r["id"]))
+    out.sort(key=lambda r: (-r["rank"], -len(r["of"]), r["file"] or "", r["line"] or 0, r["id"]))
     return out
+
+
+def cap_siblings(rows: list[dict], limit: int | None) -> tuple[list[dict], int]:
+    """The strongest `limit` rows (already ranked) and how many were left out; limit 0 or None: all."""
+    if not limit or limit <= 0 or len(rows) <= limit:
+        return rows, 0
+    return rows[:limit], len(rows) - limit
 
 
 PHPUNIT_FILTER_MAX = 2000
@@ -697,12 +726,14 @@ def render(res: dict) -> str:
             out.append(f"  … {more} more (use --limit)")
     if "siblings" in res:
         rows = res["siblings"]
-        out.append(f"Siblings not changed ({len(rows)})")
+        out.append(f"Siblings not changed ({res['counts'].get('siblings', len(rows))})")
         for r in rows:
             out.append(f"  {_loc(r)}  {r['name']}  ({r['kind']})  sibling of {', '.join(r['of'])}: "
                        f"{'; '.join(r['why'])}{_st_tail(r)}")
         if not rows:
             out.append("  (none)")
+        if res.get("siblings_more"):
+            out.append(f"  … {res['siblings_more']} more (--siblings-limit 0 for all)")
     if "phpunit_command" in res:
         out.append("phpunit")
         out.append(f"  {res['phpunit_command']}")

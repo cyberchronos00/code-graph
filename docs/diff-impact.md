@@ -9,7 +9,7 @@ places with `cg snippet`.
 
 ```console
 cg diff-impact <base> [<head>] --db DB [--root ROOT] [--depth N] [--limit 50] [--json]
-               [--clients CLIENT_DB] [--no-tests] [--phpunit] [--overlay] [--siblings]
+               [--clients CLIENT_DB] [--no-tests] [--phpunit] [--overlay] [--siblings] [--siblings-limit N]
                [--min-confidence heuristic|resolved|exact]
 ```
 
@@ -192,16 +192,22 @@ Siblings not changed (3)
 ```
 
 Each line names the changed symbol(s) it is a sibling of and why. A sibling that the diff changed itself is left
-out. The section is printed in full (not cut by `--limit`) and works with `--overlay`; without the overlay, a sibling
+out. Rows are ranked by how strong the reason is: an override or other implementation of the same method, then the
+same method in a sibling class (or a sibling class of a changed class), then code that writes the same column, code
+that reads it, and code that only accesses the same table. A table that more than 15 methods access is no sibling
+signal: only its columns count. The 10 strongest are shown, then `… N more (--siblings-limit 0 for all)`;
+`--siblings-limit N` (or `.cg.yaml` `diff_impact.siblings_limit`) changes the cap, `0` shows all. The section is not
+cut by `--limit`, and works with `--overlay`; without the overlay, a sibling
 in a file changed since the graph's commit carries the `stale: re-read` mark like the other sections. `--json` adds a
-`siblings` array (`id`, `name`, `kind`, `file`, `line`, `of`, `why`, and `stale` when marked), present only when the
-section is on.
+`siblings` array (`id`, `name`, `kind`, `file`, `line`, `of`, `why`, `rank`, and `stale` when marked) with
+`siblings_more` and `counts.siblings`, present only when the section is on.
 
 To turn it on for every run, set it in `.cg.yaml`; `--no-siblings` turns it off for one run:
 
 ```yaml
 diff_impact:
   siblings: true
+  siblings_limit: 10      # 0: all
 ```
 
 ## Limit and JSON
