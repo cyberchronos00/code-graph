@@ -184,7 +184,7 @@ def _version_text(version: str) -> str:
     return f"cg {version}" + (f"\n{n}" if n else "")
 
 
-OVERLAY_CMDS = ("search", "snippet", "impact", "node", "writers", "readers", "reaches", "downstream")
+OVERLAY_CMDS = ("search", "snippet", "impact", "node", "writers", "readers", "reaches", "downstream", "tests")
 _OVERLAY_HELP = ("answer from the graph plus a PR overlay: the files changed since the graph's commit, re-indexed "
                  "at the working tree (also CG_OVERLAY=1; see docs/diff-impact.md#overlay)")
 _RUN: dict = {}
@@ -427,6 +427,7 @@ def _main(argv=None):
     p.add_argument("--unit-only", action="store_true", help="leave out UI / snapshot / screenshot tests")
     p.add_argument("--exclude-root", action="append", default=[], help="a symbol transitive paths must not run through (repeatable)")
     p.add_argument("--through-roots", action="store_true", help="keep paths through app entry points (@main, App.body, MainActivity)")
+    p.add_argument("--overlay", action="store_true", help=_OVERLAY_HELP)
     p = sub.add_parser("affected", help="tests and entry points a change reaches (whole files, or the touched lines with --base)")
     p.add_argument("files", nargs="*", help="changed files (whole file). With --base, only these paths are read from the diff")
     p.add_argument("--db", required=True)
@@ -486,6 +487,17 @@ def _main(argv=None):
     p.add_argument("spec", nargs="?"); p.add_argument("--db", required=True); p.add_argument("--json", action="store_true")
     p.add_argument("--all", action="store_true", help="every stored property in one pass: only the round trips")
     p.add_argument("--tests", action="store_true", help="include test code's reads and writes")
+    p = sub.add_parser("verify", help="does the change do what the issue planned? checks a ```cg-plan block (issue, else PR body) "
+                       "against the PR overlay: done / missing / untested / violated / unclear per item, tests, scope creep, "
+                       "missed siblings; --draft proposes a block from the issue text (docs/verify.md)")
+    p.add_argument("--issue", help="issue number, URL (read with gh, read-only) or a file")
+    p.add_argument("--pr", help="PR number, URL or a file (its body is the fallback plan)")
+    p.add_argument("--db", required=True); p.add_argument("--root", help="checkout to diff (default: the one you are in)")
+    p.add_argument("--base", help="git revision to diff from (default: the graph's commit)")
+    p.add_argument("--md", action="store_true", help="Markdown 'Plan check' table (for a PR comment)")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--draft", action="store_true", help="propose a cg-plan block from the issue's text and the graph")
+    p.add_argument("--no-overlay", action="store_true", help="check against the graph only (default: graph plus PR overlay)")
     p = sub.add_parser("viz-plan", help="self-contained HTML overlay of a plan on the real graph")
     p.add_argument("name"); p.add_argument("--db", required=True); p.add_argument("-o", "--out", required=True); p.add_argument("--plans-dir")
     p = sub.add_parser("snippet", help="print the source of one symbol: a path:start-end header then the numbered body")
@@ -785,6 +797,8 @@ def _main(argv=None):
         return
     if a.cmd == "diff-impact":
         return diff_impact_cmd(a)
+    if a.cmd == "verify":
+        return verify_cmd(a)
     if getattr(a, "platform", None):
         from .platforms import resolve_platform
         try:
@@ -1179,6 +1193,26 @@ def _note(comp: dict, as_json: bool) -> None:
             print(n)
 
 
+def verify_cmd(a) -> int:
+    """`cg verify`: exit 0 when every item is done (or untested / unclear) and nothing changed outside `scope:`; 1 for a
+    missing / violated item or scope creep; 2 for bad input (no plan block, no graph, gh failure)."""
+    from . import verify as V
+    try:
+        res = V.run(a.db, a.issue, a.pr, root=a.root, base=a.base, use_overlay=not a.no_overlay, draft_mode=a.draft,
+                    warn=lambda m: print(f"cg verify: {m}", file=sys.stderr))
+    except (V.VerifyError, ValueError) as ex:
+        print(f"cg verify: {ex}", file=sys.stderr)
+        return 2
+    if res["mode"] == "draft":
+        print(json.dumps(res, indent=1) if a.json else res["block"])
+        return 0
+    if a.json:
+        print(json.dumps(res, indent=1, default=str))
+    else:
+        print(V.render_md(res) if a.md else V.render_text(res))
+    return 0 if res["ok"] else 1
+
+
 def diff_impact_cmd(a) -> int:
     """`cg diff-impact`: exit 0, or 2 for a missing DB, a bad revision or an invalid .cg.yaml."""
     from . import diff_impact as DI
@@ -1191,7 +1225,8 @@ def diff_impact_cmd(a) -> int:
         print("cg diff-impact: --depth must be 1 or more", file=sys.stderr)
         return 2
     st = GraphStore(a.db)
-    root = a.root or (st.meta() or {}).get("root") or os.getcwd()
+    from .overlay import default_root
+    root = a.root or default_root((st.meta() or {}).get("root"))
     if not os.path.isdir(root):
         root = os.getcwd()
     try:

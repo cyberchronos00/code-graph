@@ -141,6 +141,41 @@ def overlay_dir() -> Path:
     return cache.subdir("overlay", create=True)
 
 
+def _toplevel(path) -> Path | None:
+    out = _git(path, ["rev-parse", "--show-toplevel"], check=False).strip()
+    return Path(out).resolve() if out else None
+
+
+def default_root(meta_root: str | None, cwd: str | None = None) -> str:
+    """The checkout to diff and overlay when no --root is given: the one the command runs in. The graph's own recorded
+    root is used only when it lies inside that checkout (a subproject), or when the command does not run in a
+    checkout at all. A graph built elsewhere (CI, another clone or worktree) must not hide this checkout's changes."""
+    cwd = str(Path(cwd or os.getcwd()).resolve())
+    here = _toplevel(cwd)
+    if here is None:
+        return meta_root if meta_root and os.path.isdir(meta_root) else cwd
+    if meta_root and os.path.isdir(meta_root):
+        mr = Path(meta_root).resolve()
+        if mr == here or here in mr.parents:
+            return str(mr)
+    return str(here)
+
+
+def uncommitted(root, files: list[str]) -> int:
+    """How many of `files` differ from HEAD in the working tree or index, or are untracked."""
+    raw = _git(root, ["status", "--porcelain", "-z", "--untracked-files=all", "--", "."], check=False)
+    top = _toplevel(root)
+    rel = Path(root).resolve().relative_to(top) if top and top != Path(root).resolve() else None
+    dirty = set()
+    for ent in raw.split("\0"):
+        if len(ent) > 3 and ent[2] == " ":
+            p = ent[3:]
+            if rel is not None:
+                p = os.path.relpath(p, str(rel)) if p.startswith(str(rel) + "/") else p
+            dirty.add(p)
+    return sum(1 for f in files if f in dirty)
+
+
 def build(db: str, root=None, head: str | None = None, *, quiet: bool = False) -> dict:
     """Overlay DB for `db` at `head` (None: the working tree). Returns {db, files, context, seconds, cached}.
     Raises OverlayError when it cannot be built (no recorded commit, not a checkout, index failure)."""
@@ -152,7 +187,7 @@ def build(db: str, root=None, head: str | None = None, *, quiet: bool = False) -
     meta = st.meta() or {}
     if meta.get("repos"):
         raise OverlayError("a linked graph of several repositories has no single checkout to overlay")
-    root = Path(root or meta.get("root") or os.getcwd()).resolve()
+    root = Path(root or default_root(meta.get("root"))).resolve()
     graph_sha = graph_commit(st, db)
     if not graph_sha:
         raise OverlayError("the graph has no recorded commit")
@@ -163,9 +198,10 @@ def build(db: str, root=None, head: str | None = None, *, quiet: bool = False) -
     key = _key(graph_sha, head_sha, db, root, head, files)
     out_dir = overlay_dir() / f"{graph_sha[:8]}-{head_sha[:8]}-{key}"
     merged = out_dir / "graph.db"
+    dirty = uncommitted(root, files) if head is None else 0
     if merged.is_file() and (out_dir / "ok").is_file():
         info = json.loads((out_dir / "ok").read_text())
-        info.update(db=str(merged), seconds=round(time.time() - t0, 2), cached=True)
+        info.update(db=str(merged), seconds=round(time.time() - t0, 2), cached=True, uncommitted=dirty, root=str(root))
         _report(info, quiet)
         return info
     shutil.rmtree(out_dir, ignore_errors=True)
@@ -181,7 +217,7 @@ def build(db: str, root=None, head: str | None = None, *, quiet: bool = False) -
     finally:
         st.db.close()
     (out_dir / "ok").write_text(json.dumps(info))
-    info.update(db=str(merged), seconds=round(time.time() - t0, 2), cached=False)
+    info.update(db=str(merged), seconds=round(time.time() - t0, 2), cached=False, uncommitted=dirty, root=str(root))
     _report(info, quiet)
     return info
 
@@ -190,6 +226,8 @@ def _report(info: dict, quiet: bool) -> None:
     if not quiet:
         print(f"cg: overlay {len(info['files'])} changed file(s), {info['context']} context file(s), "
               f"{info['seconds']:.2f}s{' (cached)' if info.get('cached') else ''}", file=sys.stderr)
+        if info.get("uncommitted"):
+            print(f"cg: overlay includes {info['uncommitted']} uncommitted/untracked file(s)", file=sys.stderr)
 
 
 def _build(st, meta, db, root: Path, graph_sha, head, head_sha, files, out_dir: Path, merged: Path) -> dict:

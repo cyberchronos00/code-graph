@@ -39,7 +39,8 @@
 | `external [PATTERN]` | External systems, who uses them, address and credential source, TLS. `--protocol` (`postgres`, `mysql`, `redis`, `smtp`, `amqp`, `mongodb`, `ldap`, `ssh`, `ftp`, `s3`, `https`, `saas`, `aws`, `gcp`, `azure`, `k8s`, `docker`, …). `--source` is `literal`, `env`, `env-example`, `compose`, or `config`. `--tls-off`. | [external](external.md) |
 | `tests SPEC` | Direct and transitive tests. `--unit-only`, `--exclude-root` (repeatable), `--through-roots`. A file or module spec covers every symbol in it. | [channels](channels-and-tests.md#tests) |
 | `affected [FILES...]` | Tests and entry points a change reaches. `--base REF` uses only the touched lines; `--quiet` prints test files. | [affected](#affected) |
-| `diff-impact BASE [HEAD]` | Review scope of a git diff from a prebuilt graph: changed symbols, callers and callees (`--depth`, `.cg.yaml` `diff_impact.deep_paths`), tests, and client call sites (`--clients LINKED_DB`). Line 1 is the graph freshness. `--limit`, `--json`, `--no-tests`, `--phpunit` (a ready-to-run `php artisan test --filter` line; with `--no-tests` only that line), `--overlay` (re-index only the files changed since the graph; PR-new symbols get callers). | [diff-impact](diff-impact.md) |
+| `diff-impact BASE [HEAD]` | Review scope of a git diff from a prebuilt graph: changed symbols, callers and callees (`--depth`, `.cg.yaml` `diff_impact.deep_paths`), tests, and client call sites (`--clients LINKED_DB`). Line 1 is the graph freshness. `--limit`, `--json`, `--no-tests`, `--phpunit` (a ready-to-run `php artisan test --filter` line; with `--no-tests` only that line), `--overlay` (re-index only the files changed since the graph; PR-new symbols get callers). Without `--root` the checkout you run in is diffed, even when the graph was built in another clone. | [diff-impact](diff-impact.md) |
+| `verify --issue N [--pr N]` | Check a ```` ```cg-plan ```` block (issue, else PR body) against the graph plus the PR overlay: done / missing / untested / violated / unclear per item with the tests that reach it, unplanned changes and scope creep, siblings not changed, a phpunit line. `--md` ("Plan check" table), `--json`, `--draft` (propose a block from the issue text), `--no-overlay`, `--root`, `--base`. Exit 1 on a missing or violated item or scope creep. | [verify](verify.md) |
 | `parity --db SRC --against TGT` | Symbols in SRC with no counterpart in TGT. `--map`, `--strip-prefix` (repeatable), `--no-fuzzy`. `--structure` also pairs by use and by declared fields; `--no-learn` and `--write-map` apply only with it. `--both-sides` adds the matched pairs and what only TGT has. | [parity](parity.md) |
 | `platforms [summary\|divergence]` | Targets and tagged symbols, or divergence findings. `--target`. `--kind` is `variants`, `api_surface`, `missing_callee`, or `missing_callee_tests`. | [platforms](platforms.md) |
 | `resolutions CONCEPT` | Where a value is resolved, its fallbacks, and whether the client sends it. `--within`, `--no-client`. | [value facts](value-facts.md) |
@@ -289,7 +290,7 @@ The default budget is 3000 tokens (about 4 characters each), clamped to 500..200
 
 ## Overlay and stale marks
 
-`search`, `snippet`, `impact`, `node`, `writers`, `readers`, `reaches`, `downstream` and `diff-impact` mark each hit
+`search`, `snippet`, `impact`, `node`, `writers`, `readers`, `reaches`, `downstream`, `tests` and `diff-impact` mark each hit
 whose file changed since the graph's commit (HEAD, the working tree and untracked files) with `stale: re-read`, or
 `"stale": true` in `--json`; other hits are current. `--overlay` (or `CG_OVERLAY=1`) answers from the graph plus a
 PR overlay that re-indexes only those files, so nothing is stale and new symbols are found. See

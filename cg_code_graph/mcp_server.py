@@ -389,12 +389,28 @@ def _mark_stale(tool_name: str, txt: str):
 def tool(fn):
     """Register an MCP tool. The text reply goes through _rel_text; empty / unknown-symbol replies get a coverage note,
     partial answers a scoped `coverage note:` line; the structured content carries {result, completeness}."""
+    sig = inspect.signature(fn, eval_str=True)
+    alias = "method" in sig.parameters and "symbol" not in sig.parameters
+
+    def _args(args, kwargs):
+        # `symbol` is accepted wherever a tool takes `method` (agents name it either way)
+        if alias:
+            sym = kwargs.pop("symbol", None)
+            if not args and not kwargs.get("method") and sym:
+                kwargs["method"] = sym
+        return args, kwargs
+
     @functools.wraps(fn)
     def wrapped(*args, **kwargs):
+        args, kwargs = _args(args, dict(kwargs))
         return _run(fn, args, kwargs)[0]
 
     @functools.wraps(fn)
     def served(*args, **kwargs):
+        args, kwargs = _args(args, dict(kwargs))
+        if alias and not args and not kwargs.get("method"):
+            txt = f"{fn.__name__}: give `method` (or `symbol`): Class::method, a function name or a node id"
+            return CallToolResult(content=[TextContent(type="text", text=txt)], structured_content={"result": txt, "completeness": {}})
         txt, comp = _run(fn, args, kwargs)
         pf, extra = comp.pop("_platform", None), comp.pop("_extra", None)
         graph_field = {}
@@ -403,7 +419,16 @@ def tool(fn):
         return CallToolResult(content=[TextContent(type="text", text=txt)],
                               structured_content={"result": txt, "completeness": _rel_obj(comp), **({"platform": pf} if pf else {}),
                                                   **graph_field, **_rel_obj(extra or {})})
-    served.__signature__ = inspect.signature(fn, eval_str=True).replace(return_annotation=Annotated[CallToolResult, ToolReply])
+    ssig = sig
+    if alias:
+        ps = [p.replace(default="") if p.name == "method" and p.default is inspect.Parameter.empty else p
+              for p in sig.parameters.values()]
+        kinds = [p for p in ps if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)]
+        extra = inspect.Parameter("symbol", inspect.Parameter.KEYWORD_ONLY, default="", annotation=str)
+        ssig = sig.replace(parameters=[p for p in ps if p.kind == p.POSITIONAL_OR_KEYWORD]
+                           + [p for p in ps if p.kind == p.KEYWORD_ONLY] + [extra]
+                           + [p for p in ps if p not in kinds])
+    served.__signature__ = ssig.replace(return_annotation=Annotated[CallToolResult, ToolReply])
     wrapped.completeness = lambda *a, **k: {k2: v for k2, v in _run(fn, a, k)[1].items() if k2 not in ("_platform", "_extra")}
     wrapped.structured = lambda *a, **k: served(*a, **k).structured_content   # tests / scripts: the full structured reply
     server.tool()(served)
@@ -590,14 +615,16 @@ def reaches(targets: list[str], min_confidence: str = "heuristic", group_by: str
 
 @tool
 def impact(method: str, min_confidence: str = "heuristic", max_items: int = 60, platform: str | None = None,
-           paths: bool = True) -> str:
+           paths: bool = True, compact: bool = False) -> str:
     """Use before editing a function: what a change to it affects. Reverse callers of a method (Class::method, short or FQN) up to entry points, with the shortest call path
-    from each entry point.
+    from each entry point. `symbol` is accepted for `method`; a constant (`Class::NAME`) lists its readers. compact: no paths, at most 20 rows.
     platform: only code built for that target (windows, linux, macos, ios, android, web): code under a platform
     condition that is false there (#[cfg], #if, Platform.OS / Platform.isX, kIsWeb, .ios.ts / .android.ts files,
     Dart conditional imports) is left out; the reply's first line names the filter and how many conditions could not
     be evaluated (those stay in)."""
     st = _st()
+    if compact:          # counts and entry points only: no call paths, fewer rows
+        paths, max_items = False, min(max_items, 20)
     pf, pline = _platform(st, platform)
     r = Q.impact(st, method, min_conf=min_confidence, platform=pf)
     if not r["targets"]:
@@ -934,6 +961,30 @@ def lint_async_state(include_tests: bool = False, limit: int = 80, rules: str = 
     res = LA.lint(_st(), include_tests=include_tests, rules=[r.strip() for r in rules.split(",") if r.strip()] or None)
     lines = LA.render(res).split("\n")
     return "\n".join(lines[:1 + 3 * limit]) + (f"\n… +{len(res['findings']) - limit} more" if len(res["findings"]) > limit else "")
+
+
+@tool
+def verify(issue: str = "", pr: str = "", issue_text: str = "", pr_text: str = "", draft: bool = False,
+           root: str = "", base: str = "", overlay: bool = True) -> str:
+    """Use when a PR is ready for review: does the change do what its issue planned? Reads a ```cg-plan block (lines
+    `change: Symbol`, `add: Symbol`, `writes: table.column`, `route: METHOD /path`, `route+auth: ...`, `test: Class::method`,
+    `forbid: A -> B`, `scope: glob`) from the issue (a number or URL read with gh, a file, or `issue_text`), falling back to
+    the PR body, and checks it against the graph plus the PR overlay (working tree included): a Markdown "Plan check"
+    table with done / missing / untested / violated / unclear per item and the tests that reach it, unplanned changes
+    (scope creep outside `scope:`), siblings left unchanged and a phpunit line. draft=true proposes a cg-plan block from the
+    issue's free text and the graph instead (real issues rarely have one)."""
+    from . import verify as V
+    notes = []
+    try:
+        res = V.run(STATE["db"], issue or None, pr or None, root=root or None, base=base or None, use_overlay=overlay,
+                    draft_mode=draft, issue_text=issue_text or None, pr_text=pr_text or None, quiet=True,
+                    warn=notes.append)
+    except (V.VerifyError, ValueError) as ex:
+        return f"verify: {ex}"
+    head = [f"note: {n}" for n in notes]
+    if res["mode"] == "draft":
+        return "\n".join(head + [res["block"]])
+    return "\n".join(head + [V.render_md(res)])
 
 
 @tool

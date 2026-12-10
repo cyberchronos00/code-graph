@@ -65,6 +65,7 @@ Go and others: import a SCIP index with `cg index --scip FILE`. Run `cg doctor` 
 
 - `reaches`, `impact`, `path`: every caller, route, job and page that reaches a table, config key or method.
 - `cg affected --base main`: the tests and entry points a change reaches (`--quiet` feeds your test runner).
+- `cg verify --issue 42 --md`: checks the issue's `cg-plan` block against the PR (done / missing / untested / violated per item, tests, scope creep); `--draft` proposes a block.
 - `cg diff-impact origin/main HEAD`: the review scope of a diff from a prebuilt graph: changed symbols, their callers, callees and tests, one `path:line` per hit.
 - Across repos: `cg link` matches client HTTP calls (frontends and Laravel / Guzzle backends) to server routes, and checks request keys (Laravel FormRequest, Elysia schemas, Nuxt / TypeScript bodies).
 - Route guards: `cg routes --writes --unguarded` lists routes that write with no auth guard. Laravel checks inside the action count as inline guards unless `--strict`.

@@ -8,6 +8,23 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-11
+
+### Added
+- `cg verify --issue <n|url|file> [--pr <n>]` and the MCP tool `verify`: checks a ```` ```cg-plan ```` block (issue, else PR body; lines `change:`, `add:`, `writes:`, `route:`, `route+auth:`, `test:`, `forbid:`, `scope:`) against the graph plus the PR overlay, built on the `cg plan` engine. Per item done / missing / untested / violated / unclear and the tests that reach it; unplanned changes and scope creep; siblings not changed; a phpunit line. `--md` ("Plan check" table), `--json`, nothing truncated. Exit 1 on a missing or violated item or scope creep. Issues and PRs are read with `gh` (read-only) or from a file.
+- `cg verify --draft`: proposes a cg-plan block from the issue's free text and the graph (resolved symbols, written columns, routes, likely siblings, reaching tests; unresolved mentions as comments).
+- `cg tests --overlay`.
+- The overlay prints `overlay includes N uncommitted/untracked file(s)`.
+- MCP: tools that take `method` also accept `symbol`; `impact` takes `compact`. With several graphs, `graphs` ends with a `select:` line and an ambiguous call names an example `graph=`.
+
+### Fixed
+- `diff-impact --overlay` (and the stale marks) diffed the checkout the graph was built from, not the one you run in, so a graph from another clone or CI showed "changed symbols (0)" for uncommitted and untracked changes. Without `--root`, the current checkout is used; the graph's own root only when it lies inside it.
+
+### Not yet
+- `--pr` reads the PR body only; it does not check out the PR.
+- MCP `impact` has no `max_depth`.
+- `writes:` looks one call deep from the changed symbols.
+
 ## [0.26.0] - 2026-12-11
 
 ### Added
@@ -1926,7 +1943,8 @@ First open-source release.
 - Fictional bookstore sample apps, an example plan, `scripts/reproduce.sh`, docs, MIT license, contributing guide
   and security policy.
 
-[Unreleased]: https://github.com/cyberchronos00/code-graph/compare/v0.26.0...HEAD
+[Unreleased]: https://github.com/cyberchronos00/code-graph/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/cyberchronos00/code-graph/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/cyberchronos00/code-graph/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/cyberchronos00/code-graph/compare/v0.24.1...v0.25.0
 [0.24.1]: https://github.com/cyberchronos00/code-graph/compare/v0.24.0...v0.24.1

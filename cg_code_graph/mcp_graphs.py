@@ -404,7 +404,9 @@ def _matches(entry: GraphEntry, texts: list[str]) -> bool:
 
 def _choice_error(entries: list[GraphEntry]) -> GraphError:
     listed = ", ".join(e.label() for e in entries)
-    return GraphError("ambiguous graph: pass graph= one of: " + listed)
+    return GraphError("ambiguous graph: pass graph= one of: " + listed
+                      + f" (e.g. graph=\"{entries[0].name}\"; call graphs() for each graph's roots and commit)" if entries else
+                      "ambiguous graph: pass graph= (call graphs() to list them)")
 
 
 def _root_set(entry: GraphEntry) -> set[Path]:
@@ -612,4 +614,10 @@ def render_graphs(registry: Registry) -> str:
         commit = info["commit"] or ("unknown" if info["freshness"] == "unknown" else "missing")
         lines.append(f"{info['name']}{mark} roots: {roots} languages: {langs} "
                      f"commit: {commit} freshness: {info['freshness']} db: {entry.db}")
+    if len(registry.entries) > 1:
+        names = [e.name for e in registry.entries]
+        lines.append(f"select: pass graph=\"<name>\" to any tool, e.g. impact(symbol=\"...\", graph=\"{names[0]}\"); "
+                     f"names: {', '.join(names)}. Without graph=, a path in the call, then MCP roots or the working "
+                     "directory, then the default decide; an ambiguous choice returns this list. Each reply starts with "
+                     "`graph <name>`.")
     return "\n".join(lines)

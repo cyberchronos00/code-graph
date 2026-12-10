@@ -72,12 +72,17 @@ def changed_since(root, graph_sha: str | None) -> frozenset | None:
     return out
 
 
+def _root(meta: dict) -> str | None:
+    from .overlay import default_root
+    return default_root(meta.get("root"))
+
+
 def stale_set(st, db=None, root=None) -> frozenset | None:
     """Files to mark for this graph: changed since its commit, minus what an overlay re-indexed."""
     meta = st.meta() or {}
     if meta.get("repos"):
         return None
-    root = root or meta.get("root")
+    root = root or _root(meta)
     files = changed_since(root, graph_commit(st, db))
     if files is None:
         return None
@@ -127,7 +132,7 @@ def mark_text(txt: str, stale: frozenset | None) -> str:
 def freshness(st, db=None, root=None) -> dict:
     """Small freshness object for replies: graph commit, checkout HEAD, files changed, overlay coverage."""
     meta = st.meta() or {}
-    root = root or meta.get("root")
+    root = root or _root(meta)
     g = graph_commit(st, db)
     head = (_git(root, ["rev-parse", "HEAD"]) or "").strip() if root and Path(root).is_dir() else ""
     files = changed_since(root, g) if not meta.get("repos") else None
