@@ -367,6 +367,21 @@ def main(argv=None):
     p.add_argument("--max-depth", type=int, default=3, help="transitive tests at most N hops from the target (0: any depth)")
     p.add_argument("--unit-only", action="store_true", help="leave out UI / snapshot / screenshot tests")
     p.add_argument("--max-targets", type=int, default=200, help="walk at most N changed symbols (0: no cap)")
+    p = sub.add_parser("diff-impact", usage="cg diff-impact <base> [<head>] --db DB [--root ROOT] [--depth N] [--limit N] "
+                                            "[--json] [--clients CLIENT_DB] [--no-tests] "
+                                            "[--min-confidence {heuristic,resolved,exact}]", help="review scope of a git diff from a prebuilt graph: changed symbols, their "
+                                            "callers and callees, the tests and client call sites that reach them")
+    p.add_argument("base", help="git revision the change is compared with (e.g. origin/main)")
+    p.add_argument("head", nargs="?", help="git revision of the change (default: the working tree)")
+    p.add_argument("--db", required=True)
+    p.add_argument("--root", help="project root for git and relative paths (default: the indexed root, else cwd)")
+    p.add_argument("--depth", type=int, default=1, metavar="N", help="caller / callee hops (default 1; .cg.yaml diff_impact.deep_paths "
+                                                         "gives matching symbols 2)")
+    p.add_argument("--limit", type=int, default=50, metavar="N", help="at most N hit lines in total (default 50; 0: no cap)")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--clients", metavar="CLIENT_DB", help="linked DB (`cg link`): client call sites of changed route handlers")
+    p.add_argument("--no-tests", action="store_true", help="leave out the tests section")
+    p.add_argument("--min-confidence", default="heuristic", choices=["heuristic", "resolved", "exact"])
     p = sub.add_parser("parity", help="port gap report: types, functions, enum cases and constants of --db with no "
                                        "counterpart in --against (e.g. an iOS app and its Android port)")
     p.add_argument("--db", required=True, help="source graph"); p.add_argument("--against", required=True, help="target graph")
@@ -686,6 +701,8 @@ def main(argv=None):
         from .viz.server import serve
         serve(a.db, a.host, a.port, plans=a.plans_dir, presets=a.presets)
         return
+    if a.cmd == "diff-impact":
+        return diff_impact_cmd(a)
     if getattr(a, "platform", None):
         from .platforms import resolve_platform
         try:
@@ -1076,6 +1093,37 @@ def _note(comp: dict, as_json: bool) -> None:
         n = answer_note(comp)
         if n:
             print(n)
+
+
+def diff_impact_cmd(a) -> int:
+    """`cg diff-impact`: exit 0, or 2 for a missing DB, a bad revision or an invalid .cg.yaml."""
+    from . import diff_impact as DI
+    from .config import ConfigError, load as load_config
+    for label, path in (("--db", a.db), ("--clients", a.clients)):
+        if path and (not os.path.isfile(path) or os.path.getsize(path) == 0):
+            print(f"cg diff-impact: no graph at {path} ({label}): run `cg index` (or `cg link`) first", file=sys.stderr)
+            return 2
+    if a.depth < 1:
+        print("cg diff-impact: --depth must be 1 or more", file=sys.stderr)
+        return 2
+    st = GraphStore(a.db)
+    root = a.root or (st.meta() or {}).get("root") or os.getcwd()
+    if not os.path.isdir(root):
+        root = os.getcwd()
+    try:
+        deep = ((load_config(root) or {}).get("diff_impact") or {}).get("deep_paths") or []
+    except ConfigError as ex:
+        print(f"cg diff-impact: {ex}", file=sys.stderr)
+        return 2
+    try:
+        res = DI.diff_impact(st, a.db, root, a.base, a.head, depth=a.depth, limit=a.limit, deep_paths=deep,
+                             tests=not a.no_tests, clients=GraphStore(a.clients) if a.clients else None,
+                             min_conf=a.min_confidence)
+    except ValueError as ex:
+        print(f"cg diff-impact: {ex}", file=sys.stderr)
+        return 2
+    print(DI.to_json(res) if a.json else DI.render(res))
+    return 0
 
 
 def surface_cmd(a, st) -> int:

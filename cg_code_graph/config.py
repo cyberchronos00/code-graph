@@ -32,6 +32,8 @@ Records project-specific knowledge once, for the CLI, the MCP server and the vis
         - {finding: plaintext, id: "external:redis:cache:6379", reason: compose-internal network}
         - {finding: hardcoded, fingerprint: 3f9a1c0b7d2e4a55, reason: rotated test key}
     gates: config/gates.json                 # gate scenarios file (cg index --gates)
+    diff_impact:
+      deep_paths: ["src/billing/**", "Ledger"]   # cg diff-impact: symbols in these globs / with these names get 2 hops
     plans:
       dir: docs/plans                        # plans directory (--plans-dir)
       text_mention_dirs: [src, templates]    # where plan completeness scans for text mentions
@@ -60,6 +62,7 @@ SCHEMA: dict[str, set | None] = {     # top-level key -> allowed sub-keys (None:
     "platforms": {"targets", "paths", "file_suffixes", "path_conventions", "xcode_membership", "cmake_membership",
                   "processes", "compile_commands"}, "include": None, "apps": None,
     "rust": {"targets"}, "protocols": {"external"}, "lossy": None, "surface": {"ignore"},
+    "diff_impact": {"deep_paths"},
 }
 APP_KEYS = ("name", "root", "role", "links")
 APP_ROLES = ("backend", "frontend")
@@ -345,6 +348,9 @@ def parse(data: Any, fname: str = ".cg.yaml") -> dict:
     vz = _section(data, "viz", fname)
     if vz is not None and vz.get("presets") is not None:
         out["viz"] = {"presets": _viz_presets(vz["presets"], f"{fname}: viz.presets")}
+    di = _section(data, "diff_impact", fname)
+    if di is not None and di.get("deep_paths") is not None:     # `cg diff-impact`: symbols that get 2 hops
+        out["diff_impact"] = {"deep_paths": _strings(di["deep_paths"], f"{fname}: diff_impact.deep_paths")}
     if data.get("lossy") is not None:      # #88: extra lossy-transform call names / globs for `cg roundtrip`
         out["lossy"] = _strings(data["lossy"], f"{fname}: lossy")
     ignored = sorted(str(k) for k in set(data) - KNOWN_KEYS)
@@ -615,6 +621,9 @@ def effective(root: str | Path, python_roots: list[str] | None = None, gates: st
     elif (cfg.get("viz") or {}).get("presets"):
         row("viz.presets", [p["id"] for p in cfg["viz"]["presets"]], f"{fname} viz.presets")
     row("viz.presets (starters)", "derived from the graph at index time (cg starters)", "built-in")
+    dp = (cfg.get("diff_impact") or {}).get("deep_paths")
+    row("diff_impact.deep_paths", dp or [], f"{fname} diff_impact.deep_paths" if dp
+        else "none (cg diff-impact walks --depth hops, default 1)")
     if cfg.get("apps"):
         for a in cfg["apps"]:
             row("apps", f"{a['name']}: {a['root'] or '.'} ({a['role']})", f"{fname} apps")

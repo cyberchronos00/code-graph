@@ -49,6 +49,8 @@ surface:
   ignore:                              # accepted `cg surface` findings; reason is required
     - {finding: unguarded, path: "app/Http/Controllers/HealthController.php", reason: public health probe}
 lossy: [squash, "toDisplay*"]          # extra lossy-transform names / globs for `cg roundtrip`
+diff_impact:
+  deep_paths: ["src/billing/**", "Ledger"]   # `cg diff-impact`: matching symbols get 2 hops
 ```
 
 Comments in the file are the meanings. Flags and env vars that override a key:
@@ -63,6 +65,7 @@ Comments in the file are the meanings. Flags and env vars that override a key:
 | `viz.presets` | `cg serve --presets FILE` |
 | `apps` | `cg index --no-apps` indexes the root as one project |
 | `rust.targets` | `CG_RUST_TARGETS` (takes precedence; [Rust, C and C++](native.md)) |
+| `diff_impact.deep_paths` | `cg diff-impact --depth N` (deep paths get at least 2; [Review scope](diff-impact.md#depth-and-deep-paths)) |
 
 `surface.ignore` entries need a `reason` (`cg config validate` rejects one without) and are read from the file at query time ([Attack surface](surface.md#ignores)). `include` walks only the path down to those directories; `exclude` still applies inside them. `skip_dirs.keep` also lets a walk into a hidden directory such as `.storybook`. `frameworks` names include `laravel`, `nuxt`, `django`, `djangorestframework`, `django-ninja`, `flutter`, `nest`, `nextjs`, `astro`, `express`, `spring` (aliases such as `nestjs`, `next`, `fastify`, `drf` work). `platforms.targets` accepts `windows`, `linux`, `macos`, `ios`, `android`, `web`; `unix` and `native` work in `platforms.paths`. Details: [Python](python.md), [Generated files](generated.md), [Platforms](platforms.md).
 

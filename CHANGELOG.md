@@ -8,6 +8,13 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-10
+
+### Added
+
+- `cg diff-impact <base> [<head>] --db DB`: the review scope of a git diff from a prebuilt graph, so the head does not need its own index. The changed line ranges are mapped to the graph's symbols (the old side when the graph was built at the base, the new side when it was built at the head). For each changed symbol it lists the callers and callees (`--depth`, default 1), the test files that reach it (`--no-tests` to skip), and with `--clients LINKED_DB` the client call sites of a changed route handler. Declarations added in the diff that the graph does not have are listed as `(new, not in graph)`. One `path:line  Symbol  (kind)` line per hit, at most `--limit` (default 50) in total with `… N more (use --limit)`; `--json` gives the same data with `freshness` and `truncated`. Line 1 is the freshness line: `graph <sha> head <sha> ok`, or `behind: N changed files since graph` with those files listed. Exit 2 for a missing DB or a bad revision. See [Review scope](docs/diff-impact.md).
+- `.cg.yaml` key `diff_impact.deep_paths`: globs or name substrings whose changed symbols `cg diff-impact` walks 2 hops. `cg config show` prints it.
+
 ## [0.23.14] - 2026-11-12
 
 ### Added
@@ -1882,7 +1889,8 @@ First open-source release.
 - Fictional bookstore sample apps, an example plan, `scripts/reproduce.sh`, docs, MIT license, contributing guide
   and security policy.
 
-[Unreleased]: https://github.com/cyberchronos00/code-graph/compare/v0.23.14...HEAD
+[Unreleased]: https://github.com/cyberchronos00/code-graph/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/cyberchronos00/code-graph/compare/v0.23.14...v0.24.0
 [0.23.14]: https://github.com/cyberchronos00/code-graph/compare/v0.23.13...v0.23.14
 [0.23.13]: https://github.com/cyberchronos00/code-graph/compare/v0.23.12...v0.23.13
 [0.23.12]: https://github.com/cyberchronos00/code-graph/compare/v0.23.11...v0.23.12

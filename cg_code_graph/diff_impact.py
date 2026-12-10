@@ -1,0 +1,500 @@
+"""`cg diff-impact`: the review scope of a git diff, read from a prebuilt graph.
+
+The changed line ranges of `git diff base..head` (or base against the working tree) are mapped to the
+symbols of the graph DB, so the head does not need its own index. For each changed symbol it lists the
+callers and callees (1 hop, 2 with `--depth 2` or for `.cg.yaml` `diff_impact.deep_paths`), the test
+files that reach it, and, with a linked DB, the client call sites of a changed route handler. The first
+line says whether the graph matches the diff (`graph <sha> head <sha> ok`) or how far behind it is.
+"""
+from __future__ import annotations
+
+import fnmatch
+import json
+import re
+from collections import defaultdict
+from pathlib import Path
+
+from . import query as Q
+from .affected import _diff_path, _git, _parse_name_status, _plural, _via_of
+from .core.model import CONFIDENCE_RANK, EDGE_KINDS
+
+_HUNK2 = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+# caller -> callee edges: every propagating kind plus constructor use; structure (CONTAINS, EXTENDS) and test edges stay out
+FLOW_KINDS = tuple(sorted({k for k, (prop, _) in EDGE_KINDS.items() if prop} | {"INSTANTIATES"}))
+SKIP_KINDS = ("module", "file")
+# a declaration on an added line: def / function / fn / func / class / interface / trait / const x = (...) =>
+_DECL = re.compile(
+    r"^\s*(?:export\s+)?(?:default\s+)?(?:(?:public|private|protected|static|abstract|final|async|override|readonly|"
+    r"open|internal|suspend|inline|pub(?:\([^)]*\))?)\s+)*"
+    r"(?:def|function|fn|func|fun|class|interface|trait|enum|struct|"
+    r"(?:const|let|var)\s+(?=[A-Za-z_$][\w$]*\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)))"
+    r"\s*&?\s*([A-Za-z_$][\w$]*)")
+SECTIONS = ("changed", "callers", "callees", "tests", "clients")
+
+
+# ----------------------------------------------------------------------------------------------- git
+
+def rev_sha(root, rev: str) -> str:
+    """Full commit SHA of `rev`; ValueError when it is not a commit (or `root` is not a checkout)."""
+    try:
+        sha = _git(root, ["rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"]).strip()
+    except ValueError as ex:
+        msg = str(ex)
+        if "not a git repository" in msg.lower():
+            raise ValueError(f"{root} is not a git checkout") from None
+        sha = ""
+    if not sha:
+        raise ValueError(f"unknown git revision {rev!r}")
+    return sha
+
+
+_sha = rev_sha
+
+
+def _hunks_both(diff: str) -> dict[str, dict]:
+    """Per new-side path: old / new inclusive ranges, the added lines `(new line, text)`, and the gaps
+    (`old_gap` / `new_gap`): a pure insertion or deletion leaves no line on one side, only the point after line N."""
+    found: dict[str, dict] = defaultdict(lambda: {"old": [], "new": [], "added": [], "old_gap": [], "new_gap": []})
+    current, new_no = None, 0
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            current = None
+        elif line.startswith("rename to "):
+            current = line[len("rename to "):]
+        elif line.startswith("+++ "):
+            path = _diff_path(line[4:])
+            current = None if path == "/dev/null" else (path[2:] if path.startswith("b/") else path)
+        elif line.startswith("--- ") and current is None:
+            continue
+        elif line.startswith("@@"):
+            m = _HUNK2.match(line)
+            if not m or not current:
+                continue
+            o0, oc = int(m.group(1)), int(m.group(2)) if m.group(2) is not None else 1
+            n0, nc = int(m.group(3)), int(m.group(4)) if m.group(4) is not None else 1
+            h = found[current]
+            if oc == 0:
+                h["old_gap"].append(o0)
+            else:
+                h["old"].append((o0, o0 + oc - 1))
+            if nc == 0:
+                h["new_gap"].append(n0)
+            else:
+                h["new"].append((n0, n0 + nc - 1))
+            new_no = n0
+        elif current and line.startswith("+") and not line.startswith("+++"):
+            found[current]["added"].append((new_no, line[1:]))
+            new_no += 1
+    return found
+
+
+def diff_changes(root, base: str, head: str | None) -> list[dict]:
+    """Changed files of base..head (head None: base against the working tree and index, untracked files added).
+    Each entry: path, status (A/M/D/R), old_path, old / new ranges, added lines."""
+    revs = [base, head] if head else [base]
+    listed = _parse_name_status(_git(root, ["diff", "--relative", "--no-color", "-M", "-z", "--name-status", *revs, "--"]))
+    hunks = _hunks_both(_git(root, ["diff", "--relative", "--no-color", "--no-ext-diff", "--no-textconv",
+                                    "--src-prefix=a/", "--dst-prefix=b/", "-M", "-U0", *revs, "--"]))
+    out = []
+    for ch in listed:
+        st = ch["status"] if ch["status"] in ("A", "D", "R") else "M"
+        h = hunks.get(ch["path"]) or {"old": [], "new": [], "added": [], "old_gap": [], "new_gap": []}
+        out.append({"path": ch["path"], "status": st, "old_path": ch["old_path"] if st == "R" else None, **h})
+    if head is None:
+        seen = {c["path"] for c in out}
+        for path in _git(root, ["ls-files", "-o", "--exclude-standard", "-z"]).split("\0"):
+            if path and path not in seen:
+                try:
+                    text = (Path(root) / path).read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    text = ""
+                out.append({"path": path, "status": "A", "old_path": None, "old": [], "new": [], "old_gap": [],
+                            "new_gap": [], "added": list(enumerate(text.splitlines(), 1))})
+    return out
+
+
+def changed_since(root, graph_sha: str, base_sha: str) -> list[str]:
+    return [p for p in _git(root, ["diff", "--relative", "--name-only", "-z", graph_sha, base_sha, "--"]).split("\0") if p]
+
+
+def _is_ancestor(root, a: str, b: str) -> bool:
+    try:
+        _git(root, ["merge-base", "--is-ancestor", a, b])
+        return True
+    except ValueError:
+        return False
+
+
+def graph_commit(st, db) -> str | None:
+    """The commit recorded at index time: meta `commit` (one repo of a linked DB when it has one), else `.cg-head`."""
+    c = (st.meta() or {}).get("commit")
+    if isinstance(c, dict):
+        vals = [v for v in c.values() if v]
+        c = vals[0] if len(vals) == 1 else None
+    if c:
+        return str(c)
+    try:
+        from .mcp_graphs import read_cg_head
+        return read_cg_head(Path(db))[0]
+    except Exception:          # noqa: BLE001 - a missing / unreadable stamp means unknown
+        return None
+
+
+def freshness(root, graph_sha: str | None, base_sha: str, head_sha: str) -> dict:
+    out = {"graph": graph_sha, "head": head_sha, "base": base_sha, "status": "unknown", "changed_files": 0, "files": []}
+    if not graph_sha:
+        return out
+    try:
+        graph_full = rev_sha(root, graph_sha)
+    except ValueError:
+        out["status"] = "missing"         # the graph's commit is not in this checkout (shallow clone, other repo)
+        return out
+    out["graph"] = graph_full
+    if graph_full in (head_sha, base_sha):
+        out["status"] = "ok"
+        return out
+    # the reviewed change itself is not drift: a graph at base is ok. Drift is what changed between the graph's
+    # commit and the base (main moved on after the graph was built, or the graph is newer than the base).
+    files = changed_since(root, graph_full, base_sha)
+    out["files"], out["changed_files"] = files, len(files)
+    if not files:
+        out["status"] = "ok"
+    elif _is_ancestor(root, base_sha, graph_full) and _is_ancestor(root, graph_full, head_sha):
+        out["status"] = "between"
+    elif _is_ancestor(root, base_sha, graph_full):
+        out["status"] = "ahead"
+    else:
+        out["status"] = "behind"
+    return out
+
+
+def freshness_line(fr: dict) -> str:
+    g = (fr.get("graph") or "")[:8] or "unknown"
+    h = (fr.get("head") or "")[:8]
+    s = fr["status"]
+    if s == "ok":
+        return f"graph {g} head {h} ok"
+    if s == "behind":
+        return f"graph {g} head {h} behind: {_plural(fr['changed_files'], 'changed file')} since graph"
+    if s == "between":
+        return f"graph {g} head {h} between base and head: {_plural(fr['changed_files'], 'changed file')} since base"
+    if s == "ahead":
+        return f"graph {g} head {h} ahead: {_plural(fr['changed_files'], 'changed file')} between base and graph"
+    if s == "missing":
+        return f"graph {g} head {h} unknown: the graph commit is not in this checkout"
+    return f"graph unknown head {h}"
+
+
+# ----------------------------------------------------------------------------------------------- symbols
+
+def _rows(st, ids) -> dict[str, dict]:
+    info: dict[str, dict] = {}
+    ids = list(ids)
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        q = ",".join("?" * len(chunk))
+        for r in st.q(f"SELECT id, kind, name, fqn, file, line, end_line, entry_kind, attrs FROM nodes WHERE id IN ({q})", chunk):
+            info[r["id"]] = dict(r)
+    return info
+
+
+def _names_in_file(st, path: str) -> set[str]:
+    rows = st.q("SELECT name FROM nodes WHERE file=?", (path,))
+    if not rows and "/" in path:
+        rows = st.q("SELECT name FROM nodes WHERE file LIKE ? ESCAPE '\\'", ("%/" + Q._like(path),))
+    return {r["name"] for r in rows}
+
+
+def _short_name(name: str | None) -> str:
+    return re.split(r"[.:\\#]", name or "")[-1] if name else ""
+
+
+def map_changes(st, changes: list[dict], side: str) -> tuple[list[str], list[dict], list[str]]:
+    """Changed symbol ids, new symbols not in the graph (`file`, `line`, `name`), and changed files with no symbol."""
+    ids, new, empty, seen = [], [], [], set()
+    for ch in changes:
+        path, status = ch["path"], ch["status"]
+        if status == "D":
+            got = Q.file_symbols(st, path, None)
+        elif status == "A":
+            got = Q.file_symbols(st, path, None)
+        elif side == "old":
+            got = _at(st, ch.get("old_path") or path, ch["old"], ch["old_gap"], status == "R")
+        else:
+            got = _at(st, path, ch["new"], ch["new_gap"], status == "R")
+            if not got and ch.get("old_path"):
+                got = _at(st, ch["old_path"], ch["old"], ch["old_gap"], True)
+        got = [i for i in got if i not in seen]
+        seen.update(got)
+        ids += got
+        if status != "D":
+            known = _names_in_file(st, path) | (_names_in_file(st, ch["old_path"]) if ch.get("old_path") else set())
+            short = {_short_name(n) for n in known}
+            fresh = []
+            for line_no, text in ch.get("added") or []:
+                m = _DECL.match(text)
+                if m and m.group(1) not in known and m.group(1) not in short:
+                    fresh.append({"file": path, "line": line_no, "name": m.group(1)})
+            if status == "A" and not got and not fresh:
+                fresh.append({"file": path, "line": None, "name": None})
+            new += fresh
+        if not got and status != "A":
+            empty.append(path)
+    return ids, new, empty
+
+
+def _at(st, path: str, ranges: list, gaps: list, whole: bool = False) -> list[str]:
+    """Symbols on the changed lines, plus those around a gap (an insertion / deletion point after line N that
+    lies inside the symbol: lines N and N+1 both belong to it). `whole`: a rename with no hunks is the whole file."""
+    if not ranges and not gaps:
+        return Q.file_symbols(st, path, None) if whole else []
+    ids = Q.file_symbols(st, path, ranges) if ranges else []
+    for n in gaps:
+        if n < 1:
+            continue
+        after = set(Q.file_symbols(st, path, [(n + 1, n + 1)]))
+        ids += [i for i in Q.file_symbols(st, path, [(n, n)]) if i in after and i not in ids]
+    return ids
+
+
+def _deep_match(node: dict, patterns: list[str]) -> bool:
+    f, name, fqn = node.get("file") or "", node.get("name") or "", node.get("fqn") or ""
+    for p in patterns:
+        if any(c in p for c in "*?["):
+            if fnmatch.fnmatch(f, p) or fnmatch.fnmatch(fqn, p) or fnmatch.fnmatch(name, p):
+                return True
+        elif p.lower() in f.lower() or p.lower() in fqn.lower() or p.lower() in name.lower():
+            return True
+    return False
+
+
+# ----------------------------------------------------------------------------------------------- walks
+
+def _walk(st, seed: str, depth: int, direction: str, min_rank: int, test_ids: set) -> list[dict]:
+    """Breadth-first over FLOW_KINDS edges. direction `in`: callers (row at the call site); `out`: callees (row at the
+    callee's definition, or the use site when the callee has no file, e.g. a table or an env key)."""
+    kinds = ",".join("?" * len(FLOW_KINDS))
+    near, far = ("dst", "src") if direction == "in" else ("src", "dst")
+    seen, frontier, out = {seed}, [seed], []
+    for hop in range(1, depth + 1):
+        nxt = []
+        for nid in frontier:
+            rows = st.q(f"SELECT {far} AS other, kind, file, line, confidence FROM edges WHERE {near}=? AND kind IN ({kinds}) "
+                        "AND conf_rank>=? ORDER BY file, line", (nid, *FLOW_KINDS, min_rank))
+            for r in rows:
+                other = r["other"]
+                if other in seen or other in test_ids:
+                    continue
+                seen.add(other)
+                nxt.append(other)
+                out.append({"id": other, "hop": hop, "via": seed if hop == 1 else nid, "edge": r["kind"],
+                            "confidence": r["confidence"], "site_file": r["file"], "site_line": r["line"]})
+        frontier = nxt
+        if not frontier:
+            break
+    return out
+
+
+def _client_calls(cst, handler: str, route_ids: list[str]) -> list[dict]:
+    """Client call sites in a linked DB: client code -HTTP_CALLS-> endpoint -MATCHES_ROUTE-> route -ROUTES_TO-> handler."""
+    def ids_for(nid):
+        return [r["id"] for r in cst.q("SELECT id FROM nodes WHERE id=? OR id LIKE ? ESCAPE '\\'", (nid, "%:" + Q._like(nid)))]
+    routes = set()
+    for h in ids_for(handler):
+        routes.update(r["src"] for r in cst.q("SELECT src FROM edges WHERE dst=? AND kind='ROUTES_TO'", (h,)))
+    for rid in route_ids:
+        routes.update(ids_for(rid))
+    out, seen = [], set()
+    for rid in sorted(routes):
+        for m in cst.q("SELECT src FROM edges WHERE dst=? AND kind='MATCHES_ROUTE'", (rid,)):
+            ep = cst.node(m["src"])
+            for c in cst.q("SELECT src, file, line FROM edges WHERE dst=? AND kind='HTTP_CALLS' ORDER BY file, line", (m["src"],)):
+                key = (c["src"], c["file"], c["line"])
+                if key in seen:
+                    continue
+                seen.add(key)
+                cn = cst.node(c["src"])
+                out.append({"id": c["src"], "name": cn["name"] if cn else Q.short_id(c["src"]), "kind": cn["kind"] if cn else "?",
+                            "file": c["file"], "line": c["line"], "route": rid,
+                            "endpoint": ep["name"] if ep else Q.short_id(m["src"]), "via": handler})
+    return out
+
+
+# ----------------------------------------------------------------------------------------------- main
+
+def diff_impact(st, db: str, root, base: str, head: str | None = None, *, depth: int = 1, limit: int = 50,
+                deep_paths: list[str] | None = None, tests: bool = True, clients=None,
+                min_conf: str = "heuristic", near_depth: int | None = 3) -> dict:
+    """Review scope of base..head. Raises ValueError for a bad revision or a root that is not a checkout."""
+    base_sha = _sha(root, base)
+    head_sha = _sha(root, head) if head else _sha(root, "HEAD")
+    changes = diff_changes(root, base, head)
+    fr = freshness(root, graph_commit(st, db), base_sha, head_sha)
+    # the graph's line numbers are the new side when it was built at the head, else the old side (built at base / main)
+    # line numbers come from the new side when the graph is at the head, or when it was built on top of the base
+    # (it holds the head's content, or the range's own changes); otherwise from the old side (graph at base / main)
+    newest_side = fr.get("graph") == head_sha or fr["status"] in ("unknown", "missing", "between", "ahead")
+    side = "new" if newest_side else "old"
+    ids, new, empty = map_changes(st, changes, side)
+    info = _rows(st, ids)
+    stale = set(fr.get("files") or [])
+    deep_paths = list(deep_paths or [])
+    changed = []
+    for nid in ids:
+        n = info.get(nid)
+        if not n or n["kind"] in SKIP_KINDS:
+            continue
+        deep = bool(deep_paths) and _deep_match(n, deep_paths)
+        changed.append({"id": nid, "name": n["name"], "kind": n["kind"], "file": n["file"], "line": n["line"],
+                        "depth": max(depth, 2) if deep else depth, "deep": deep,
+                        **({"stale": True} if n["file"] in stale else {})})
+    changed.sort(key=lambda c: (c["file"] or "", c["line"] or 0, c["id"]))
+    changed_ids = {c["id"] for c in changed}
+    min_rank = CONFIDENCE_RANK.get(min_conf, 0)
+    # test code is listed under tests, not as a caller
+    all_tests = {r["id"] for r in st.q("SELECT id FROM nodes WHERE kind='test' OR entry_kind='test'")}
+    callers, callees, seen_in, seen_out = [], [], set(changed_ids), set(changed_ids)
+    for c in changed:
+        if c["id"] in all_tests:
+            continue
+        for row in _walk(st, c["id"], c["depth"], "in", min_rank, all_tests):
+            if row["id"] not in seen_in:
+                seen_in.add(row["id"])
+                callers.append(row)
+        for row in _walk(st, c["id"], c["depth"], "out", min_rank, all_tests):
+            if row["id"] not in seen_out:
+                seen_out.add(row["id"])
+                callees.append(row)
+    meta = _rows(st, [r["id"] for r in callers + callees])
+    for row, where in [(r, "site") for r in callers] + [(r, "def") for r in callees]:
+        n = meta.get(row["id"]) or {}
+        row["name"], row["kind"] = n.get("name") or Q.short_id(row["id"]), n.get("kind") or "?"
+        if where == "def" and n.get("file"):
+            row["file"], row["line"] = n["file"], n.get("line")
+        else:
+            row["file"], row["line"] = row["site_file"] or n.get("file"), row["site_line"] or n.get("line")
+        row["via"] = Q.short_id(row["via"])
+    for rows in (callers, callees):
+        rows.sort(key=lambda r: (r["hop"], r.get("file") or "", r.get("line") or 0, r["id"]))
+    test_rows = []
+    if tests:
+        seeds = [c["id"] for c in changed if c["id"] not in all_tests]
+        by_file: dict[str, dict] = {}
+        if seeds:
+            cov = Q.tests_covering(st, "", targets=seeds, min_conf=min_conf, near_depth=near_depth)
+            for key in ("direct", "transitive", "ui"):
+                for t in cov.get(key) or []:
+                    f = t.get("file")
+                    if not f or f in by_file:
+                        if f in by_file:
+                            by_file[f]["tests"] += 1
+                        continue
+                    by_file[f] = {"file": f, "line": t.get("line"), "name": t.get("name"), "kind": f"{key} test",
+                                  "via": _via_of(t), "tests": 1}
+        for c in changed:          # a changed test file is in scope too
+            if c["id"] in all_tests and c["file"] and c["file"] not in by_file:
+                by_file[c["file"]] = {"file": c["file"], "line": c["line"], "name": c["name"], "kind": "changed test",
+                                      "via": Q.short_id(c["id"]), "tests": 1}
+        test_rows = sorted(by_file.values(), key=lambda t: (t["file"], t["line"] or 0))
+    client_rows: list[dict] | None = None
+    if clients is not None:
+        client_rows, seen_c = [], set()
+        for c in changed:
+            route_ids = [c["id"]] if c["kind"] == "route" else []
+            for row in _client_calls(clients, c["id"], route_ids):
+                key = (row["id"], row["file"], row["line"])
+                if key not in seen_c:
+                    seen_c.add(key)
+                    row["via"] = Q.short_id(row["via"])
+                    client_rows.append(row)
+    sections = {"changed": changed + [{"file": n["file"], "line": n["line"], "name": n["name"], "kind": "new, not in graph",
+                                       "new": True} for n in new],
+                "callers": callers, "callees": callees, "tests": test_rows, "clients": client_rows or []}
+    shown, truncated = _cap(sections, limit)
+    out = {"base": base, "head": head, "base_sha": base_sha, "head_sha": head_sha, "freshness": fr, "side": side,
+           "depth": depth, "deep_paths": deep_paths, "limit": limit,
+           "files": [{"path": c["path"], "status": c["status"], **({"old_path": c["old_path"]} if c.get("old_path") else {})}
+                     for c in changes],
+           "not_indexed": empty, "counts": {k: len(v) for k, v in sections.items()}, "truncated": truncated,
+           "tests_skipped": not tests, "clients_db": clients is not None}
+    for k in SECTIONS:
+        out[k] = [{kk: vv for kk, vv in r.items() if kk not in ("site_file", "site_line")} for r in shown[k]]
+    return out
+
+
+def _cap(sections: dict[str, list], limit: int) -> tuple[dict, dict]:
+    """At most `limit` rows in total (0: no cap). Changed symbols first, then a fair share of what is left for each
+    other section, so a long caller list does not hide the tests."""
+    if not limit or limit <= 0:
+        return dict(sections), {k: 0 for k in sections}
+    shown = {k: [] for k in sections}
+    budget = limit
+    first = sections["changed"][:budget]
+    shown["changed"], budget = first, budget - len(first)
+    rest = [k for k in SECTIONS[1:] if sections[k]]
+    alloc = {k: 0 for k in rest}
+    while budget > 0:
+        open_ = [k for k in rest if alloc[k] < len(sections[k])]
+        if not open_:
+            break
+        for k in open_:
+            if budget <= 0:
+                break
+            alloc[k] += 1
+            budget -= 1
+    for k in rest:
+        shown[k] = sections[k][:alloc[k]]
+    return shown, {k: len(sections[k]) - len(shown[k]) for k in sections}
+
+
+def _loc(r: dict) -> str:
+    f = r.get("file") or "?"
+    return f"{f}:{r['line']}" if r.get("line") else f
+
+
+def render(res: dict) -> str:
+    out = [freshness_line(res["freshness"])]
+    fr = res["freshness"]
+    if fr.get("files") and fr["status"] in ("behind", "ahead"):
+        files = fr["files"]
+        out.append(f"graph drift ({_plural(len(files), 'file')} differ between graph and base; their line numbers may be off)")
+        out += [f"  {p}" for p in files[:10]]
+        if len(files) > 10:
+            out.append(f"  … {len(files) - 10} more")
+    labels = {"changed": "changed symbols", "callers": "callers", "callees": "callees", "tests": "tests",
+              "clients": "clients"}
+    for k in SECTIONS:
+        if k == "tests" and res.get("tests_skipped"):
+            continue
+        if k == "clients" and not res.get("clients_db"):
+            continue
+        rows, more = res[k], res["truncated"].get(k, 0)
+        out.append(f"{labels[k]} ({res['counts'][k]})")
+        for r in rows:
+            if k == "changed":
+                if r.get("new"):
+                    out.append(f"  {_loc(r)}  {r['name'] or '(whole file)'}  (new, not in graph)")
+                else:
+                    tail = (" depth 2 (deep path)" if r.get("deep") else "") + ("  [stale file]" if r.get("stale") else "")
+                    out.append(f"  {_loc(r)}  {r['name']}  ({r['kind']}){tail}")
+            elif k in ("callers", "callees"):
+                hop = f"  hop {r['hop']}" if r["hop"] > 1 else ""
+                arrow = "->" if k == "callers" else "<-"
+                out.append(f"  {_loc(r)}  {r['name']}  ({r['kind']})  {arrow} {r['via']}{hop}")
+            elif k == "tests":
+                extra = f", {r['tests']} tests" if r.get("tests", 1) > 1 else ""
+                out.append(f"  {_loc(r)}  {r['name']}  ({r['kind']}{extra})  -> {r['via']}")
+            else:
+                out.append(f"  {_loc(r)}  {r['name']}  ({r['kind']})  {r['endpoint']} -> {r['via']}")
+        if not rows and not more:
+            out.append("  (none)")
+        if more:
+            out.append(f"  … {more} more (use --limit)")
+    if res.get("not_indexed"):
+        out.append("changed files with no symbol in the graph: " + ", ".join(res["not_indexed"][:10])
+                   + (f" … {len(res['not_indexed']) - 10} more" if len(res["not_indexed"]) > 10 else ""))
+    return "\n".join(out)
+
+
+def to_json(res: dict) -> str:
+    return json.dumps(res, indent=1, default=str)

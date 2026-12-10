@@ -17,6 +17,7 @@ export const docGroups: DocGroup[] = [
       { slug: 'install', title: 'Install' },
       { slug: 'cloud-agents', title: 'Cloud agents' },
       { slug: 'cli', title: 'CLI' },
+      { slug: 'diff-impact', title: 'Review scope' },
       { slug: 'configuration', title: 'Configuration' },
       { slug: 'mcp', title: 'MCP' }
     ]
