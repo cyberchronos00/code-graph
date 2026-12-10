@@ -212,7 +212,7 @@ def build(db: str, root=None, head: str | None = None, *, quiet: bool = False) -
     st = GraphStore(db)
     meta = st.meta() or {}
     if meta.get("repos"):
-        raise OverlayError("a linked graph of several repositories has no single checkout to overlay")
+        return _build_linked(db, meta, root, head, quiet, t0)
     root = Path(root or default_root(meta.get("root"))).resolve()
     graph_sha = graph_commit(st, db)
     if not graph_sha:
@@ -254,6 +254,103 @@ def _report(info: dict, quiet: bool) -> None:
               f"{info['seconds']:.2f}s{' (cached)' if info.get('cached') else ''}", file=sys.stderr)
         if info.get("uncommitted"):
             print(f"cg: overlay includes {info['uncommitted']} uncommitted/untracked file(s)", file=sys.stderr)
+
+
+def _member_root(db: str) -> Path | None:
+    try:
+        s = GraphStore(db)
+        try:
+            r = (s.meta() or {}).get("root")
+        finally:
+            s.db.close()
+        return Path(r).resolve() if r else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _remote_name(root: Path) -> str | None:
+    url = _git(root, ["config", "--get", "remote.origin.url"], check=False).strip()
+    if not url:
+        return None
+    return re.sub(r"\.git$", "", url.rstrip("/")).rsplit("/", 1)[-1].rsplit(":", 1)[-1] or None
+
+
+def pick_member(meta: dict, root: Path) -> str:
+    """The member of a linked graph whose checkout `root` is: its recorded root (the same directory, or root inside
+    it), else the member named like the checkout's directory or its origin remote."""
+    repos = list(meta.get("repos") or [])
+    sources = meta.get("sources") or {}
+    roots = {r: _member_root(sources[r]) if sources.get(r) else None for r in repos}
+    for r in repos:
+        rr = roots[r]
+        if rr is not None and (root == rr or rr in root.parents):
+            return r
+    names = {root.name}
+    rn = _remote_name(root)
+    if rn:
+        names.add(rn)
+    for r in repos:
+        if r in names:
+            return r
+    known = ", ".join(f"{r} ({roots[r] or 'no recorded root'})" for r in repos)
+    raise OverlayError(f"the checkout {root} is no member of this linked graph; members: {known}")
+
+
+def _build_linked(db: str, meta: dict, root, head, quiet: bool, t0: float) -> dict:
+    """A linked graph: overlay the member whose checkout `root` is, then link it again with the other members as they
+    are, so cross-repo edges (client calls -> routes) to unchanged code are kept and new code is linked too."""
+    from .link import link, link_many
+    root = Path(root or default_root(None)).resolve()
+    member = pick_member(meta, root)
+    sources = meta.get("sources") or {}
+    src = sources.get(member)
+    if not src or not os.path.isfile(src):
+        raise OverlayError(f"the member graph of {member} is missing ({src}); re-run `cg link` with it")
+    inner = build(src, root, head, quiet=True)
+    repos = list(meta["repos"])
+    h = hashlib.sha256(f"{Path(db).resolve()}|{os.stat(db).st_mtime_ns}|{inner['db']}|{member}".encode())
+    for r in repos:
+        if r != member and sources.get(r) and os.path.isfile(sources[r]):
+            s = os.stat(sources[r])
+            h.update(f"|{r}:{sources[r]}:{s.st_size}:{s.st_mtime_ns}".encode())
+    out_dir = overlay_dir() / f"linked-{member[:20]}-{h.hexdigest()[:12]}"
+    merged = out_dir / "graph.db"
+    info = {k: v for k, v in inner.items() if k not in ("db", "seconds", "cached")}
+    info.update(member=member, root=str(root))
+    if not (merged.is_file() and (out_dir / "ok").is_file()):
+        shutil.rmtree(out_dir, ignore_errors=True)
+        out_dir.mkdir(parents=True)
+        paths = {r: (inner["db"] if r == member else sources.get(r)) for r in repos}
+        missing = [r for r, p in paths.items() if not p or not os.path.isfile(p)]
+        if missing:
+            shutil.rmtree(out_dir, ignore_errors=True)
+            raise OverlayError(f"member graph(s) missing: {', '.join(missing)}; re-run `cg link`")
+        roles = meta.get("repo_roles") or {}
+        tmp = str(merged) + ".tmp"
+        try:
+            if roles and all(r in roles for r in repos):
+                link_many([(r, paths[r], roles[r]) for r in repos], tmp, allow=meta.get("link_allow") or None,
+                          clients=meta.get("link_clients") or "all")
+            elif len(repos) == 2:
+                be, fe = repos
+                link(paths[be], paths[fe], tmp, be, fe)
+            else:
+                link_many([(r, paths[r], "both") for r in repos], tmp)
+        except Exception as ex:  # noqa: BLE001 - fall back to the graph without the overlay
+            shutil.rmtree(out_dir, ignore_errors=True)
+            raise OverlayError(f"re-linking {member} failed: {ex}") from None
+        os.replace(tmp, merged)
+        (out_dir / "ok").write_text(json.dumps({k: v for k, v in info.items() if k != "uncommitted"}))
+        cached = False
+    else:
+        cached = True
+    info.update(db=str(merged), seconds=round(time.time() - t0, 2), cached=cached)
+    if not quiet:
+        print(f"cg: overlay {len(info.get('files') or [])} changed file(s) in {member}, re-linked with "
+              f"{len(repos) - 1} other member(s), {info['seconds']}s" + (" (cached)" if cached else ""), file=sys.stderr)
+        if info.get("uncommitted"):
+            print(f"cg: overlay includes {info['uncommitted']} uncommitted/untracked file(s)", file=sys.stderr)
+    return info
 
 
 def _build(st, meta, db, root: Path, graph_sha, head, head_sha, files, out_dir: Path, merged: Path) -> dict:

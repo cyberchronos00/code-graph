@@ -76,6 +76,30 @@ The settings are stored with the graph, so `cg serve`, `cg routes`, `cg plan` an
 
 `cg config show [ROOT]` prints each effective value and where it comes from (flag, `.cg.yaml`, preset or detection); `--json` prints the same as data. `cg config validate [ROOT]` checks the file and exits 2 when it is invalid. Unknown top-level keys are kept and listed under `stats.config.ignored_keys`; validate suggests a likely typo (`skip_dir` → `skip_dirs`).
 
+## Graph DB aliases
+
+A repo whose own graph covers only one side (a frontend whose `out/graph.db` has no backend code) can name the other
+graphs, so agents and people do not mistake "not in this graph" for "does not exist":
+
+```yaml
+dbs:
+  front: out/graph.db                    # this repo only
+  api: ~/.cache/cg/api/graph.db          # a fetched backend graph ($VARS and ~ are expanded)
+  linked: out/front+api.db               # `cg link` of both: pages -> routes -> tables
+default_db: linked                       # what a command without --db uses
+```
+
+- Paths are relative to the repo root (the git top level of where you run, or `--root`).
+- `--db ALIAS` works wherever `--db` does (`search`, `impact`, `verify`, `diff-impact`, …); a path still works.
+- `default_db` is used by read commands without `--db`; commands that write their DB (`index`, `link`, `refresh`,
+  `watch`, …) never fill it in.
+- When `search`, `snippet`, `node`, `impact`, `readers` or `writers` find nothing, the other aliases are checked:
+  `hint: 'Ledger::post' is not in front; found in api (use --db api)`.
+- MCP: every tool takes `db="ALIAS"`, `graphs` lists the aliases, a miss carries the same hint (structured `hint`),
+  and a server started without `--db` serves `default_db`.
+- `cg config show` lists each alias with `exists` / `missing`; `cg config validate` rejects a `default_db` that is
+  not an alias.
+
 ## Apps and workspace
 
 `cg index <root> --db out/mono.db` indexes each app into `out/mono.<app>.db` and writes **one** combined `out/mono.db` for every app. Per-pair databases are not written. With a single app, `out/mono.db` is that app's graph.

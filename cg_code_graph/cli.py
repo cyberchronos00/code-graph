@@ -219,7 +219,10 @@ def main(argv=None):
     finally:
         text = buf.getvalue()
         if text:
-            sys.stdout.write(_mark_output(text))
+            text = _mark_output(text)
+            if not _RUN.get("json"):
+                text += _miss_hint(text)
+            sys.stdout.write(text)
             sys.stdout.flush()
     return rc
 
@@ -248,7 +251,9 @@ def _mark_output(text: str) -> str:
 
 def _use_overlay(a, cmd: str) -> int | None:
     """--overlay / CG_OVERLAY=1: swap a.db for the overlay DB (warn and keep the graph when it cannot be built)."""
-    _RUN.update(db=a.db, main_db=a.db, json=bool(getattr(a, "json", False)), root=getattr(a, "root", None))
+    _RUN.update(db=a.db, main_db=a.db, json=bool(getattr(a, "json", False)), root=getattr(a, "root", None), cmd=cmd,
+                spec=getattr(a, "spec", None) or getattr(a, "name", None) if cmd in ("search", "snippet", "node", "impact",
+                                                                                       "readers", "writers") else None)
     if not (getattr(a, "overlay", False) or os.environ.get("CG_OVERLAY") == "1"):
         return None
     from .overlay import OverlayError, build
@@ -261,6 +266,58 @@ def _use_overlay(a, cmd: str) -> int | None:
     a.db = info["db"]
     _RUN["db"] = a.db
     return None
+
+
+# commands that write their --db: an alias is resolved, but default_db is never filled in for them
+_DB_WRITERS = ("index", "link", "refresh", "watch", "hooks", "clean", "setup", "install", "uninstall")
+MISS_MARKERS = ("no matches for ", "no node matches ", "no method matches ", "no stored property, table or column ")
+
+
+def _db_args(ap, args: list[str]) -> list[str]:
+    """`--db ALIAS` -> the `.cg.yaml` dbs path; no `--db` -> default_db (read commands only)."""
+    cmd = _command_of(args)
+    sp = next((x for x in ap._actions if isinstance(x, argparse._SubParsersAction)), None)
+    p = sp.choices.get(cmd) if sp and cmd else None
+    if p is None or not any("--db" in x.option_strings for x in p._actions):
+        return args
+    from . import dbalias as DA
+    root = None
+    if "--root" in args[:-1]:
+        root = args[args.index("--root") + 1]
+    al = DA.aliases(DA.repo_root(root))
+    out, seen = [], False
+    i = 0
+    while i < len(args):
+        x = args[i]
+        if x == "--db" and i + 1 < len(args):
+            out += ["--db", al.get(args[i + 1], args[i + 1])]
+            seen, i = True, i + 2
+            continue
+        if x.startswith("--db="):
+            v = x.split("=", 1)[1]
+            out.append("--db=" + al.get(v, v))
+            seen = True
+        else:
+            out.append(x)
+        i += 1
+    if not seen and cmd not in _DB_WRITERS and not any(h in args for h in ("-h", "--help")):
+        d = DA.default(DA.repo_root(root))
+        if d:
+            out += ["--db", d]
+    return out
+
+
+def _miss_hint(text: str) -> str:
+    """A miss in this graph: the other `.cg.yaml` dbs aliases that have it."""
+    spec, db = _RUN.get("spec"), _RUN.get("main_db") or _RUN.get("db")
+    if not spec or not db or not any(m in text[:400] for m in MISS_MARKERS):
+        return ""
+    try:
+        from . import dbalias as DA
+        h = DA.hint(spec, db, DA.repo_root(_RUN.get("root")), mode="search" if _RUN.get("cmd") == "search" else "resolve")
+    except Exception:  # noqa: BLE001 - a hint, never an error
+        return ""
+    return h + "\n" if h else ""
 
 
 def _main(argv=None):
@@ -616,7 +673,7 @@ def _main(argv=None):
         if name == "impact":
             p.add_argument("--plans-dir", help="also list external clients from the snapshot files in this directory (e.g. examples/plans)")
             p.add_argument("--compact", action="store_true", help=_COMPACT_HELP)
-    a = ap.parse_args(argv)
+    a = ap.parse_args(_db_args(ap, args_in))
     if a.cmd in OVERLAY_CMDS:
         _use_overlay(a, a.cmd)
 

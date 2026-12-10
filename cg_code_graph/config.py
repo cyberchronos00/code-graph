@@ -50,6 +50,7 @@ in the index stats (and as a warning by `cg config validate`), so a file written
 from __future__ import annotations
 
 import difflib
+import os
 import re
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -63,6 +64,7 @@ SCHEMA: dict[str, set | None] = {     # top-level key -> allowed sub-keys (None:
                   "processes", "compile_commands"}, "include": None, "apps": None,
     "rust": {"targets"}, "protocols": {"external"}, "lossy": None, "surface": {"ignore"},
     "diff_impact": {"deep_paths", "siblings", "siblings_limit", "duplicates"},
+    "dbs": None, "default_db": None,
 }
 APP_KEYS = ("name", "root", "role", "links")
 APP_ROLES = ("backend", "frontend")
@@ -364,6 +366,18 @@ def parse(data: Any, fname: str = ".cg.yaml") -> dict:
         if isinstance(v, bool) or not isinstance(v, int) or v < 0:
             raise ConfigError(f"{fname}: diff_impact.siblings_limit: expected a number 0 or more (0: all), got {v!r}")
         out.setdefault("diff_impact", {})["siblings_limit"] = v
+    if data.get("dbs") is not None:        # graph DB aliases: `--db api`
+        dbs = data["dbs"]
+        if not isinstance(dbs, dict) or not all(isinstance(k, str) and re.fullmatch(r"[A-Za-z][\w.-]*", k)
+                                                and isinstance(v, str) and v.strip() for k, v in dbs.items()):
+            raise ConfigError(f"{fname}: dbs: expected a mapping of alias (a name) to a graph DB path, got {dbs!r}")
+        out["dbs"] = {k: v.strip() for k, v in dbs.items()}
+    if data.get("default_db") is not None:
+        d = data["default_db"]
+        if not isinstance(d, str) or d not in (out.get("dbs") or {}):
+            raise ConfigError(f"{fname}: default_db: expected one of the dbs aliases "
+                              f"({', '.join(out.get('dbs') or {}) or 'none defined'}), got {d!r}")
+        out["default_db"] = d
     if data.get("lossy") is not None:      # #88: extra lossy-transform call names / globs for `cg roundtrip`
         out["lossy"] = _strings(data["lossy"], f"{fname}: lossy")
     ignored = sorted(str(k) for k in set(data) - KNOWN_KEYS)
@@ -640,6 +654,10 @@ def effective(root: str | Path, python_roots: list[str] | None = None, gates: st
     sb = (cfg.get("diff_impact") or {}).get("siblings")
     row("diff_impact.siblings", bool(sb), f"{fname} diff_impact.siblings" if sb is not None
         else "false (--siblings adds the section)")
+    from .dbalias import aliases as _aliases
+    for name, path in _aliases(root, cfg).items():
+        row(f"dbs.{name}", ("default_db, " if cfg.get("default_db") == name else "")
+            + f"{'exists' if os.path.isfile(path) else 'missing'}: {path}", f"{fname} dbs")
     if cfg.get("apps"):
         for a in cfg["apps"]:
             row("apps", f"{a['name']}: {a['root'] or '.'} ({a['role']})", f"{fname} apps")

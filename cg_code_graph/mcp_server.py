@@ -308,9 +308,18 @@ def _run_call(fn, args, kwargs) -> tuple[str, dict]:
     kwargs = dict(kwargs)
     graph = kwargs.pop("graph", None)
     want_overlay = kwargs.pop("overlay", None) if fn.__name__ in OVERLAY_TOOLS else None
+    dbsel = kwargs.pop("db", None) if fn.__name__ not in _NO_DB_ARG else None
     paths = _call_paths(fn, args, kwargs)
     named = None
-    if STATE.get("multi") and fn.__name__ not in ("graphs", "doctor"):
+    if dbsel:
+        al = _aliases()
+        path = al.get(dbsel) or (dbsel if os.path.isfile(dbsel) else None)
+        if not path or not os.path.isfile(path):
+            known = ", ".join(f"{n}{'' if os.path.isfile(p) else ' (missing)'}" for n, p in al.items()) or "none in .cg.yaml dbs"
+            return (f"unknown db {dbsel!r}: aliases: {known}. Call graphs() to list them.",
+                    {"complete": False, "recorded": False, "languages": {}})
+        _CALL.set({"db": str(Path(path).resolve()), "graph_name": dbsel})
+    elif STATE.get("multi") and fn.__name__ not in ("graphs", "doctor"):
         try:
             entry = resolve_graph(STATE["registry"], graph=graph, paths=paths,
                                   cwd=Path.cwd(), mcp_roots=_MCP_ROOTS.get())
@@ -362,7 +371,11 @@ def _run_call(fn, args, kwargs) -> tuple[str, dict]:
     if note:
         txt = txt.rstrip() + "\n" + note
         comp["_extra"] = {**(comp.get("_extra") or {}), "stale": True}
-    if isinstance(txt, str) and any(m in txt[:300] for m in UNKNOWN_MARKERS):
+    if isinstance(txt, str) and any(m in txt[:400] for m in UNKNOWN_MARKERS):
+        h = _alias_hint(fn, args, kwargs)
+        if h:
+            txt = txt.rstrip() + "\n" + h
+            comp["_extra"] = {**(comp.get("_extra") or {}), "hint": h}
         txt = txt.rstrip() + _close_note(fn, args, kwargs)
     txt, fr = _mark_stale(fn.__name__, txt)
     if fr is not None:
@@ -374,7 +387,27 @@ def _run_call(fn, args, kwargs) -> tuple[str, dict]:
 
 OVERLAY_TOOLS = ("impact", "callers", "search", "node", "snippet", "readers", "writers", "tests_covering", "reaches",
                  "downstream", "siblings")
-UNKNOWN_MARKERS = ("no method matches", "no symbol matches", "not found:", "no node matches", "nothing matched the spec")
+UNKNOWN_MARKERS = ("no method matches", "no symbol matches", "not found:", "no node matches", "nothing matched the spec",
+                   "no matches for ", "no stored property, table or column ")
+_NO_DB_ARG = ("index", "doctor", "graphs", "how")
+
+
+def _alias_hint(fn, args, kwargs) -> str:
+    """The spec is not in this graph: the other .cg.yaml dbs aliases that have it."""
+    try:
+        bound = inspect.signature(fn).bind_partial(*args, **kwargs).arguments
+    except TypeError:
+        bound = kwargs
+    spec = next((v for v in bound.values() if isinstance(v, str) and v), None)
+    if not spec or not _aliases():
+        return ""
+    from .dbalias import hint
+    call = _CALL.get() or {}
+    try:
+        return hint(spec, call.get("main_db") or call.get("db") or STATE["db"], _alias_root(),
+                    mode="search" if fn.__name__ == "search" else "resolve", flag="db")
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _use_overlay() -> dict:
@@ -506,6 +539,11 @@ def tool(fn):
         ssig = sig.replace(parameters=[p for p in ps if p.kind == p.POSITIONAL_OR_KEYWORD]
                            + [p for p in ps if p.kind == p.KEYWORD_ONLY] + [extra]
                            + [p for p in ps if p not in kinds])
+    if fn.__name__ not in _NO_DB_ARG and "db" not in ssig.parameters:
+        dp = inspect.Parameter("db", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=str | None)
+        ps = list(ssig.parameters.values())
+        varkw = [p for p in ps if p.kind == p.VAR_KEYWORD]
+        ssig = ssig.replace(parameters=[p for p in ps if p.kind != p.VAR_KEYWORD] + [dp] + varkw)
     if fn.__name__ in OVERLAY_TOOLS:
         ov = inspect.Parameter("overlay", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=bool | None)
         ps = list(ssig.parameters.values())
@@ -1927,9 +1965,41 @@ def graphs() -> str:
     default. An ambiguous choice returns the list instead of guessing."""
     from .mcp_graphs import GraphEntry, Registry, render_graphs
     if STATE.get("multi") and STATE.get("registry") is not None:
-        return render_graphs(STATE["registry"])
-    entry = GraphEntry("default", Path(STATE["db"]), roots=[])
-    return render_graphs(Registry([entry]))
+        txt = render_graphs(STATE["registry"])
+    else:
+        txt = render_graphs(Registry([GraphEntry("default", Path(STATE["db"]), roots=[])]))
+    al = _aliases()
+    if al:
+        cur = str(Path(STATE["db"]).resolve())
+        txt += "\n\n.cg.yaml dbs (pass db=\"<alias>\" to any tool):\n" + "\n".join(
+            f"  {n}: {p} ({'exists' if os.path.isfile(p) else 'missing'}){'  <- serving' if p == cur else ''}"
+            for n, p in al.items())
+    return txt
+
+
+def _alias_root() -> Path | None:
+    if STATE.get("root"):
+        return Path(STATE["root"])
+    try:
+        st = GraphStore(STATE["db"])
+        try:
+            r = (st.meta() or {}).get("root")
+        finally:
+            st.db.close()
+        if r and os.path.isdir(r):
+            return Path(r)
+    except Exception:  # noqa: BLE001
+        pass
+    from .dbalias import repo_root
+    return repo_root()
+
+
+def _aliases() -> dict:
+    from .dbalias import aliases
+    try:
+        return aliases(_alias_root())
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 _CORE_TOOLS = ("explore", "search", "node", "snippet", "impact", "reaches", "callers", "routes",
@@ -2116,7 +2186,13 @@ def main(argv=None):
         STATE["multi"] = False
         STATE["registry"] = None
         STATE["graph_entry"] = None
-        STATE["db"] = str(Path(dbs[0] if dbs else STATE["db"]).resolve())
+        from .dbalias import aliases as _al, default as _default, repo_root
+        aroot = repo_root(a.root) if a.root else repo_root()
+        if dbs:
+            chosen = _al(aroot).get(dbs[0], dbs[0])
+        else:
+            chosen = _default(aroot) or STATE["db"]
+        STATE["db"] = str(Path(chosen).resolve())
     else:
         try:
             use = auto if (explicit_file or auto.is_file()) else None

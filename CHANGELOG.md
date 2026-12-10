@@ -8,6 +8,22 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-11
+
+### Added
+- `.cg.yaml` `dbs:` graph DB aliases (alias -> path, relative to the repo, `~` and `$VARS` expanded) and `default_db:`. `--db ALIAS` works wherever `--db` does (including `verify` and `diff-impact`); read commands without `--db` use `default_db`.
+- A miss in `search`, `snippet`, `node`, `impact`, `readers` or `writers` checks the other aliases: `hint: 'X' is not in front; found in api (use --db api)`.
+- MCP: every tool takes `db="ALIAS"`; `graphs` lists the aliases; a miss carries the hint (also the structured `hint`); a server started without `--db` serves `default_db`.
+- `cg config show` lists each alias with `exists` / `missing`; `cg config validate` rejects a `default_db` that is no alias.
+
+### Fixed
+- The PR overlay works on a linked graph: the member whose checkout is `--root` (or the cwd; matched by recorded root, directory name or `origin` remote) is overlaid and linked again with the other members (cached), so `verify`, `diff-impact --overlay`, the `--overlay` read commands and the MCP read tools see new files, and client calls in new code reach the other members' routes. Before, the overlay failed with "a linked graph of several repositories has no single checkout to overlay".
+- `diff-impact` on a linked graph maps the changed files to the member's `<member>/<path>` files.
+
+### Not yet
+- On a linked graph, the stale marks and freshness line stay off (several commits); a re-link takes a few seconds the first time per change set.
+
+
 ## [0.32.0] - 2026-12-11
 
 ### Added

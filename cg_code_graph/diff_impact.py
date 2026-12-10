@@ -223,6 +223,21 @@ def _short_name(name: str | None) -> str:
     return re.split(r"[.:\\#]", name or "")[-1] if name else ""
 
 
+def _member_prefix(st, root, overlay) -> str:
+    """A linked graph stores files as `<member>/<path>`: the prefix of the member whose checkout is diffed."""
+    meta = st.meta() or {}
+    if not meta.get("repos"):
+        return ""
+    member = (overlay or {}).get("member")
+    if not member:
+        try:
+            from .overlay import OverlayError, pick_member
+            member = pick_member(meta, Path(root).resolve())
+        except Exception:  # noqa: BLE001 - not a member checkout: paths as they are
+            return ""
+    return f"{member}/"
+
+
 def map_changes(st, changes: list[dict], side: str) -> tuple[list[str], list[dict], list[str]]:
     """Changed symbol ids, new symbols not in the graph (`file`, `line`, `name`), and changed files with no symbol."""
     ids, new, empty, seen = [], [], [], set()
@@ -356,7 +371,10 @@ def diff_impact(st, db: str, root, base: str, head: str | None = None, *, depth:
         fr["overlay"] = {"files": len(overlay.get("files") or []), "context": overlay.get("context", 0),
                          "seconds": overlay.get("seconds"), "cached": bool(overlay.get("cached"))}
     side = "new" if newest_side else "old"
-    ids, new, empty = map_changes(st, changes, side)
+    prefix = _member_prefix(st, root, overlay)
+    ids, new, empty = map_changes(st, [dict(ch, path=prefix + ch["path"],
+                                            **({"old_path": prefix + ch["old_path"]} if ch.get("old_path") else {}))
+                                       for ch in changes] if prefix else changes, side)
     info = _rows(st, ids)
     stale = set() if overlay is not None else set(fr.get("files") or [])
     hit_stale = _hit_stale(root, fr, head, overlay)

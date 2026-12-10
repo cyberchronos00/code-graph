@@ -100,6 +100,13 @@ Every tool description opens with when to use it and how it differs from its nei
 call (`Example: impact(method="OrderService::place", compact=true)`). `verify` also takes `strict`, `all_changes`,
 `siblings_limit` and `full`.
 
+## Graph DB aliases
+
+With `.cg.yaml` `dbs:` ([aliases](configuration.md#graph-db-aliases)), every tool takes `db="api"` to answer from
+that graph, `graphs()` lists the aliases (`exists` / `missing`, the one being served), an unknown alias lists the
+known ones, and a miss checks the other aliases: `hint: 'Ledger::post' is not in front; found in api (use
+db="api")`, also as the structured `hint`. Started without `--db`, the server serves `default_db`.
+
 ## Hints instead of errors
 
 - Guessed argument names are accepted: `symbol`, `method`, `name`, `target`, `id`, `spec`, `query` for the tool's own
@@ -129,7 +136,8 @@ and `siblings` take `overlay=true` (or the server runs with `CG_OVERLAY=1`): the
 the files changed in the server's checkout (`--root`), re-indexed and cached by content, so symbols new in the PR
 resolve. The structured content has `overlay` (`used`, `files`, `uncommitted`, `cached`, or `error`) and the
 `freshness` object of the main graph. The overlay also re-indexes the files that declare the types a changed file
-names, so a new file's calls into unchanged code resolve. Not in a combined (multi-repo) graph.
+names, so a new file's calls into unchanged code resolve. On a linked graph the member whose checkout is the root is
+overlaid and linked again with the other members (see [diff-impact overlay](diff-impact.md#overlay)).
 
 ## Coverage
 

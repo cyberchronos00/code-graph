@@ -113,6 +113,15 @@ callees (1)
 `search`, `snippet`, `impact`, `node`, `writers`, `readers`, `reaches` and `downstream` take `--overlay` too (or
 `CG_OVERLAY=1` in the environment), with the working tree as head.
 
+### Linked graphs
+
+On a linked graph (`cg link`, several repos), the overlay picks the member whose checkout is `--root` (or the
+checkout you run in): the member's recorded root, else the member named like the checkout's directory or its
+`origin` remote. That member's own graph (the `sources` the link recorded) gets the overlay, then the members are
+linked again (cached), so the PR's new files are new in PR, verify finds them, and client calls in new code reach the
+other members' routes. Changed files map to the member's `<member>/<path>` files. A checkout that is no member is
+refused with the member list, and the command continues without the overlay; so is a missing member graph.
+
 ## New symbols
 
 A declaration on an added line (`def`, `function`, `fn`, `func`, `class`, `interface`, `trait`, `enum`, `struct`,

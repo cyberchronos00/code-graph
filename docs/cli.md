@@ -63,6 +63,8 @@
 
 ## Common flags
 
+`--db` takes a path or a `.cg.yaml` `dbs:` alias (`--db api`); without `--db`, read commands use `default_db`. A miss names the other aliases that have the symbol. See [Graph DB aliases](configuration.md#graph-db-aliases).
+
 | Flag | Where | Meaning |
 |---|---|---|
 | `--db DB` | every query, plus `index`, `link`, `serve`, viz | graph file |
