@@ -8,6 +8,16 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-11
+
+### Added
+- `cg diff-impact --siblings`: a `Siblings not changed (N)` section that lists, for each changed symbol, the sibling code paths the diff did not change, with the changed symbol(s) and a why per row. Uses the `cg siblings` logic: same-named methods in sibling classes (shared parent class, interface or trait), other implementations or overrides of the same method, parallel methods accessing the same table or column, and sibling classes of a changed class. Printed in full, works with `--overlay` and the stale marks; `--json` adds a `siblings` array. `.cg.yaml` `diff_impact.siblings: true` turns it on by default; `--no-siblings` turns it off.
+
+### Not yet
+- The parallel-code why can be broad: a widely used table pulls in every method that accesses it.
+- When a changed method's class is also marked changed on the same line, the class can appear in "sibling of".
+- No MCP `diff-impact` tool.
+
 ## [0.27.0] - 2026-12-11
 
 ### Added

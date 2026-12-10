@@ -441,7 +441,7 @@ def _main(argv=None):
     p.add_argument("--unit-only", action="store_true", help="leave out UI / snapshot / screenshot tests")
     p.add_argument("--max-targets", type=int, default=200, help="walk at most N changed symbols (0: no cap)")
     p = sub.add_parser("diff-impact", usage="cg diff-impact <base> [<head>] --db DB [--root ROOT] [--depth N] [--limit N] "
-                                            "[--json] [--clients CLIENT_DB] [--no-tests] [--phpunit] [--overlay] "
+                                            "[--json] [--clients CLIENT_DB] [--no-tests] [--phpunit] [--overlay] [--siblings] "
                                             "[--min-confidence {heuristic,resolved,exact}]", help="review scope of a git diff from a prebuilt graph: changed symbols, their "
                                             "callers and callees, the tests and client call sites that reach them")
     p.add_argument("base", help="git revision the change is compared with (e.g. origin/main)")
@@ -460,6 +460,10 @@ def _main(argv=None):
                    "`php artisan test --filter '...'` (or vendor/bin/phpunit) line for the affected PHP tests; "
                    "with --no-tests only that line is printed")
     p.add_argument("--min-confidence", default="heuristic", choices=["heuristic", "resolved", "exact"])
+    p.add_argument("--siblings", action=argparse.BooleanOptionalAction, default=None,
+                   help="add a `Siblings not changed` section: for each changed symbol, sibling code paths the diff did "
+                   "not change (same method in sibling classes, other implementations / overrides, parallel code accessing "
+                   "the same table or column). Default from .cg.yaml diff_impact.siblings; --no-siblings turns it off")
     p = sub.add_parser("parity", help="port gap report: types, functions, enum cases and constants of --db with no "
                                        "counterpart in --against (e.g. an iOS app and its Android port)")
     p.add_argument("--db", required=True, help="source graph"); p.add_argument("--against", required=True, help="target graph")
@@ -1230,10 +1234,12 @@ def diff_impact_cmd(a) -> int:
     if not os.path.isdir(root):
         root = os.getcwd()
     try:
-        deep = ((load_config(root) or {}).get("diff_impact") or {}).get("deep_paths") or []
+        dicfg = (load_config(root) or {}).get("diff_impact") or {}
     except ConfigError as ex:
         print(f"cg diff-impact: {ex}", file=sys.stderr)
         return 2
+    deep = dicfg.get("deep_paths") or []
+    siblings = a.siblings if a.siblings is not None else bool(dicfg.get("siblings"))
     ov_info, query_st = None, st
     if a.overlay or os.environ.get("CG_OVERLAY") == "1":
         from .overlay import OverlayError, build
@@ -1247,7 +1253,7 @@ def diff_impact_cmd(a) -> int:
         res = DI.diff_impact(query_st, a.db, root, a.base, a.head, depth=a.depth, limit=a.limit, deep_paths=deep,
                              tests=not a.no_tests, clients=GraphStore(a.clients) if a.clients else None,
                              min_conf=a.min_confidence, phpunit=a.phpunit, overlay=ov_info,
-                             main_st=st if ov_info else None)
+                             main_st=st if ov_info else None, siblings=siblings)
     except ValueError as ex:
         print(f"cg diff-impact: {ex}", file=sys.stderr)
         return 2

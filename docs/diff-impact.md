@@ -9,7 +9,7 @@ places with `cg snippet`.
 
 ```console
 cg diff-impact <base> [<head>] --db DB [--root ROOT] [--depth N] [--limit 50] [--json]
-               [--clients CLIENT_DB] [--no-tests] [--phpunit] [--overlay]
+               [--clients CLIENT_DB] [--no-tests] [--phpunit] [--overlay] [--siblings]
                [--min-confidence heuristic|resolved|exact]
 ```
 
@@ -168,6 +168,41 @@ cmd=$(cg diff-impact origin/main --db graph.db --phpunit --no-tests)
 ```
 
 The command uses the whole tests list, not only the rows `--limit` shows.
+
+## Siblings not changed
+
+`--siblings` adds a section `Siblings not changed (N)`: for each changed symbol, the sibling code paths the diff did
+not change, so a fix in one place does not miss the parallel places. It uses the same sibling logic as `cg siblings`
+and the missed-siblings list of `cg verify`:
+
+- **same method in a sibling class**: classes that extend, implement or use the same class, interface or trait, and
+  have a method with the same name (for example two report classes implementing one interface);
+- **overrides**: other implementations of a method the changed method overrides or implements, and overrides of the
+  changed method itself;
+- **parallel code**: other methods that access the same table or column (a shared column is named with its table);
+- for a changed class: sibling classes that share a parent class, interface or trait.
+
+```console
+$ cg diff-impact main --db out/graph.db --overlay --siblings
+...
+Siblings not changed (3)
+  app/Reports/WeeklyReport.php:21  WeeklyReport::currency  (method)  sibling of DailyReport::currency: same method in a sibling class (sibling class through CurrencySource)
+  app/Reports/MonthlyReport.php:9  MonthlyReport::totals  (method)  sibling of DailyReport::totals: parallel code: accesses the same column orders.total
+  app/Batch/Transfer.php:10  Transfer::isOpen  (method)  sibling of Stock::isOpen: same method in a sibling class (sibling class through Batch)
+```
+
+Each line names the changed symbol(s) it is a sibling of and why. A sibling that the diff changed itself is left
+out. The section is printed in full (not cut by `--limit`) and works with `--overlay`; without the overlay, a sibling
+in a file changed since the graph's commit carries the `stale: re-read` mark like the other sections. `--json` adds a
+`siblings` array (`id`, `name`, `kind`, `file`, `line`, `of`, `why`, and `stale` when marked), present only when the
+section is on.
+
+To turn it on for every run, set it in `.cg.yaml`; `--no-siblings` turns it off for one run:
+
+```yaml
+diff_impact:
+  siblings: true
+```
 
 ## Limit and JSON
 

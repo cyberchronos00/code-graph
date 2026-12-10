@@ -51,6 +51,7 @@ surface:
 lossy: [squash, "toDisplay*"]          # extra lossy-transform names / globs for `cg roundtrip`
 diff_impact:
   deep_paths: ["src/billing/**", "Ledger"]   # `cg diff-impact`: matching symbols get 2 hops
+  siblings: true                             # `cg diff-impact`: add the `Siblings not changed` section by default
 ```
 
 Comments in the file are the meanings. Flags and env vars that override a key:
