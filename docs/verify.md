@@ -40,7 +40,7 @@ scope: app/Services/*
 | `add: Symbol` | the symbol exists at head and is not in the graph (or the PR changes it) |
 
 Symbols also match a Vue component's file name in either spelling (`StaffPanel`, `staff-panel`, `OrderDesk` for
-`order-desk.vue`, also through a Nuxt directory prefix such as `AdminOrderDesk`) and a `defineOptions({ name })` /
+`order-desk.vue`) and a `defineOptions({ name })` /
 `export default { name }` name. `test:` takes `Class::method`, `ClassName`, a test file (`test: e2e/foo.spec.ts`), and a
 Playwright / Vitest case by `file#title` (`test: e2e/foo.spec.ts#shows the list`, also `describe > test`) or a
 `file#prefix*` glob.
