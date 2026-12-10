@@ -8,6 +8,22 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.31.1] - 2026-12-11
+
+### Changed
+- Siblings (`diff-impact --siblings`, `cg verify`) drop what is too common to mean anything: a base class, interface or trait outside the project (framework / vendor bases) or with more than 15 direct children makes no sibling classes or same-method siblings; a column more than 15 methods access (ids, tenant keys, timestamps) is no signal unless both write it and at most 15 methods do. A class sharing only a trait ranks with column readers. On a real 22-file PR the siblings went from 3414 to 161, led by code writing the same columns.
+- The siblings header shows the shown count and the ranked total: `Siblings not changed (10 of 161)`.
+
+### Added
+- `--root DIR` on every `--overlay` read command (`impact`, `search`, `node`, `snippet`, `readers`, …): the checkout to overlay when you run outside it.
+
+### Fixed
+- `cg impact` names a failed overlay when the symbol is not found ("symbols new in the PR are missing: the overlay failed: …"), instead of a bare miss.
+
+### Not yet
+- The MCP read tools (`impact`, `search`, `node`, `snippet`) answer from the graph only; the overlay is CLI-only (and the MCP `verify` tool).
+
+
 ## [0.31.0] - 2026-12-11
 
 ### Added

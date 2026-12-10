@@ -487,6 +487,20 @@ SIB_DISPATCH = ("OVERRIDDEN_BY", "IMPLEMENTED_BY")
 RANK = {"override": 5, "same_method": 4, "class": 3, "writes": 3, "column": 2, "table": 1}
 SIB_LIMIT = 10
 BUSY_TABLE = 15      # a table more methods access than this is no sibling signal (its columns still are)
+BUSY_PARENT = 15     # a base class / interface / trait with more children than this makes no sibling classes
+BUSY_COLUMN = 15     # a column more methods read than this is no sibling signal (writing it still is, if few write)
+SIB_HIER = ("EXTENDS", "IMPLEMENTS", "USES_TRAIT")
+
+
+def _busy_parent(st, parent: str, cache: dict) -> bool:
+    """Too common to mean anything: a vendor / framework base (not in the project), or one with many children."""
+    if parent not in cache:
+        if parent.startswith("external_"):
+            cache[parent] = True
+        else:
+            n = st.q("SELECT COUNT(DISTINCT src) AS n FROM edges WHERE dst=? AND kind IN (?,?,?)", (parent, *SIB_HIER))
+            cache[parent] = bool(n) and n[0]["n"] > BUSY_PARENT
+    return cache[parent]
 SIB_CALLABLE = ("method", "function")
 SIB_TABLE_KINDS = ("READS_COLUMN", "WRITES_COLUMN", "MENTIONS_COLUMN", "READS_TABLE", "WRITES_TABLE")
 
@@ -504,6 +518,7 @@ def siblings_not_changed(st, changed: list[dict], hit_stale: set | None = None) 
     One row per sibling, with every changed symbol it is a sibling of and a why."""
     changed_ids = {c["id"] for c in changed}
     found: dict[str, dict] = {}
+    busy_parents: dict[str, bool] = {}
 
     def add(sid: str, of: str, why: str, rank: int = 0):
         if sid in changed_ids or sid == of:
@@ -526,15 +541,21 @@ def siblings_not_changed(st, changed: list[dict], hit_stale: set | None = None) 
         # hierarchy: sibling classes share a parent; for a method, the same-named method in those classes
         parents = {}
         for h in sib["hierarchy"]:
-            parents.setdefault(h["sibling"], (h["kind"], h["parent"]))
+            if not _busy_parent(st, h["parent"], busy_parents):
+                parents.setdefault(h["sibling"], (h["kind"], h["parent"]))
         if c["kind"] in Q.CLASS_KINDS:
             for sc, (k, p) in parents.items():
-                add(sc, cid, f"sibling class: both {k.lower()} {Q.short_id(p)}", RANK["class"])
+                # a shared trait is a mixin, not a family: weaker than a shared base
+                add(sc, cid, f"sibling class: both {k.lower()} {Q.short_id(p)}",
+                    RANK["column"] if k == "USES_TRAIT" else RANK["class"])
         for m in sib["same_method_in_siblings"]:
             owner = [p for sc, (k, p) in parents.items()
                      if m["id"].startswith(f"method:{sc.split(':', 1)[1]}::")]
-            via = f" (sibling class through {Q.short_id(owner[0])})" if owner else ""
-            add(m["id"], cid, f"same method in a sibling class{via}", RANK["same_method"])
+            if not owner:       # only through a base too common to mean anything
+                continue
+            via = f" (sibling class through {Q.short_id(owner[0])})"
+            trait_only = all(k == "USES_TRAIT" for sc, (k, p) in parents.items() if p in owner)
+            add(m["id"], cid, f"same method in a sibling class{via}", RANK["column"] if trait_only else RANK["same_method"])
         if c["kind"] in SIB_CALLABLE:
             dq = ",".join("?" * len(SIB_DISPATCH))
             # the methods this one overrides / implements, and their other implementations
@@ -557,6 +578,16 @@ def siblings_not_changed(st, changed: list[dict], hit_stale: set | None = None) 
                 n = st.q(f"SELECT COUNT(DISTINCT src) AS n FROM edges WHERE dst=? AND kind IN ({kq})", (t, *SIB_TABLE_KINDS))
                 if n and n[0]["n"] > BUSY_TABLE:
                     busy.add(t)
+            # a column many methods read (ids, timestamps) only counts when both write it and few do
+            write_only = set()
+            for col in [d for d in mine if d.startswith("column:")]:
+                n = st.q(f"SELECT COUNT(DISTINCT src) AS n FROM edges WHERE dst=? AND kind IN ({kq})", (col, *SIB_TABLE_KINDS))
+                if n and n[0]["n"] > BUSY_COLUMN:
+                    w = st.q("SELECT COUNT(DISTINCT src) AS n FROM edges WHERE dst=? AND kind='WRITES_COLUMN'", (col,))
+                    if "WRITES_COLUMN" in mine[col] and w and w[0]["n"] <= BUSY_COLUMN:
+                        write_only.add(col)
+                    else:
+                        busy.add(col)
             keys = [d for d in mine if d not in busy]
             if keys:
                 q = ",".join("?" * len(keys))
@@ -566,6 +597,11 @@ def siblings_not_changed(st, changed: list[dict], hit_stale: set | None = None) 
                     agg[x["src"]].setdefault(x["dst"], set()).add(x["kind"])
                 for other, shared in agg.items():
                     if not other.startswith(("method:", "function:")):
+                        continue
+                    for col in write_only & set(shared):
+                        if "WRITES_COLUMN" not in shared[col]:
+                            del shared[col]
+                    if not shared:
                         continue
                     cols = sorted(d for d in shared if d.startswith("column:"))
                     tabs = sorted(d for d in shared if d.startswith("table:"))
@@ -593,6 +629,11 @@ def siblings_not_changed(st, changed: list[dict], hit_stale: set | None = None) 
                     **({"stale": True} if hit_stale and n.get("file") in hit_stale else {})})
     out.sort(key=lambda r: (-r["rank"], -len(r["of"]), r["file"] or "", r["line"] or 0, r["id"]))
     return out
+
+
+def sib_count(shown: int, total: int) -> str:
+    """`10 of 42` when capped, else `42`."""
+    return f"{shown} of {total}" if total > shown else str(total)
 
 
 def cap_siblings(rows: list[dict], limit: int | None) -> tuple[list[dict], int]:
@@ -736,7 +777,7 @@ def render(res: dict) -> str:
             out.append(f"  … {more} more (use --limit)")
     if "siblings" in res:
         rows = res["siblings"]
-        out.append(f"Siblings not changed ({res['counts'].get('siblings', len(rows))})")
+        out.append(f"Siblings not changed ({sib_count(len(rows), res['counts'].get('siblings', len(rows)))})")
         for r in rows:
             out.append(f"  {_loc(r)}  {r['name']}  ({r['kind']})  sibling of {', '.join(r['of'])}: "
                        f"{'; '.join(r['why'])}{_st_tail(r)}")

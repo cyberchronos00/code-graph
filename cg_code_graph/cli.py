@@ -190,6 +190,13 @@ _OVERLAY_HELP = ("answer from the graph plus a PR overlay: the files changed sin
 _RUN: dict = {}
 
 
+def _add_overlay(p) -> None:
+    """--overlay, plus --root (the checkout to overlay) where the command has none."""
+    p.add_argument("--overlay", action="store_true", help=_OVERLAY_HELP)
+    if not any("--root" in x.option_strings for x in p._actions):
+        p.add_argument("--root", help="with --overlay: the checkout to diff and re-index (default: the one you run in)")
+
+
 def _command_of(args: list[str]) -> str | None:
     for x in args:
         if not x.startswith("-"):
@@ -249,6 +256,7 @@ def _use_overlay(a, cmd: str) -> int | None:
         info = build(a.db, getattr(a, "root", None))
     except OverlayError as ex:
         print(f"cg {cmd}: overlay failed ({ex}); answering from the graph without it", file=sys.stderr)
+        _RUN["overlay_error"] = str(ex)
         return None
     a.db = info["db"]
     _RUN["db"] = a.db
@@ -363,7 +371,7 @@ def _main(argv=None):
     p.add_argument("--max-items", type=int, default=200); p.add_argument("--no-paths", action="store_true"); p.add_argument("--json", action="store_true")
     p.add_argument("--platform", help="only code built for this target (windows, linux, macos, ios, android, web; see docs/platforms.md)")
     p = sub.add_parser("search", help="nodes by name / FQN substring, plus route middleware / guard / auth names")
-    p.add_argument("--overlay", action="store_true", help=_OVERLAY_HELP)
+    _add_overlay(p)
     p.add_argument("name"); p.add_argument("--db", required=True); p.add_argument("--kind"); p.add_argument("--limit", type=int, default=30)
     p.add_argument("--json", action="store_true"); p.add_argument("--platform", help="only code built for this target (windows, linux, macos, ios, android, web; see docs/platforms.md)")
     p.add_argument("--compact", action="store_true", help=_COMPACT_HELP)
@@ -427,7 +435,7 @@ def _main(argv=None):
     p.add_argument("--unit-only", action="store_true", help="leave out UI / snapshot / screenshot tests")
     p.add_argument("--exclude-root", action="append", default=[], help="a symbol transitive paths must not run through (repeatable)")
     p.add_argument("--through-roots", action="store_true", help="keep paths through app entry points (@main, App.body, MainActivity)")
-    p.add_argument("--overlay", action="store_true", help=_OVERLAY_HELP)
+    _add_overlay(p)
     p = sub.add_parser("affected", help="tests and entry points a change reaches (whole files, or the touched lines with --base)")
     p.add_argument("files", nargs="*", help="changed files (whole file). With --base, only these paths are read from the diff")
     p.add_argument("--db", required=True)
@@ -528,7 +536,7 @@ def _main(argv=None):
     p = sub.add_parser("viz-plan", help="self-contained HTML overlay of a plan on the real graph")
     p.add_argument("name"); p.add_argument("--db", required=True); p.add_argument("-o", "--out", required=True); p.add_argument("--plans-dir")
     p = sub.add_parser("snippet", help="print the source of one symbol: a path:start-end header then the numbered body")
-    p.add_argument("--overlay", action="store_true", help=_OVERLAY_HELP)
+    _add_overlay(p)
     p.add_argument("spec", help="a node id or a symbol / FQN (as `node`); an ambiguous name lists candidates and exits nonzero")
     p.add_argument("--db", required=True)
     p.add_argument("--context", type=int, default=0, help="extra lines of context around the symbol (default 0)")
@@ -595,7 +603,7 @@ def _main(argv=None):
         p.add_argument("--min-confidence", default="heuristic", choices=["heuristic", "resolved", "exact"])
         p.add_argument("--no-paths", action="store_true")
         if name in OVERLAY_CMDS:
-            p.add_argument("--overlay", action="store_true", help=_OVERLAY_HELP)
+            _add_overlay(p)
         p.add_argument("--max-depth", type=int, default=30)
         p.add_argument("--gate", default="auto", help="gate scenario for live/gated split (default: the one indexed; 'none' to disable)")
         if name in ("reaches", "writers", "readers"):
@@ -986,7 +994,9 @@ def _main(argv=None):
                 print(msg); return
         print(f"targets: {res['targets'][:5]}")
         if not res["targets"]:
-            print(f"no method matches {a.spec!r}; try `search` with part of the name"); return
+            extra = (f" (symbols new in the PR are missing: the overlay failed: {_RUN['overlay_error']})"
+                     if _RUN.get("overlay_error") else "")
+            print(f"no method matches {a.spec!r}; try `search` with part of the name{extra}"); return
         for d in res.get("default_arguments") or []:
             print(f"via default argument: {d['src']} @ {d['file']}:{d['line']}")
         for line in Q.override_lines(res):

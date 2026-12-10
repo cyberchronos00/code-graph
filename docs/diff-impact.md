@@ -195,8 +195,20 @@ Siblings not changed (3)
 Each line names the changed symbol(s) it is a sibling of and why. A sibling that the diff changed itself is left
 out. Rows are ranked by how strong the reason is: an override or other implementation of the same method, then the
 same method in a sibling class (or a sibling class of a changed class), then code that writes the same column, code
-that reads it, and code that only accesses the same table. A table that more than 15 methods access is no sibling
-signal: only its columns count. The 10 strongest are shown, then `… N more (--siblings-limit 0 for all)`;
+that reads it, and code that only accesses the same table. A class sharing only a trait with the changed one ranks
+with column readers: a trait is a mixin, not a family.
+
+What is too common to mean anything is dropped:
+
+- a table that more than 15 methods access (its columns still count);
+- a column that more than 15 methods access, such as an `id`, a tenant key or a timestamp: unless both write it and
+  at most 15 methods write it;
+- a base class, interface or trait outside the project (a framework or vendor base such as a model, command,
+  migration or test case base) or with more than 15 direct children: its children are no sibling classes, and their
+  same-named methods are no siblings.
+
+The header shows the shown count and the ranked total, `Siblings not changed (10 of 42)`. The 10 strongest are
+shown, then `… N more (--siblings-limit 0 for all)`;
 `--siblings-limit N` (or `.cg.yaml` `diff_impact.siblings_limit`) changes the cap, `0` shows all. The section is not
 cut by `--limit`, and works with `--overlay`; without the overlay, a sibling
 in a file changed since the graph's commit carries the `stale: re-read` mark like the other sections. `--json` adds a

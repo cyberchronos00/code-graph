@@ -97,9 +97,10 @@ def _sib_repo(tmp_path):
                               "class B extends Base { public function save() { return 2; } }\n"
                               "class W { public function put() { return DB::table('orders')->insert(['total' => 3]); } }\n"
                               "class C { public function cur() { return DB::table('orders')->select('currency')->get(); } }\n")}
-    # 20 readers of the table: it is busy, so table-only matches are no sibling signal
+    # 12 readers of the column plus 5 table-only users: the table is busy (no sibling signal), the column is not
     files["app/Readers.php"] = "<?php\nnamespace App;\nuse Illuminate\\Support\\Facades\\DB;\n\n" + "".join(
-        f"class R{i} {{ public function rows() {{ return DB::table('orders')->select('total')->get(); }} }}\n" for i in range(20))
+        f"class R{i} {{ public function rows() {{ return DB::table('orders')->select('total')->get(); }} }}\n" for i in range(12)) + "".join(
+        f"class T{i} {{ public function n() {{ return DB::table('orders')->count(); }} }}\n" for i in range(5))
     r = _repo(tmp_path, files)
     db = tmp_path / "g.db"
     index_project(r, db, "r")
@@ -116,6 +117,8 @@ def test_siblings_ranked_capped_and_busy_table_dropped(tmp_path, monkeypatch):
     assert len(ids) == 10 and res["siblings_more"] == res["counts"]["siblings"] - 10 > 0
     assert ids[0] == "method:App\\B::save"                               # other implementation of the same method
     assert ids.index("method:App\\W::put") < ids.index("method:App\\R0::rows")   # writes the column > reads it
+    every = [s["id"] for s in json.loads(_cg(r, "diff-impact", "HEAD", "--db", db, "--json", "--siblings", "--siblings-limit", "0").stdout)["siblings"]]
+    assert not any(i.startswith("method:App\\T") for i in every)
     assert "method:App\\C::cur" not in [s["id"] for s in json.loads(_cg(r, "diff-impact", "HEAD", "--db", db, "--json",
                                                                           "--siblings", "--siblings-limit", "0").stdout)["siblings"]]
     text = _cg(r, "diff-impact", "HEAD", "--db", db, "--siblings", "--siblings-limit", "3").stdout

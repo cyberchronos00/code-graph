@@ -64,7 +64,8 @@ Extras:
   changed`), not listed; `--all-changes` lists them. Tests and migrations are never scope creep.
 - **siblings not changed**: the same ranking as [`diff-impact --siblings`](diff-impact.md#siblings-not-changed):
   other implementations of the same method first, then the same method in a sibling class, code writing the same
-  column, reading it, and the same table last. The 10 strongest are shown, then `… N more (--siblings-limit 0 for
+  column, reading it, and the same table last; framework or busy base classes and columns more than 15 methods access
+  are dropped. The header reads `(10 of 42)`. The 10 strongest are shown, then `… N more (--siblings-limit 0 for
   all)`; `--siblings-limit N` or `.cg.yaml` `diff_impact.siblings_limit` changes the cap.
 - **possible duplicates**: new symbols that look like existing code, as in
   [`diff-impact`](reuse.md#possible-duplicates); one the plan does not `add:` is marked **(unplanned duplicate)**.

@@ -602,6 +602,7 @@ def _skipped_line(res: dict) -> str | None:
 
 
 def render_md(res: dict, full: bool = False) -> str:
+    from . import diff_impact as DI
     out = ["## Plan check", ""]
     if res.get("source"):
         out.append(f"Plan from {res['source'].get('ref')}" + (f" ({res['source']['from']})" if res["source"].get("from") else ""))
@@ -627,7 +628,7 @@ def render_md(res: dict, full: bool = False) -> str:
         out += ["", "### Possible duplicates", ""]
         out += [f"- {dup_line(d)}" + ("" if d.get("planned") else " **(unplanned duplicate)**") for d in res["duplicates"]]
     if res["siblings"]:
-        out += ["", f"### Siblings not changed ({res.get('siblings_total', len(res['siblings']))})", ""]
+        out += ["", f"### Siblings not changed ({DI.sib_count(len(res['siblings']), res.get('siblings_total', len(res['siblings'])))})", ""]
         out += [f"- `{Q.short_id(s['id'])}` {s['at']} (sibling of `{s['of']}`: {s.get('why') or ''})" for s in res["siblings"]]
         if res.get("siblings_more"):
             out.append(f"- … {res['siblings_more']} more (--siblings-limit 0 for all)")

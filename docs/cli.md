@@ -294,7 +294,8 @@ The default budget is 3000 tokens (about 4 characters each), clamped to 500..200
 `search`, `snippet`, `impact`, `node`, `writers`, `readers`, `reaches`, `downstream`, `tests` and `diff-impact` mark each hit
 whose file changed since the graph's commit (HEAD, the working tree and untracked files) with `stale: re-read`, or
 `"stale": true` in `--json`; other hits are current. `--overlay` (or `CG_OVERLAY=1`) answers from the graph plus a
-PR overlay that re-indexes only those files, so nothing is stale and new symbols are found. See
+PR overlay that re-indexes only those files, so nothing is stale and new symbols (also for `impact`) are found;
+`--root DIR` names the checkout when you run elsewhere, and a failed overlay is named in an `impact` miss. See
 [Review scope](diff-impact.md#overlay).
 
 ## affected
