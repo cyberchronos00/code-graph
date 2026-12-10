@@ -324,7 +324,7 @@ def _client_calls(cst, handler: str, route_ids: list[str]) -> list[dict]:
 
 def diff_impact(st, db: str, root, base: str, head: str | None = None, *, depth: int = 1, limit: int = 50,
                 deep_paths: list[str] | None = None, tests: bool = True, clients=None,
-                min_conf: str = "heuristic", near_depth: int | None = 3) -> dict:
+                min_conf: str = "heuristic", near_depth: int | None = 3, phpunit: bool = False) -> dict:
     """Review scope of base..head. Raises ValueError for a bad revision or a root that is not a checkout."""
     base_sha = _sha(root, base)
     head_sha = _sha(root, head) if head else _sha(root, "HEAD")
@@ -377,7 +377,7 @@ def diff_impact(st, db: str, root, base: str, head: str | None = None, *, depth:
     for rows in (callers, callees):
         rows.sort(key=lambda r: (r["hop"], r.get("file") or "", r.get("line") or 0, r["id"]))
     test_rows = []
-    if tests:
+    if tests or phpunit:
         seeds = [c["id"] for c in changed if c["id"] not in all_tests]
         by_file: dict[str, dict] = {}
         if seeds:
@@ -385,16 +385,23 @@ def diff_impact(st, db: str, root, base: str, head: str | None = None, *, depth:
             for key in ("direct", "transitive", "ui"):
                 for t in cov.get(key) or []:
                     f = t.get("file")
-                    if not f or f in by_file:
-                        if f in by_file:
-                            by_file[f]["tests"] += 1
+                    if not f:
                         continue
-                    by_file[f] = {"file": f, "line": t.get("line"), "name": t.get("name"), "kind": f"{key} test",
-                                  "via": _via_of(t), "tests": 1}
+                    if f in by_file:
+                        by_file[f]["tests"] += 1
+                    else:
+                        by_file[f] = {"file": f, "line": t.get("line"), "name": t.get("name"), "kind": f"{key} test",
+                                      "via": _via_of(t), "tests": 1, "cases": [], "_ids": []}
+                    if t.get("test") not in by_file[f]["_ids"]:
+                        by_file[f]["_ids"].append(t.get("test"))
+                        by_file[f]["cases"].append({"id": t.get("test"), "name": t.get("name")})
         for c in changed:          # a changed test file is in scope too
             if c["id"] in all_tests and c["file"] and c["file"] not in by_file:
                 by_file[c["file"]] = {"file": c["file"], "line": c["line"], "name": c["name"], "kind": "changed test",
-                                      "via": Q.short_id(c["id"]), "tests": 1}
+                                      "via": Q.short_id(c["id"]), "tests": 1, "cases": [], "_ids": []}
+            if c["id"] in all_tests and by_file.get(c["file"]) is not None and c["id"] not in by_file[c["file"]]["_ids"]:
+                by_file[c["file"]]["_ids"].append(c["id"])
+                by_file[c["file"]]["cases"].append({"id": c["id"], "name": c["name"]})
         test_rows = sorted(by_file.values(), key=lambda t: (t["file"], t["line"] or 0))
     client_rows: list[dict] | None = None
     if clients is not None:
@@ -407,6 +414,11 @@ def diff_impact(st, db: str, root, base: str, head: str | None = None, *, depth:
                     seen_c.add(key)
                     row["via"] = Q.short_id(row["via"])
                     client_rows.append(row)
+    phpunit_command = phpunit_line(root, test_rows) if phpunit else None
+    for t in test_rows:
+        t.pop("_ids", None)
+    if not tests:
+        test_rows = []
     sections = {"changed": changed + [{"file": n["file"], "line": n["line"], "name": n["name"], "kind": "new, not in graph",
                                        "new": True} for n in new],
                 "callers": callers, "callees": callees, "tests": test_rows, "clients": client_rows or []}
@@ -416,10 +428,46 @@ def diff_impact(st, db: str, root, base: str, head: str | None = None, *, depth:
            "files": [{"path": c["path"], "status": c["status"], **({"old_path": c["old_path"]} if c.get("old_path") else {})}
                      for c in changes],
            "not_indexed": empty, "counts": {k: len(v) for k, v in sections.items()}, "truncated": truncated,
-           "tests_skipped": not tests, "clients_db": clients is not None}
+           "tests_skipped": not tests, "clients_db": clients is not None,
+           **({"phpunit_command": phpunit_command} if phpunit else {})}
     for k in SECTIONS:
         out[k] = [{kk: vv for kk, vv in r.items() if kk not in ("site_file", "site_line")} for r in shown[k]]
     return out
+
+
+PHPUNIT_FILTER_MAX = 2000
+NO_PHP_TESTS = "(no PHP tests affected)"
+
+
+def _php_regex(name: str) -> str:
+    """A PHP class / method name as regex text: backslashes doubled, any other metacharacter escaped."""
+    return re.sub(r"([\\.^$|?*+()\[\]{}/])", r"\\\1", name)
+
+
+def phpunit_line(root, test_rows: list[dict]) -> str:
+    """One ready-to-run command for the affected PHP tests: `php artisan test` when the root has an `artisan` file,
+    else `vendor/bin/phpunit`, with one `--filter` regex OR-joining `Class::method` (or `Class::` when only the
+    file is known). A filter longer than PHPUNIT_FILTER_MAX falls back to the test files."""
+    runner = "php artisan test" if (Path(root) / "artisan").is_file() else "vendor/bin/phpunit"
+    php = [t for t in test_rows if (t.get("file") or "").endswith(".php")]
+    if not php:
+        return NO_PHP_TESTS
+    alts: list[str] = []
+    for t in php:
+        cases = [c for c in t.get("cases") or [] if (c.get("id") or "").startswith("test:") and "::" in c["id"]]
+        if cases:
+            for c in cases:
+                cls, _, meth = c["id"][len("test:"):].rpartition("::")
+                alts.append("^" + _php_regex(cls) + "::" + _php_regex(meth) + "\\b")
+        else:
+            cls = Path(t["file"]).stem
+            alts.append("(^|\\\\)" + _php_regex(cls) + "::")
+    alts = list(dict.fromkeys(alts))
+    rx = alts[0] if len(alts) == 1 else "(" + "|".join(alts) + ")"
+    if len(rx) <= PHPUNIT_FILTER_MAX:
+        return f"{runner} --filter '{rx}'"
+    files = sorted({t["file"] for t in php})
+    return f"{runner} " + " ".join(files)
 
 
 def _cap(sections: dict[str, list], limit: int) -> tuple[dict, dict]:
@@ -490,6 +538,9 @@ def render(res: dict) -> str:
             out.append("  (none)")
         if more:
             out.append(f"  … {more} more (use --limit)")
+    if "phpunit_command" in res:
+        out.append("phpunit")
+        out.append(f"  {res['phpunit_command']}")
     if res.get("not_indexed"):
         out.append("changed files with no symbol in the graph: " + ", ".join(res["not_indexed"][:10])
                    + (f" … {len(res['not_indexed']) - 10} more" if len(res["not_indexed"]) > 10 else ""))

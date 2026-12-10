@@ -8,6 +8,12 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.24.1] - 2026-12-11
+
+### Added
+
+- `cg diff-impact --phpunit`: a last `phpunit` section with one ready-to-run command for the affected PHP tests, `php artisan test` when the root has an `artisan` file, else `vendor/bin/phpunit`, with one `--filter` regex OR-joining `^Class::method\b` (or `(^|\\)Class::` when only the file is known). Over about 2000 characters it lists the test files instead; with none it prints `(no PHP tests affected)`. `--json` has it as `phpunit_command`; `--phpunit --no-tests` prints only that line. Test rows in `--json` also list their `cases`. See [Review scope](docs/diff-impact.md#phpunit-command).
+
 ## [0.24.0] - 2026-12-10
 
 ### Added
@@ -1889,7 +1895,8 @@ First open-source release.
 - Fictional bookstore sample apps, an example plan, `scripts/reproduce.sh`, docs, MIT license, contributing guide
   and security policy.
 
-[Unreleased]: https://github.com/cyberchronos00/code-graph/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/cyberchronos00/code-graph/compare/v0.24.1...HEAD
+[0.24.1]: https://github.com/cyberchronos00/code-graph/compare/v0.24.0...v0.24.1
 [0.24.0]: https://github.com/cyberchronos00/code-graph/compare/v0.23.14...v0.24.0
 [0.23.14]: https://github.com/cyberchronos00/code-graph/compare/v0.23.13...v0.23.14
 [0.23.13]: https://github.com/cyberchronos00/code-graph/compare/v0.23.12...v0.23.13

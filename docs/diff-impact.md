@@ -9,7 +9,7 @@ places with `cg snippet`.
 
 ```console
 cg diff-impact <base> [<head>] --db DB [--root ROOT] [--depth N] [--limit 50] [--json]
-               [--clients CLIENT_DB] [--no-tests] [--min-confidence heuristic|resolved|exact]
+               [--clients CLIENT_DB] [--no-tests] [--phpunit] [--min-confidence heuristic|resolved|exact]
 ```
 
 - `base`: the revision the change is compared with (`origin/main`, `HEAD~1`, a SHA).
@@ -88,6 +88,33 @@ test is listed as `changed test`. `--no-tests` leaves the section out.
 
 `--clients CLIENT_DB` takes a graph made by `cg link`. For a changed route handler (or a changed route) it lists the
 client call sites matched to that route: `web/src/orders.ts:2  loadOrders  (function)  GET /orders -> ...`.
+
+## PHPUnit command
+
+`--phpunit` adds a last section, `phpunit`, with one ready-to-run command for the affected PHP tests:
+
+```console
+phpunit
+  php artisan test --filter '(^Tests\\Feature\\CalcTest::test_add\b|^Tests\\Unit\\MathTest::test_sum\b)'
+```
+
+- The runner is `php artisan test` when the project root has an `artisan` file, else `vendor/bin/phpunit`.
+- The filter is one regex that OR-joins the affected test methods as `^Fully\\Qualified\\Class::method\b`
+  (backslashes doubled; `\b` keeps `test_add` from also running `test_add_more`, and allows a data set suffix).
+  A test file whose methods are not known adds `(^|\\)ClassName::` from its file name.
+- A filter longer than about 2000 characters falls back to the test files:
+  `php artisan test tests/Feature/CalcTest.php tests/Unit/MathTest.php`.
+- With no affected PHP test the line is `(no PHP tests affected)`.
+
+`--json` has the same line as `phpunit_command`. With `--phpunit --no-tests`, the text output is only that line, so a
+script can run it:
+
+```bash
+cmd=$(cg diff-impact origin/main --db graph.db --phpunit --no-tests)
+[ "$cmd" = "(no PHP tests affected)" ] || eval "$cmd"
+```
+
+The command uses the whole tests list, not only the rows `--limit` shows.
 
 ## Limit and JSON
 

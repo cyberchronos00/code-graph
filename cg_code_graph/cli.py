@@ -368,7 +368,7 @@ def main(argv=None):
     p.add_argument("--unit-only", action="store_true", help="leave out UI / snapshot / screenshot tests")
     p.add_argument("--max-targets", type=int, default=200, help="walk at most N changed symbols (0: no cap)")
     p = sub.add_parser("diff-impact", usage="cg diff-impact <base> [<head>] --db DB [--root ROOT] [--depth N] [--limit N] "
-                                            "[--json] [--clients CLIENT_DB] [--no-tests] "
+                                            "[--json] [--clients CLIENT_DB] [--no-tests] [--phpunit] "
                                             "[--min-confidence {heuristic,resolved,exact}]", help="review scope of a git diff from a prebuilt graph: changed symbols, their "
                                             "callers and callees, the tests and client call sites that reach them")
     p.add_argument("base", help="git revision the change is compared with (e.g. origin/main)")
@@ -381,6 +381,9 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     p.add_argument("--clients", metavar="CLIENT_DB", help="linked DB (`cg link`): client call sites of changed route handlers")
     p.add_argument("--no-tests", action="store_true", help="leave out the tests section")
+    p.add_argument("--phpunit", action="store_true", help="add a last `phpunit` section: one ready-to-run "
+                   "`php artisan test --filter '...'` (or vendor/bin/phpunit) line for the affected PHP tests; "
+                   "with --no-tests only that line is printed")
     p.add_argument("--min-confidence", default="heuristic", choices=["heuristic", "resolved", "exact"])
     p = sub.add_parser("parity", help="port gap report: types, functions, enum cases and constants of --db with no "
                                        "counterpart in --against (e.g. an iOS app and its Android port)")
@@ -1118,11 +1121,16 @@ def diff_impact_cmd(a) -> int:
     try:
         res = DI.diff_impact(st, a.db, root, a.base, a.head, depth=a.depth, limit=a.limit, deep_paths=deep,
                              tests=not a.no_tests, clients=GraphStore(a.clients) if a.clients else None,
-                             min_conf=a.min_confidence)
+                             min_conf=a.min_confidence, phpunit=a.phpunit)
     except ValueError as ex:
         print(f"cg diff-impact: {ex}", file=sys.stderr)
         return 2
-    print(DI.to_json(res) if a.json else DI.render(res))
+    if a.json:
+        print(DI.to_json(res))
+    elif a.phpunit and a.no_tests:      # the command line only, for scripts: $(cg diff-impact ... --phpunit --no-tests)
+        print(res["phpunit_command"])
+    else:
+        print(DI.render(res))
     return 0
 
 
