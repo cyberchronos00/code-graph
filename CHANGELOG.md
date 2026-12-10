@@ -8,6 +8,14 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-11
+
+### Fixed
+- `cg coverage`: the compiled, minified assets that Laravel apps publish into `public/` (Filament's `public/js/filament/`, `public/css/filament/`, `public/fonts/filament/`, `vendor:publish` output in `public/vendor/`, Vite's `public/build/`) were counted as unmapped TypeScript / JavaScript source, so a PHP app with two hand-written scripts reported "2 of 20 indexed, 17 unmapped". They are now classified as generated files: left out of the counts and listed under `generated:` with the reason. The graph itself is unchanged.
+
+### Docs
+- [Generated files](docs/generated.md) lists the published web asset paths. For a hand-written TypeScript file outside the source dirs (for example a contract file in a docs directory), `cg coverage` already names the fix: list the directory under `.cg.yaml` `include`.
+
 ## [0.28.0] - 2026-12-11
 
 ### Added

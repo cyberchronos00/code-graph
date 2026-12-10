@@ -34,6 +34,13 @@ generated:
   paths:
     "**/Flutter/ephemeral/**": Flutter tool output (ephemeral/)
     "**/flutter/ephemeral/**": Flutter tool output (ephemeral/)
+    # Laravel: `php artisan filament:assets` / `vendor:publish` copy compiled, minified JS and CSS of installed packages
+    # into public/; `vite build` writes public/build/. Nobody edits these by hand and the source is in vendor/ or resources/.
+    "**/public/js/filament/**": Filament published assets (filament:assets)
+    "**/public/css/filament/**": Filament published assets (filament:assets)
+    "**/public/fonts/filament/**": Filament published assets (filament:assets)
+    "**/public/vendor/**": published package assets (vendor:publish)
+    "**/public/build/**": Vite build output (public/build/)
   # file names written by code generators (globs on the file name) -> generator
   files:
     "*.g.dart": build_runner output (*.g.dart)
