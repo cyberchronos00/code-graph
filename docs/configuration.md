@@ -52,6 +52,7 @@ lossy: [squash, "toDisplay*"]          # extra lossy-transform names / globs for
 diff_impact:
   deep_paths: ["src/billing/**", "Ledger"]   # `cg diff-impact`: matching symbols get 2 hops
   siblings: true                             # `cg diff-impact`: add the `Siblings not changed` section by default
+  duplicates: true                           # `cg diff-impact --overlay` / `cg verify`: possible duplicates of new symbols
   siblings_limit: 10                         # `cg diff-impact` / `cg verify`: siblings shown, strongest first (0: all)
 ```
 

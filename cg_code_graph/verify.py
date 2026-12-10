@@ -209,8 +209,13 @@ def verify(st: GraphStore, main_st: GraphStore, db: str, root, items: list[dict]
     cx = Ctx(st, plan)
     gsha = graph_commit(main_st, db)
     base = base or gsha or "HEAD"
+    try:
+        from .config import load as load_config
+        dup_on = ((load_config(root) or {}).get("diff_impact") or {}).get("duplicates", True)
+    except Exception:          # noqa: BLE001 - a bad .cg.yaml is reported by the commands that read it
+        dup_on = True
     di = DI.diff_impact(st, db, root, base, None, limit=0, tests=True, phpunit=False, overlay=overlay,
-                        main_st=main_st if overlay is not None else None)
+                        main_st=main_st if overlay is not None else None, duplicates=dup_on)
     changed = [c for c in di["changed"] if not c.get("new")]
     new_names = {(c.get("name") or ""): c for c in di["changed"] if c.get("new")}
     changed_ids = {c["id"] for c in changed}
@@ -345,6 +350,10 @@ def verify(st: GraphStore, main_st: GraphStore, db: str, root, items: list[dict]
             n = st.node(nid)
             if n and nid not in {x["id"] for x in seeds}:
                 seeds.append({"id": nid, "kind": n["kind"], "file": n["file"], "line": n["line"]})
+    planned_adds = {re.split(r"[.:\\#]", it["spec"])[-1] for it in items if it["kind"] == "add"}
+    dups = [d for d in di.get("duplicates") or []]
+    for d in dups:
+        d["planned"] = d["new_name"].split("::")[-1].split(" ")[0] in planned_adds
     sib_rows = DI.siblings_not_changed(st, seeds)
     sib_rows = [r for r in sib_rows if r["id"] not in changed_ids]
     shown, sib_more = DI.cap_siblings(sib_rows, DI.SIB_LIMIT if siblings_limit is None else siblings_limit)
@@ -366,7 +375,7 @@ def verify(st: GraphStore, main_st: GraphStore, db: str, root, items: list[dict]
             "unplanned": [{"id": c["id"], "name": c["name"], "kind": c["kind"], "at": loc(c["file"], c["line"]),
                            "outside_scope": c in creep} for c in unplanned],
             "unplanned_skipped": skipped, "scope": scope_globs, "scope_creep": len(creep), "siblings": sibs,
-            "siblings_total": len(sib_rows), "siblings_more": sib_more, "phpunit_command": php, "strict": strict, "ok": ok}
+            "duplicates": dups, "siblings_total": len(sib_rows), "siblings_more": sib_more, "phpunit_command": php, "strict": strict, "ok": ok}
 
 
 # ----------------------------------------------------------------------------------------------- draft
@@ -613,6 +622,10 @@ def render_md(res: dict, full: bool = False) -> str:
                 for u in res["unplanned"]]
     if _skipped_line(res):
         out += ["", _skipped_line(res)]
+    if res.get("duplicates"):
+        from .reuse import dup_line
+        out += ["", "### Possible duplicates", ""]
+        out += [f"- {dup_line(d)}" + ("" if d.get("planned") else " **(unplanned duplicate)**") for d in res["duplicates"]]
     if res["siblings"]:
         out += ["", f"### Siblings not changed ({res.get('siblings_total', len(res['siblings']))})", ""]
         out += [f"- `{Q.short_id(s['id'])}` {s['at']} (sibling of `{s['of']}`: {s.get('why') or ''})" for s in res["siblings"]]
@@ -634,6 +647,9 @@ def render_text(res: dict, full: bool = False) -> str:
         out.append(f"unplanned {u['name']} ({u['kind']}) {u['at']}" + ("  outside scope" if u["outside_scope"] else ""))
     if _skipped_line(res):
         out.append(_skipped_line(res))
+    for d in res.get("duplicates") or []:
+        from .reuse import dup_line
+        out.append(f"duplicate {dup_line(d)}" + ("" if d.get("planned") else "  (unplanned duplicate)"))
     for s in res["siblings"]:
         out.append(f"sibling   {Q.short_id(s['id'])} {s['at']} (of {s['of']}) not changed: {s.get('why') or ''}")
     if res.get("siblings_more"):

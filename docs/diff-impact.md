@@ -10,6 +10,7 @@ places with `cg snippet`.
 ```console
 cg diff-impact <base> [<head>] --db DB [--root ROOT] [--depth N] [--limit 50] [--json]
                [--clients CLIENT_DB] [--no-tests] [--phpunit] [--overlay] [--siblings] [--siblings-limit N]
+               [--duplicates | --no-duplicates]
                [--min-confidence heuristic|resolved|exact]
 ```
 
@@ -209,6 +210,13 @@ diff_impact:
   siblings: true
   siblings_limit: 10      # 0: all
 ```
+
+## Possible duplicates
+
+With `--overlay`, a symbol the diff adds that looks like existing code is listed under `Possible duplicates (N)`:
+`new StaffBadge looks like EmployeeChip (components/EmployeeChip.vue:1, used in 14 places): shared props/params
+avatar/name; renders the same UserAvatar`. High precision: two signals must agree, at most 5 are shown. On by
+default; `--no-duplicates` or `.cg.yaml` `diff_impact.duplicates: false` turns it off. See [reuse](reuse.md).
 
 ## Limit and JSON
 

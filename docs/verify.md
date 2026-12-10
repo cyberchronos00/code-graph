@@ -66,6 +66,9 @@ Extras:
   other implementations of the same method first, then the same method in a sibling class, code writing the same
   column, reading it, and the same table last. The 10 strongest are shown, then `… N more (--siblings-limit 0 for
   all)`; `--siblings-limit N` or `.cg.yaml` `diff_impact.siblings_limit` changes the cap.
+- **possible duplicates**: new symbols that look like existing code, as in
+  [`diff-impact`](reuse.md#possible-duplicates); one the plan does not `add:` is marked **(unplanned duplicate)**.
+  `.cg.yaml` `diff_impact.duplicates: false` turns it off.
 - a ready-to-run `php artisan test --filter ...` line for the tests found.
 
 Exit 1 when an item is missing or violated, or something changed outside `scope:`; else 0. With `--strict` an

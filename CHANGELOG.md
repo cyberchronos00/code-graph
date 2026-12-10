@@ -8,6 +8,20 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-11
+
+### Added
+- `cg reuse "<intent>"`: existing Vue/Nuxt components, composables, functions, methods and classes that likely already do what the text describes. Deterministic: name, path, doc, props/params and what each calls or renders, split into tokens (camel/snake/kebab), lightly stemmed and folded through synonyms (avatar/photo, badge/chip, staff/employee, list/table, fetch/load, …), weighted by rarity. Each match shows its location, one-line doc, props/params and usage count with the top 3 sites. Ranked and capped (`--limit`, 10), `--kind`, `--json`. `--like FILE_OR_SYMBOL` finds code similar to an existing symbol or a draft file.
+- MCP `reuse` tool, described as the call to make before writing a new component, composable, service or helper.
+- `cg diff-impact --overlay`: `Possible duplicates` — a new component, composable, function, method or class that looks like existing code ("new StaffBadge looks like EmployeeChip (…, used in 14 places): shared props/params avatar/name; renders the same UserAvatar"). Two signals must agree and the score must reach 0.55; best match per new symbol, at most 5. On by default; `--no-duplicates` or `.cg.yaml` `diff_impact.duplicates: false`. JSON `duplicates`.
+- `cg verify` lists possible duplicates and marks one the plan does not `add:` as an unplanned duplicate.
+
+### Not yet
+- Duplicates need `--overlay`: without it new symbols are not indexed.
+- Only one `RENDERS` edge is recorded per template line, so usage counts for components can be low.
+- Method bodies are not compared token by token.
+
+
 ## [0.30.0] - 2026-12-11
 
 ### Changed

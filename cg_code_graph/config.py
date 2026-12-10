@@ -62,7 +62,7 @@ SCHEMA: dict[str, set | None] = {     # top-level key -> allowed sub-keys (None:
     "platforms": {"targets", "paths", "file_suffixes", "path_conventions", "xcode_membership", "cmake_membership",
                   "processes", "compile_commands"}, "include": None, "apps": None,
     "rust": {"targets"}, "protocols": {"external"}, "lossy": None, "surface": {"ignore"},
-    "diff_impact": {"deep_paths", "siblings", "siblings_limit"},
+    "diff_impact": {"deep_paths", "siblings", "siblings_limit", "duplicates"},
 }
 APP_KEYS = ("name", "root", "role", "links")
 APP_ROLES = ("backend", "frontend")
@@ -355,6 +355,10 @@ def parse(data: Any, fname: str = ".cg.yaml") -> dict:
         if not isinstance(di["siblings"], bool):
             raise ConfigError(f"{fname}: diff_impact.siblings: expected true or false, got {di['siblings']!r}")
         out.setdefault("diff_impact", {})["siblings"] = di["siblings"]
+    if di is not None and di.get("duplicates") is not None:       # `Possible duplicates` (default on)
+        if not isinstance(di["duplicates"], bool):
+            raise ConfigError(f"{fname}: diff_impact.duplicates: expected true or false, got {di['duplicates']!r}")
+        out.setdefault("diff_impact", {})["duplicates"] = di["duplicates"]
     if di is not None and di.get("siblings_limit") is not None:
         v = di["siblings_limit"]
         if isinstance(v, bool) or not isinstance(v, int) or v < 0:

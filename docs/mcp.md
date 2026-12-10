@@ -59,6 +59,7 @@ A registry entry may set `tools` (written by `cg install --migrate` from that ho
 | `impact` | callers of a method up to entry points; overrides listed apart from callers; a `connections:` line when the method uses a non-default database connection |
 | `callers` | direct callers; `ref@file:line` when code takes the function as a value |
 | `siblings` | hierarchy, the same method on sibling classes, shared resources |
+| `reuse` | existing components, composables, services and functions that already do what you describe (`text`), or code like a symbol or draft file (`like`); call it before writing a new one ([reuse](reuse.md)) |
 | `downstream` | forward dependencies (calls, HTTP, routes, tables) |
 | `path` | one shortest evidence chain between two specs |
 | `node` | one node and its edges; an ambiguous name lists candidates |

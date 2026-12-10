@@ -466,6 +466,9 @@ def _main(argv=None):
                    "the same table or column). Default from .cg.yaml diff_impact.siblings; --no-siblings turns it off")
     p.add_argument("--siblings-limit", type=int, default=None, metavar="N", help="at most N siblings, strongest first "
                    "(default 10, .cg.yaml diff_impact.siblings_limit; 0: all)")
+    p.add_argument("--duplicates", action=argparse.BooleanOptionalAction, default=None,
+                   help="with --overlay: a `Possible duplicates` section for new components / functions / methods / classes "
+                   "that look like existing code (default on; .cg.yaml diff_impact.duplicates: false turns it off)")
     p = sub.add_parser("parity", help="port gap report: types, functions, enum cases and constants of --db with no "
                                        "counterpart in --against (e.g. an iOS app and its Android port)")
     p.add_argument("--db", required=True, help="source graph"); p.add_argument("--against", required=True, help="target graph")
@@ -512,6 +515,16 @@ def _main(argv=None):
     p.add_argument("--json", action="store_true")
     p.add_argument("--draft", action="store_true", help="propose a cg-plan block from the issue's text and the graph")
     p.add_argument("--no-overlay", action="store_true", help="check against the graph only (default: graph plus PR overlay)")
+    p = sub.add_parser("reuse", help="existing components, composables, functions, methods and services that already do what "
+                       "you are about to write: cg reuse \"employee avatar with name\" or --like FILE|Symbol (docs/reuse.md)")
+    p.add_argument("text", nargs="*", help="what you are about to build, in plain words or identifiers")
+    p.add_argument("--like", metavar="FILE|SYMBOL", help="code similar to an existing symbol or a (draft) file")
+    p.add_argument("--db", help="graph DB (default: out/graph.db, .codegraph/graph.db or graph.db in the checkout)")
+    p.add_argument("--root", help="checkout the source is read from (default: the indexed root)")
+    p.add_argument("--limit", type=int, default=10, help="at most N results (default 10; 0: all)")
+    p.add_argument("--kind", action="append", choices=["component", "composable", "function", "method", "class"],
+                   help="only these kinds (repeatable)")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("viz-plan", help="self-contained HTML overlay of a plan on the real graph")
     p.add_argument("name"); p.add_argument("--db", required=True); p.add_argument("-o", "--out", required=True); p.add_argument("--plans-dir")
     p = sub.add_parser("snippet", help="print the source of one symbol: a path:start-end header then the numbered body")
@@ -811,6 +824,8 @@ def _main(argv=None):
         return
     if a.cmd == "diff-impact":
         return diff_impact_cmd(a)
+    if a.cmd == "reuse":
+        return reuse_cmd(a)
     if a.cmd == "verify":
         return verify_cmd(a)
     if getattr(a, "platform", None):
@@ -1207,6 +1222,29 @@ def _note(comp: dict, as_json: bool) -> None:
             print(n)
 
 
+def reuse_cmd(a) -> int:
+    """`cg reuse`: exit 0 (also with no match), 2 for bad input."""
+    from . import reuse as R
+    from .verify import find_db
+    db = a.db or find_db(a.root)
+    if not db or not os.path.isfile(db):
+        print("cg reuse: no graph found: give --db", file=sys.stderr)
+        return 2
+    text = " ".join(a.text or []).strip()
+    if not text and not a.like:
+        print("cg reuse: give the intent text (cg reuse \"date range picker\") or --like FILE|Symbol", file=sys.stderr)
+        return 2
+    st = GraphStore(db)
+    try:
+        res = (R.similar(st, a.like, limit=a.limit, root=a.root) if a.like
+               else R.reuse(st, text, limit=a.limit, kinds=a.kind, root=a.root))
+    except ValueError as ex:
+        print(f"cg reuse: {ex}", file=sys.stderr)
+        return 2
+    print(json.dumps(res, indent=1, default=str) if a.json else R.render(res))
+    return 0
+
+
 def verify_cmd(a) -> int:
     """`cg verify`: exit 0 when every item is done (or untested / unclear) and nothing changed outside `scope:`; 1 for a
     missing / violated item or scope creep; 2 for bad input (no plan block, no graph, gh failure)."""
@@ -1279,7 +1317,8 @@ def diff_impact_cmd(a) -> int:
                              tests=not a.no_tests, clients=GraphStore(a.clients) if a.clients else None,
                              min_conf=a.min_confidence, phpunit=a.phpunit, overlay=ov_info,
                              main_st=st if ov_info else None, siblings=siblings,
-                             siblings_limit=sib_limit)
+                             siblings_limit=sib_limit,
+                             duplicates=a.duplicates if a.duplicates is not None else dicfg.get("duplicates", True))
     except ValueError as ex:
         print(f"cg diff-impact: {ex}", file=sys.stderr)
         return 2

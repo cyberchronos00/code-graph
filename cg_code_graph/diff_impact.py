@@ -340,7 +340,7 @@ def diff_impact(st, db: str, root, base: str, head: str | None = None, *, depth:
                 deep_paths: list[str] | None = None, tests: bool = True, clients=None,
                 min_conf: str = "heuristic", near_depth: int | None = 3, phpunit: bool = False,
                 overlay: dict | None = None, main_st=None, siblings: bool = False,
-                siblings_limit: int | None = None) -> dict:
+                siblings_limit: int | None = None, duplicates: bool = True) -> dict:
     """Review scope of base..head. Raises ValueError for a bad revision or a root that is not a checkout.
     `overlay`: the info of overlay.build(); `st` is then the overlay DB and `main_st` the main graph."""
     base_sha = _sha(root, base)
@@ -451,6 +451,14 @@ def diff_impact(st, db: str, root, base: str, head: str | None = None, *, depth:
                                        "new": True} for n in new],
                 "callers": callers, "callees": callees, "tests": test_rows, "clients": client_rows or []}
     sib_rows = siblings_not_changed(st, changed, hit_stale) if siblings else None
+    dup_rows = None
+    if duplicates and main_ids is not None:        # new symbols come from the overlay
+        from . import reuse as R
+        new_ids = [c["id"] for c in changed if c.get("new_in_pr") and c["kind"] in R.KINDS]
+        try:
+            dup_rows = R.duplicates(st, new_ids, root=root) if new_ids else []
+        except Exception:      # noqa: BLE001 - a duplicate hint must never break the review scope
+            dup_rows = []
     if hit_stale:
         for k in ("callers", "callees", "tests", "clients"):
             for r in sections[k]:
@@ -466,6 +474,8 @@ def diff_impact(st, db: str, root, base: str, head: str | None = None, *, depth:
            **({"phpunit_command": phpunit_command} if phpunit else {})}
     for k in SECTIONS:
         out[k] = [{kk: vv for kk, vv in r.items() if kk not in ("site_file", "site_line")} for r in shown[k]]
+    if dup_rows is not None:
+        out["duplicates"] = dup_rows
     if sib_rows is not None:
         out["siblings"], out["siblings_more"] = cap_siblings(sib_rows, SIB_LIMIT if siblings_limit is None else siblings_limit)
         out["counts"]["siblings"] = len(sib_rows)
@@ -734,6 +744,10 @@ def render(res: dict) -> str:
             out.append("  (none)")
         if res.get("siblings_more"):
             out.append(f"  … {res['siblings_more']} more (--siblings-limit 0 for all)")
+    if res.get("duplicates"):
+        from .reuse import dup_line
+        out.append(f"Possible duplicates ({len(res['duplicates'])})")
+        out += [f"  {_loc(d)}  {dup_line(d)}" for d in res["duplicates"]]
     if "phpunit_command" in res:
         out.append("phpunit")
         out.append(f"  {res['phpunit_command']}")

@@ -988,6 +988,25 @@ def verify(issue: str = "", pr: str = "", issue_text: str = "", pr_text: str = "
 
 
 @tool
+def reuse(text: str = "", like: str = "", limit: int = 10) -> str:
+    """Use BEFORE writing a new component, composable, function, method or service: lists existing code that already
+    does what you describe, so you reuse it instead of writing a parallel version. Matches names (camelCase /
+    snake_case split, light stemming, synonyms such as chip/badge, avatar/photo), Vue props and parameters, docs, and
+    what each one calls or renders. Each result has its location, a one-line doc and its usage count with the top
+    usage sites; prefer the widely used one. Examples: reuse(text="employee avatar with name"),
+    reuse(text="format money amount"), reuse(like="components/StaffBadge.vue") for a draft file, or
+    reuse(like="EmployeeChip") for code similar to an existing symbol."""
+    from . import reuse as R
+    if not text and not like:
+        return 'reuse: give text (what you are about to build), e.g. reuse(text="date range picker"), or like=FILE|Symbol'
+    try:
+        res = R.similar(_st(), like, limit=limit) if like else R.reuse(_st(), text, limit=limit)
+    except ValueError as ex:
+        return f"reuse: {ex}"
+    return R.render(res)
+
+
+@tool
 def readers(prop: str, limit: int = 60, connection: str | None = None) -> str:
     """Who reads a DB table, a column, a stored property or a constant. `prop` is `table`, `table:X`, `table.column` / `column:table.column`
     (READS_TABLE / READS_COLUMN edges, grouped by column; heuristic string-literal MENTIONS_COLUMN matches come last and are
