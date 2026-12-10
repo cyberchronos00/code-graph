@@ -9,7 +9,8 @@ places with `cg snippet`.
 
 ```console
 cg diff-impact <base> [<head>] --db DB [--root ROOT] [--depth N] [--limit 50] [--json]
-               [--clients CLIENT_DB] [--no-tests] [--phpunit] [--min-confidence heuristic|resolved|exact]
+               [--clients CLIENT_DB] [--no-tests] [--phpunit] [--overlay]
+               [--min-confidence heuristic|resolved|exact]
 ```
 
 - `base`: the revision the change is compared with (`origin/main`, `HEAD~1`, a SHA).
@@ -50,7 +51,8 @@ Line 1 says whether the graph can be trusted for this diff. The graph's commit i
 | line 1 | meaning |
 |---|---|
 | `graph <sha8> head <sha8> ok` | the graph was built at the base or the head, or no file differs between the graph's commit and the base |
-| `graph <sha8> head <sha8> behind: N changed file(s) since graph` | N files changed between the graph's commit and the base; they are listed under `graph drift`, and changed symbols in them are marked `[stale file]` |
+| `graph <sha8> head <sha8> behind: N files changed since graph (marked stale; all other results current)` | N files changed between the graph's commit and the base; they are listed under `graph drift`. Hits in files changed since the graph are marked `stale: re-read`; unmarked hits are current |
+| `graph <sha8> head <sha8> ok: overlay re-indexed N changed files at head (all results current)` | `--overlay` re-indexed every file changed since the graph |
 | `graph <sha8> head <sha8> ahead: N changed files between base and graph` | the graph is newer than the base |
 | `graph <sha8> head <sha8> unknown: the graph commit is not in this checkout` | a shallow clone or another repository |
 | `graph unknown head <sha8>` | no commit was recorded at index time |
@@ -58,6 +60,53 @@ Line 1 says whether the graph can be trusted for this diff. The graph's commit i
 Line numbers are matched on the side of the diff the graph was built from: the old side when the graph is at the
 base (the usual review case), the new side when it is at the head or unknown. An insertion inside a function
 counts as a change to that function; an insertion between two functions changes neither.
+
+## Stale marks
+
+Each caller, callee, test or client hit whose file changed between the graph's commit and the head (the working
+tree when no head is given) ends with `stale: re-read` (JSON `"stale": true`): its line number or its edges may be
+out of date, so read that place again. Hits without the mark are current. A changed symbol in a file that drifted
+between the graph and the base is marked too. Nothing is marked when the graph's commit is unknown or not in the
+checkout. The same marks appear in `search`, `snippet`, `impact`, `node`, `writers`, `readers`, `reaches` and
+`downstream`, and in MCP replies ([MCP](mcp.md#staleness)).
+
+## Overlay
+
+The graph is usually built from the main branch, so a symbol a pull request adds has no callers or callees in it.
+`--overlay` re-indexes only the files changed since the graph's commit (to `head`, or the working tree with
+untracked files), and answers from the graph with those files replaced:
+
+```console
+$ cg diff-impact main~1 --db out/graph.db --overlay
+cg: overlay 1 changed file(s), 2 context file(s), 0.23s
+graph b370d04b head 630fb248 ok: overlay re-indexed 1 changed file at head (all results current)
+changed symbols (2)
+  app/calc.py:5  sub  (method)
+  app/calc.py:8  double  (method)  (new in PR)
+callers (2)
+  app/other.py:5  other  (function)  -> app.calc.Calc.sub
+  app/svc.py:6  run  (function)  -> app.calc.Calc.double
+callees (1)
+  app/calc.py:2  add  (method)  <- app.calc.Calc.double
+```
+
+- The graph DB is never modified. The overlay copies it into the cache
+  (`~/.cache/cg/overlay/<graph sha8>-<head sha8>-<key>/graph.db`; `CG_CACHE` moves it) and reuses it while the changed
+  files have the same content. stderr names the time and `(cached)` on reuse.
+- The changed files are indexed on a sparse copy of the checkout: those files, the files the graph links to or from
+  them, the files that name a declaration the change adds (`git grep -w`), and the project manifests. A changed
+  file's nodes and edges replace the graph's (a deleted file's are removed); from the other files only the edges
+  into the changed files' symbols are added. An unchanged file's edge into a symbol that still exists keeps
+  resolving by its FQN-based id; an edge into a removed symbol is dropped.
+- Symbols the graph did not have are marked `(new in PR)` (JSON `new_in_pr`) instead of `(new, not in graph)`.
+- A few changed files take seconds, not a full index. If the overlay cannot be built (no recorded commit, a commit
+  missing from the checkout, an extractor failure), the command warns on stderr and answers without it, exit 0.
+  It never falls back to a full rebuild.
+- Dependencies the sparse copy does not include (a file neither linked in the graph nor naming a new declaration)
+  resolve as in a plain index of those files: an edge may be missing until the next full index.
+
+`search`, `snippet`, `impact`, `node`, `writers`, `readers`, `reaches` and `downstream` take `--overlay` too (or
+`CG_OVERLAY=1` in the environment), with the working tree as head.
 
 ## New symbols
 

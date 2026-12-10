@@ -106,6 +106,14 @@ Where the answer is not complete, use normal search and file reading for that pa
 
 When the working tree has changed since this graph was built, tool replies add one `index note:` line and the structured content includes `stale: true`. The check compares `<db>.refresh.state` (the fingerprint of paths, mtimes and sizes that `cg refresh` stored, plus the database mtime) with the current tree. File contents are not hashed. A database built by `cg index` or the `index` tool has no state file, so any listed file newer than the database counts. Paths come from one `git ls-files` call. The result is cached for 5 seconds. `index` and `doctor` skip the check. A combined graph (`cg link`) is not checked. `CG_NO_STALE_CHECK=1` turns the check off ([Configuration](configuration.md#environment-variables)).
 
+Per result: each reply line that names a file changed since the graph's commit (the checkout's HEAD, working tree
+and untracked files) ends with `stale: re-read`; other lines are current. The structured content has a `freshness`
+object (`graph`, `head`, `status` `ok` / `behind` / `unknown`, `changed_files`, `stale_files`). The changed-file set
+is one `git diff --name-only` plus one `git ls-files -o`, cached for `CG_STALE_TTL` seconds (default 5); a cached
+call adds a few milliseconds. No marks are added when the graph's commit is unknown, the root is not a git checkout,
+or the graph combines several repositories. `CG_NO_STALE_CHECK=1` turns marks off too. The PR overlay
+(`--overlay` on the CLI) is not served by the MCP server yet.
+
 ## Install into a host
 
 `cg install` registers this server under the key `cg`. `cg uninstall` removes that entry. Both preview a unified diff and ask before writing (`--yes` skips the prompt, `--dry-run` writes nothing). A second install with the same entry prints `no change (cg already registered)`. The edit affects only the `cg` member, and install then uninstall leaves the file byte-identical.

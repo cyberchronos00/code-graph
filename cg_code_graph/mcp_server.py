@@ -358,7 +358,32 @@ def _run_call(fn, args, kwargs) -> tuple[str, dict]:
     if note:
         txt = txt.rstrip() + "\n" + note
         comp["_extra"] = {**(comp.get("_extra") or {}), "stale": True}
+    txt, fr = _mark_stale(fn.__name__, txt)
+    if fr is not None:
+        comp["_extra"] = {**(comp.get("_extra") or {}), "freshness": fr}
     return _rel_text(txt), comp
+
+
+def _mark_stale(tool_name: str, txt: str):
+    """Per-result marks: each line naming a file changed since the graph's commit gets `stale: re-read`
+    (cg_code_graph/fresh.py; the changed-file set is cached for CG_STALE_TTL seconds). Returns (text, freshness)."""
+    if tool_name in ("index", "doctor", "graphs") or cg_env("NO_STALE_CHECK") == "1":
+        return txt, None
+    try:
+        from . import fresh as F
+        call = _CALL.get() or {}
+        db = call.get("db") or STATE["db"]
+        if not (os.path.isfile(db) and os.path.getsize(db) > 0):
+            return txt, None
+        st = GraphStore(db)
+        try:
+            fr = F.freshness(st, db, STATE.get("root"))
+            stale = F.stale_set(st, db, STATE.get("root"))
+        finally:
+            st.db.close()
+        return F.mark_text(txt, stale), fr
+    except Exception:  # noqa: BLE001 - marks are best effort
+        return txt, None
 
 
 def tool(fn):

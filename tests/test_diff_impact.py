@@ -202,7 +202,7 @@ def test_behind_flags_drift(tmp_path):
     proc = _cli(repo, db, "HEAD~1", "HEAD")
     assert proc.returncode == 0, proc.stderr
     lines = proc.stdout.splitlines()
-    assert lines[0] == f"graph {graph8} head {_git(repo, 'rev-parse', 'HEAD')[:8]} behind: 1 changed file since graph"
+    assert lines[0] == f"graph {graph8} head {_git(repo, 'rev-parse', 'HEAD')[:8]} behind: 1 file changed since graph (marked stale; all other results current)"
     assert "  app/cli.py" in lines
     fr = _json(repo, db, "HEAD~1", "HEAD")["freshness"]
     assert fr["status"] == "behind" and fr["files"] == ["app/cli.py"]

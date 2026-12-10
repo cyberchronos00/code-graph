@@ -88,6 +88,27 @@ def _hunks_both(diff: str) -> dict[str, dict]:
     return found
 
 
+def _without_blank(ranges: list, added: list) -> list:
+    """New-side ranges without whitespace-only added lines (a blank line between two methods changes neither, and
+    not the class around them). A range of only blank lines is dropped."""
+    blank = {n for n, text in added if not text.strip()}
+    if not blank:
+        return ranges
+    out = []
+    for a, b in ranges:
+        run = None
+        for n in range(a, b + 1):
+            if n in blank:
+                if run:
+                    out.append(run)
+                    run = None
+            else:
+                run = (run[0], n) if run else (n, n)
+        if run:
+            out.append(run)
+    return out
+
+
 def diff_changes(root, base: str, head: str | None) -> list[dict]:
     """Changed files of base..head (head None: base against the working tree and index, untracked files added).
     Each entry: path, status (A/M/D/R), old_path, old / new ranges, added lines."""
@@ -99,6 +120,7 @@ def diff_changes(root, base: str, head: str | None) -> list[dict]:
     for ch in listed:
         st = ch["status"] if ch["status"] in ("A", "D", "R") else "M"
         h = hunks.get(ch["path"]) or {"old": [], "new": [], "added": [], "old_gap": [], "new_gap": []}
+        h = {**h, "new": _without_blank(h["new"], h["added"])}
         out.append({"path": ch["path"], "status": st, "old_path": ch["old_path"] if st == "R" else None, **h})
     if head is None:
         seen = {c["path"] for c in out}
@@ -125,19 +147,7 @@ def _is_ancestor(root, a: str, b: str) -> bool:
         return False
 
 
-def graph_commit(st, db) -> str | None:
-    """The commit recorded at index time: meta `commit` (one repo of a linked DB when it has one), else `.cg-head`."""
-    c = (st.meta() or {}).get("commit")
-    if isinstance(c, dict):
-        vals = [v for v in c.values() if v]
-        c = vals[0] if len(vals) == 1 else None
-    if c:
-        return str(c)
-    try:
-        from .mcp_graphs import read_cg_head
-        return read_cg_head(Path(db))[0]
-    except Exception:          # noqa: BLE001 - a missing / unreadable stamp means unknown
-        return None
+from .fresh import graph_commit  # noqa: E402  (re-exported: diff_impact.graph_commit)
 
 
 def freshness(root, graph_sha: str | None, base_sha: str, head_sha: str) -> dict:
@@ -172,10 +182,14 @@ def freshness_line(fr: dict) -> str:
     g = (fr.get("graph") or "")[:8] or "unknown"
     h = (fr.get("head") or "")[:8]
     s = fr["status"]
+    if fr.get("overlay"):
+        return (f"graph {g} head {h} ok: overlay re-indexed {_plural(fr['overlay']['files'], 'changed file')} "
+                "at head (all results current)")
     if s == "ok":
         return f"graph {g} head {h} ok"
     if s == "behind":
-        return f"graph {g} head {h} behind: {_plural(fr['changed_files'], 'changed file')} since graph"
+        return (f"graph {g} head {h} behind: {_plural(fr['changed_files'], 'file')} changed since graph "
+                "(marked stale; all other results current)")
     if s == "between":
         return f"graph {g} head {h} between base and head: {_plural(fr['changed_files'], 'changed file')} since base"
     if s == "ahead":
@@ -324,8 +338,10 @@ def _client_calls(cst, handler: str, route_ids: list[str]) -> list[dict]:
 
 def diff_impact(st, db: str, root, base: str, head: str | None = None, *, depth: int = 1, limit: int = 50,
                 deep_paths: list[str] | None = None, tests: bool = True, clients=None,
-                min_conf: str = "heuristic", near_depth: int | None = 3, phpunit: bool = False) -> dict:
-    """Review scope of base..head. Raises ValueError for a bad revision or a root that is not a checkout."""
+                min_conf: str = "heuristic", near_depth: int | None = 3, phpunit: bool = False,
+                overlay: dict | None = None, main_st=None) -> dict:
+    """Review scope of base..head. Raises ValueError for a bad revision or a root that is not a checkout.
+    `overlay`: the info of overlay.build(); `st` is then the overlay DB and `main_st` the main graph."""
     base_sha = _sha(root, base)
     head_sha = _sha(root, head) if head else _sha(root, "HEAD")
     changes = diff_changes(root, base, head)
@@ -333,11 +349,19 @@ def diff_impact(st, db: str, root, base: str, head: str | None = None, *, depth:
     # the graph's line numbers are the new side when it was built at the head, else the old side (built at base / main)
     # line numbers come from the new side when the graph is at the head, or when it was built on top of the base
     # (it holds the head's content, or the range's own changes); otherwise from the old side (graph at base / main)
-    newest_side = fr.get("graph") == head_sha or fr["status"] in ("unknown", "missing", "between", "ahead")
+    newest_side = (overlay is not None or fr.get("graph") == head_sha
+                   or fr["status"] in ("unknown", "missing", "between", "ahead"))
+    if overlay is not None:
+        fr["overlay"] = {"files": len(overlay.get("files") or []), "context": overlay.get("context", 0),
+                         "seconds": overlay.get("seconds"), "cached": bool(overlay.get("cached"))}
     side = "new" if newest_side else "old"
     ids, new, empty = map_changes(st, changes, side)
     info = _rows(st, ids)
-    stale = set(fr.get("files") or [])
+    stale = set() if overlay is not None else set(fr.get("files") or [])
+    hit_stale = _hit_stale(root, fr, head, overlay)
+    main_ids = None
+    if overlay is not None and main_st is not None:
+        main_ids = {r["id"] for r in _q_ids(main_st, ids)}
     deep_paths = list(deep_paths or [])
     changed = []
     for nid in ids:
@@ -347,7 +371,8 @@ def diff_impact(st, db: str, root, base: str, head: str | None = None, *, depth:
         deep = bool(deep_paths) and _deep_match(n, deep_paths)
         changed.append({"id": nid, "name": n["name"], "kind": n["kind"], "file": n["file"], "line": n["line"],
                         "depth": max(depth, 2) if deep else depth, "deep": deep,
-                        **({"stale": True} if n["file"] in stale else {})})
+                        **({"stale": True} if n["file"] in stale else {}),
+                        **({"new_in_pr": True} if main_ids is not None and nid not in main_ids else {})})
     changed.sort(key=lambda c: (c["file"] or "", c["line"] or 0, c["id"]))
     changed_ids = {c["id"] for c in changed}
     min_rank = CONFIDENCE_RANK.get(min_conf, 0)
@@ -422,6 +447,11 @@ def diff_impact(st, db: str, root, base: str, head: str | None = None, *, depth:
     sections = {"changed": changed + [{"file": n["file"], "line": n["line"], "name": n["name"], "kind": "new, not in graph",
                                        "new": True} for n in new],
                 "callers": callers, "callees": callees, "tests": test_rows, "clients": client_rows or []}
+    if hit_stale:
+        for k in ("callers", "callees", "tests", "clients"):
+            for r in sections[k]:
+                if r.get("file") in hit_stale:
+                    r["stale"] = True
     shown, truncated = _cap(sections, limit)
     out = {"base": base, "head": head, "base_sha": base_sha, "head_sha": head_sha, "freshness": fr, "side": side,
            "depth": depth, "deep_paths": deep_paths, "limit": limit,
@@ -470,6 +500,29 @@ def phpunit_line(root, test_rows: list[dict]) -> str:
     return f"{runner} " + " ".join(files)
 
 
+def _q_ids(st, ids):
+    out = []
+    ids = list(ids)
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        out += st.q(f"SELECT id FROM nodes WHERE id IN ({','.join('?' * len(chunk))})", chunk)
+    return out
+
+
+def _hit_stale(root, fr: dict, head: str | None, overlay: dict | None) -> set:
+    """Files whose hits are marked stale: changed between the graph's commit and the head (the working tree when no
+    head is given), minus what the overlay re-indexed. Empty when the graph's commit is unknown."""
+    g = fr.get("graph")
+    if not g or fr["status"] in ("unknown", "missing") or g == fr.get("head") and head:
+        return set()
+    try:
+        from .overlay import OverlayError, changed_files
+        files = set(changed_files(root, g, head))
+    except Exception:          # noqa: BLE001 - no marks rather than an error
+        return set()
+    return files - set((overlay or {}).get("files") or [])
+
+
 def _cap(sections: dict[str, list], limit: int) -> tuple[dict, dict]:
     """At most `limit` rows in total (0: no cap). Changed symbols first, then a fair share of what is left for each
     other section, so a long caller list does not hide the tests."""
@@ -500,6 +553,10 @@ def _loc(r: dict) -> str:
     return f"{f}:{r['line']}" if r.get("line") else f
 
 
+def _st_tail(r: dict) -> str:
+    return "  stale: re-read" if r.get("stale") else ""
+
+
 def render(res: dict) -> str:
     out = [freshness_line(res["freshness"])]
     fr = res["freshness"]
@@ -523,17 +580,18 @@ def render(res: dict) -> str:
                 if r.get("new"):
                     out.append(f"  {_loc(r)}  {r['name'] or '(whole file)'}  (new, not in graph)")
                 else:
-                    tail = (" depth 2 (deep path)" if r.get("deep") else "") + ("  [stale file]" if r.get("stale") else "")
+                    tail = ((" depth 2 (deep path)" if r.get("deep") else "") + ("  (new in PR)" if r.get("new_in_pr") else "")
+                            + ("  stale: re-read" if r.get("stale") else ""))
                     out.append(f"  {_loc(r)}  {r['name']}  ({r['kind']}){tail}")
             elif k in ("callers", "callees"):
                 hop = f"  hop {r['hop']}" if r["hop"] > 1 else ""
                 arrow = "->" if k == "callers" else "<-"
-                out.append(f"  {_loc(r)}  {r['name']}  ({r['kind']})  {arrow} {r['via']}{hop}")
+                out.append(f"  {_loc(r)}  {r['name']}  ({r['kind']})  {arrow} {r['via']}{hop}{_st_tail(r)}")
             elif k == "tests":
                 extra = f", {r['tests']} tests" if r.get("tests", 1) > 1 else ""
-                out.append(f"  {_loc(r)}  {r['name']}  ({r['kind']}{extra})  -> {r['via']}")
+                out.append(f"  {_loc(r)}  {r['name']}  ({r['kind']}{extra})  -> {r['via']}{_st_tail(r)}")
             else:
-                out.append(f"  {_loc(r)}  {r['name']}  ({r['kind']})  {r['endpoint']} -> {r['via']}")
+                out.append(f"  {_loc(r)}  {r['name']}  ({r['kind']})  {r['endpoint']} -> {r['via']}{_st_tail(r)}")
         if not rows and not more:
             out.append("  (none)")
         if more:

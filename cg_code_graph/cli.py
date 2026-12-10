@@ -184,7 +184,78 @@ def _version_text(version: str) -> str:
     return f"cg {version}" + (f"\n{n}" if n else "")
 
 
+OVERLAY_CMDS = ("search", "snippet", "impact", "node", "writers", "readers", "reaches", "downstream")
+_OVERLAY_HELP = ("answer from the graph plus a PR overlay: the files changed since the graph's commit, re-indexed "
+                 "at the working tree (also CG_OVERLAY=1; see docs/diff-impact.md#overlay)")
+_RUN: dict = {}
+
+
+def _command_of(args: list[str]) -> str | None:
+    for x in args:
+        if not x.startswith("-"):
+            return x
+    return None
+
+
 def main(argv=None):
+    """`cg`: the read commands in OVERLAY_CMDS get per-result `stale: re-read` marks (cg_code_graph/fresh.py)."""
+    args_in = sys.argv[1:] if argv is None else list(argv)
+    if _command_of(args_in) not in OVERLAY_CMDS:
+        return _main(argv)
+    import contextlib
+    import io
+    buf = io.StringIO()
+    _RUN.clear()
+    try:
+        with contextlib.redirect_stdout(buf):
+            rc = _main(argv)
+    finally:
+        text = buf.getvalue()
+        if text:
+            sys.stdout.write(_mark_output(text))
+            sys.stdout.flush()
+    return rc
+
+
+def _mark_output(text: str) -> str:
+    from . import fresh as F
+    db = _RUN.get("db")
+    if not db or not os.path.isfile(db):
+        return text
+    try:
+        st = GraphStore(db)
+        stale = F.stale_set(st, _RUN.get("main_db") or db, _RUN.get("root"))
+        st.db.close()
+    except Exception:          # noqa: BLE001 - marks are best effort, never an error
+        return text
+    if not stale:
+        return text
+    if _RUN.get("json"):
+        try:
+            obj = json.loads(text)
+        except ValueError:
+            return F.mark_text(text, stale)
+        return json.dumps(F.mark_obj(obj, stale), indent=1, default=str) + "\n"
+    return F.mark_text(text, stale)
+
+
+def _use_overlay(a, cmd: str) -> int | None:
+    """--overlay / CG_OVERLAY=1: swap a.db for the overlay DB (warn and keep the graph when it cannot be built)."""
+    _RUN.update(db=a.db, main_db=a.db, json=bool(getattr(a, "json", False)), root=getattr(a, "root", None))
+    if not (getattr(a, "overlay", False) or os.environ.get("CG_OVERLAY") == "1"):
+        return None
+    from .overlay import OverlayError, build
+    try:
+        info = build(a.db, getattr(a, "root", None))
+    except OverlayError as ex:
+        print(f"cg {cmd}: overlay failed ({ex}); answering from the graph without it", file=sys.stderr)
+        return None
+    a.db = info["db"]
+    _RUN["db"] = a.db
+    return None
+
+
+def _main(argv=None):
     from . import __version__
     ap = _CgParser(prog="cg")
     args_in = sys.argv[1:] if argv is None else list(argv)
@@ -292,6 +363,7 @@ def main(argv=None):
     p.add_argument("--max-items", type=int, default=200); p.add_argument("--no-paths", action="store_true"); p.add_argument("--json", action="store_true")
     p.add_argument("--platform", help="only code built for this target (windows, linux, macos, ios, android, web; see docs/platforms.md)")
     p = sub.add_parser("search", help="nodes by name / FQN substring, plus route middleware / guard / auth names")
+    p.add_argument("--overlay", action="store_true", help=_OVERLAY_HELP)
     p.add_argument("name"); p.add_argument("--db", required=True); p.add_argument("--kind"); p.add_argument("--limit", type=int, default=30)
     p.add_argument("--json", action="store_true"); p.add_argument("--platform", help="only code built for this target (windows, linux, macos, ios, android, web; see docs/platforms.md)")
     p.add_argument("--compact", action="store_true", help=_COMPACT_HELP)
@@ -368,7 +440,7 @@ def main(argv=None):
     p.add_argument("--unit-only", action="store_true", help="leave out UI / snapshot / screenshot tests")
     p.add_argument("--max-targets", type=int, default=200, help="walk at most N changed symbols (0: no cap)")
     p = sub.add_parser("diff-impact", usage="cg diff-impact <base> [<head>] --db DB [--root ROOT] [--depth N] [--limit N] "
-                                            "[--json] [--clients CLIENT_DB] [--no-tests] [--phpunit] "
+                                            "[--json] [--clients CLIENT_DB] [--no-tests] [--phpunit] [--overlay] "
                                             "[--min-confidence {heuristic,resolved,exact}]", help="review scope of a git diff from a prebuilt graph: changed symbols, their "
                                             "callers and callees, the tests and client call sites that reach them")
     p.add_argument("base", help="git revision the change is compared with (e.g. origin/main)")
@@ -381,6 +453,8 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     p.add_argument("--clients", metavar="CLIENT_DB", help="linked DB (`cg link`): client call sites of changed route handlers")
     p.add_argument("--no-tests", action="store_true", help="leave out the tests section")
+    p.add_argument("--overlay", action="store_true", help="re-index only the files changed since the graph's commit "
+                   "(seconds, cached) and answer from the graph plus that overlay: PR-new symbols get callers and callees")
     p.add_argument("--phpunit", action="store_true", help="add a last `phpunit` section: one ready-to-run "
                    "`php artisan test --filter '...'` (or vendor/bin/phpunit) line for the affected PHP tests; "
                    "with --no-tests only that line is printed")
@@ -415,6 +489,7 @@ def main(argv=None):
     p = sub.add_parser("viz-plan", help="self-contained HTML overlay of a plan on the real graph")
     p.add_argument("name"); p.add_argument("--db", required=True); p.add_argument("-o", "--out", required=True); p.add_argument("--plans-dir")
     p = sub.add_parser("snippet", help="print the source of one symbol: a path:start-end header then the numbered body")
+    p.add_argument("--overlay", action="store_true", help=_OVERLAY_HELP)
     p.add_argument("spec", help="a node id or a symbol / FQN (as `node`); an ambiguous name lists candidates and exits nonzero")
     p.add_argument("--db", required=True)
     p.add_argument("--context", type=int, default=0, help="extra lines of context around the symbol (default 0)")
@@ -480,6 +555,8 @@ def main(argv=None):
         p.add_argument("--json", action="store_true")
         p.add_argument("--min-confidence", default="heuristic", choices=["heuristic", "resolved", "exact"])
         p.add_argument("--no-paths", action="store_true")
+        if name in OVERLAY_CMDS:
+            p.add_argument("--overlay", action="store_true", help=_OVERLAY_HELP)
         p.add_argument("--max-depth", type=int, default=30)
         p.add_argument("--gate", default="auto", help="gate scenario for live/gated split (default: the one indexed; 'none' to disable)")
         if name in ("reaches", "writers", "readers"):
@@ -491,6 +568,8 @@ def main(argv=None):
             p.add_argument("--plans-dir", help="also list external clients from the snapshot files in this directory (e.g. examples/plans)")
             p.add_argument("--compact", action="store_true", help=_COMPACT_HELP)
     a = ap.parse_args(argv)
+    if a.cmd in OVERLAY_CMDS:
+        _use_overlay(a, a.cmd)
 
     if a.cmd == "index":
         try:
@@ -1118,10 +1197,20 @@ def diff_impact_cmd(a) -> int:
     except ConfigError as ex:
         print(f"cg diff-impact: {ex}", file=sys.stderr)
         return 2
+    ov_info, query_st = None, st
+    if a.overlay or os.environ.get("CG_OVERLAY") == "1":
+        from .overlay import OverlayError, build
+        try:
+            ov_info = build(a.db, root, a.head)
+            query_st = GraphStore(ov_info["db"])
+        except OverlayError as ex:
+            print(f"cg diff-impact: overlay failed ({ex}); showing results without it", file=sys.stderr)
+            ov_info = None
     try:
-        res = DI.diff_impact(st, a.db, root, a.base, a.head, depth=a.depth, limit=a.limit, deep_paths=deep,
+        res = DI.diff_impact(query_st, a.db, root, a.base, a.head, depth=a.depth, limit=a.limit, deep_paths=deep,
                              tests=not a.no_tests, clients=GraphStore(a.clients) if a.clients else None,
-                             min_conf=a.min_confidence, phpunit=a.phpunit)
+                             min_conf=a.min_confidence, phpunit=a.phpunit, overlay=ov_info,
+                             main_st=st if ov_info else None)
     except ValueError as ex:
         print(f"cg diff-impact: {ex}", file=sys.stderr)
         return 2

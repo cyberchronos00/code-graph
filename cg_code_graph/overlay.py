@@ -1,0 +1,276 @@
+"""PR overlay: re-index only the files changed since the graph's commit and merge them over a copy of the graph.
+
+The main graph DB is never modified. The overlay copies it (SQLite backup) into the cache
+(`<cache>/overlay/<graph sha8>-<head sha8>-<content key>/graph.db`, reused while the changed files stay the same),
+removes the nodes and edges of the changed files (deleted files included), and inserts what an index of those files
+at the head produced. That index runs on a sparse copy of the checkout: the changed files, the files the graph links
+to or from them (one hop), the files that name a declaration the change adds (`git grep -w`), the project manifests,
+and Python package `__init__.py` files, so calls between changed and unchanged code still resolve. From the unchanged
+context files only the edges that reach a changed file's symbols are taken. Ids are FQN-based, so an unchanged file's
+edge into a re-indexed symbol keeps resolving; an edge into a symbol that moved is re-pointed by FQN, and one into a
+symbol that no longer exists is dropped.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from .core.store import GraphStore
+
+MANIFESTS = ("composer.json", "package.json", "tsconfig.json", "jsconfig.json", "pyproject.toml", "setup.py", "setup.cfg",
+             "requirements.txt", ".cg.yaml", ".cg.yml", "artisan", "nuxt.config.ts", "nuxt.config.js", "go.mod",
+             "Cargo.toml", "pubspec.yaml", "settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts",
+             "Package.swift", "next.config.js", "next.config.ts", "nest-cli.json", "manage.py")
+MAX_CONTEXT = 300
+MAX_NAMES = 60
+
+
+class OverlayError(RuntimeError):
+    """The overlay could not be built; callers fall back to the plain graph."""
+
+
+def _git(root, args, check=True) -> str:
+    proc = subprocess.run(["git", "-C", str(root), "-c", "core.quotepath=false", *args], capture_output=True, text=True)
+    if check and proc.returncode != 0:
+        raise OverlayError((proc.stderr or "git failed").strip().splitlines()[0] if proc.stderr else "git failed")
+    return proc.stdout if proc.returncode == 0 else ""
+
+
+def _content(root: Path, rev: str | None, path: str) -> bytes | None:
+    if rev is None:
+        p = root / path
+        try:
+            return p.read_bytes() if p.is_file() else None
+        except OSError:
+            return None
+    proc = subprocess.run(["git", "-C", str(root), "show", f"{rev}:./{path}"], capture_output=True)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def changed_files(root, graph_sha: str, head: str | None) -> list[str]:
+    """Root-relative paths changed between the graph's commit and `head` (None: the working tree, untracked included);
+    a rename lists both paths."""
+    revs = [graph_sha, head] if head else [graph_sha]
+    raw = _git(root, ["diff", "--relative", "--name-status", "-z", "-M", *revs, "--"])
+    parts = [p for p in raw.split("\0")]
+    out, i = [], 0
+    while i < len(parts):
+        st = parts[i]
+        i += 1
+        if not st:
+            continue
+        if st[0] in "RC":
+            out += [parts[i], parts[i + 1]]
+            i += 2
+        else:
+            out.append(parts[i])
+            i += 1
+    if head is None:
+        out += [p for p in _git(root, ["ls-files", "-o", "--exclude-standard", "-z"]).split("\0") if p]
+    return sorted(dict.fromkeys(out))
+
+
+def _added_names(root, graph_sha: str, head: str | None) -> list[str]:
+    from .diff_impact import _DECL
+    revs = [graph_sha, head] if head else [graph_sha]
+    names = []
+    for line in _git(root, ["diff", "--relative", "--no-color", "--no-ext-diff", "-U0", *revs, "--"], check=False).splitlines():
+        if line.startswith("+") and not line.startswith("+++"):
+            m = _DECL.match(line[1:])
+            if m and len(m.group(1)) > 2:
+                names.append(m.group(1))
+    return list(dict.fromkeys(names))[:MAX_NAMES]
+
+
+def _grep_files(root, names: list[str], head: str | None) -> list[str]:
+    if not names:
+        return []
+    args = ["grep", "-l", "-w", "-F", "-I"]
+    for n in names:
+        args += ["-e", n]
+    if head:
+        args.append(head)
+    raw = _git(root, [*args, "--", "."], check=False)
+    out = []
+    for line in raw.splitlines():
+        if head and line.startswith(head + ":"):
+            line = line[len(head) + 1:]
+        out.append(line)
+    return out
+
+
+def _neighbor_files(st: GraphStore, files: list[str]) -> list[str]:
+    found: dict[str, None] = {}
+    for i in range(0, len(files), 200):
+        chunk = files[i:i + 200]
+        q = ",".join("?" * len(chunk))
+        rows = st.q(f"""
+            WITH ids AS (SELECT id FROM nodes WHERE file IN ({q}))
+            SELECT n.file FROM edges e JOIN nodes n ON n.id = e.dst WHERE e.src IN (SELECT id FROM ids) AND n.file IS NOT NULL
+            UNION SELECT n.file FROM edges e JOIN nodes n ON n.id = e.src WHERE e.dst IN (SELECT id FROM ids) AND n.file IS NOT NULL
+            UNION SELECT e.file FROM edges e WHERE e.dst IN (SELECT id FROM ids) AND e.file IS NOT NULL""", chunk)
+        for r in rows:
+            found[r[0]] = None
+    return list(found)
+
+
+def _key(graph_sha: str, head_sha: str, db: str, root: Path, rev: str | None, files: list[str]) -> str:
+    h = hashlib.sha256()
+    st = os.stat(db)
+    h.update(f"{Path(db).resolve()}|{st.st_size}|{st.st_mtime_ns}|{graph_sha}|{head_sha}|{rev}".encode())
+    try:
+        from . import __version__
+        h.update(__version__.encode())
+    except ImportError:
+        pass
+    for f in files:
+        c = _content(root, rev, f)
+        h.update(f.encode() + b"\0" + (hashlib.sha256(c).digest() if c is not None else b"-"))
+    return h.hexdigest()[:12]
+
+
+def overlay_dir() -> Path:
+    from .core import cache
+    return cache.subdir("overlay", create=True)
+
+
+def build(db: str, root=None, head: str | None = None, *, quiet: bool = False) -> dict:
+    """Overlay DB for `db` at `head` (None: the working tree). Returns {db, files, context, seconds, cached}.
+    Raises OverlayError when it cannot be built (no recorded commit, not a checkout, index failure)."""
+    from .fresh import graph_commit
+    t0 = time.time()
+    if not os.path.isfile(db) or os.path.getsize(db) == 0:
+        raise OverlayError(f"no graph at {db}")
+    st = GraphStore(db)
+    meta = st.meta() or {}
+    if meta.get("repos"):
+        raise OverlayError("a linked graph of several repositories has no single checkout to overlay")
+    root = Path(root or meta.get("root") or os.getcwd()).resolve()
+    graph_sha = graph_commit(st, db)
+    if not graph_sha:
+        raise OverlayError("the graph has no recorded commit")
+    if not _git(root, ["rev-parse", "--verify", "--quiet", f"{graph_sha}^{{commit}}"], check=False).strip():
+        raise OverlayError(f"the graph commit {graph_sha[:8]} is not in this checkout")
+    head_sha = _git(root, ["rev-parse", "--verify", f"{head or 'HEAD'}^{{commit}}"]).strip()
+    files = changed_files(root, graph_sha, head)
+    key = _key(graph_sha, head_sha, db, root, head, files)
+    out_dir = overlay_dir() / f"{graph_sha[:8]}-{head_sha[:8]}-{key}"
+    merged = out_dir / "graph.db"
+    if merged.is_file() and (out_dir / "ok").is_file():
+        info = json.loads((out_dir / "ok").read_text())
+        info.update(db=str(merged), seconds=round(time.time() - t0, 2), cached=True)
+        _report(info, quiet)
+        return info
+    shutil.rmtree(out_dir, ignore_errors=True)
+    out_dir.mkdir(parents=True)
+    try:
+        info = _build(st, meta, db, root, graph_sha, head, head_sha, files, out_dir, merged)
+    except OverlayError:
+        shutil.rmtree(out_dir, ignore_errors=True)
+        raise
+    except Exception as ex:          # noqa: BLE001 - any extractor / SQLite failure: fall back, never a full rebuild
+        shutil.rmtree(out_dir, ignore_errors=True)
+        raise OverlayError(f"{type(ex).__name__}: {ex}") from ex
+    finally:
+        st.db.close()
+    (out_dir / "ok").write_text(json.dumps(info))
+    info.update(db=str(merged), seconds=round(time.time() - t0, 2), cached=False)
+    _report(info, quiet)
+    return info
+
+
+def _report(info: dict, quiet: bool) -> None:
+    if not quiet:
+        print(f"cg: overlay {len(info['files'])} changed file(s), {info['context']} context file(s), "
+              f"{info['seconds']:.2f}s{' (cached)' if info.get('cached') else ''}", file=sys.stderr)
+
+
+def _build(st, meta, db, root: Path, graph_sha, head, head_sha, files, out_dir: Path, merged: Path) -> dict:
+    from .indexer import index_project
+    if os.environ.get("CG_OVERLAY_FAIL"):          # tests: force the fallback path
+        raise OverlayError("CG_OVERLAY_FAIL is set")
+    present = [f for f in files if _content(root, head, f) is not None]
+    names = _added_names(root, graph_sha, head)
+    context = []
+    for f in _neighbor_files(st, files) + _grep_files(root, names, head):
+        if f not in files and f not in context:
+            context.append(f)
+    context = context[:MAX_CONTEXT]
+    src = out_dir / "src"
+    wanted = list(dict.fromkeys(present + context + [m for m in MANIFESTS]))
+    for rel in list(wanted):
+        if rel.endswith(".py"):                       # Python packages resolve imports through their __init__.py
+            parent = Path(rel).parent
+            while str(parent) not in ("", "."):
+                wanted.append(str(parent / "__init__.py"))
+                parent = parent.parent
+    for rel in dict.fromkeys(wanted):
+        c = _content(root, head, rel)
+        if c is None:
+            continue
+        dest = src / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(c)
+    odb = out_dir / "overlay.db"
+    if present:
+        index_project(src, odb, meta.get("project") or root.name, redact_salt=meta.get("redact_salt"))
+    else:
+        GraphStore.create(odb).db.close()
+    # copy the main graph, then replace the changed files
+    srcdb = sqlite3.connect(db)
+    dst = sqlite3.connect(merged)
+    with dst:
+        srcdb.backup(dst)
+    srcdb.close()
+    _merge(dst, odb, files, context)
+    meta_over = {"graph": graph_sha, "head": head_sha, "rev": head, "files": files, "context": len(context)}
+    dst.execute("INSERT OR REPLACE INTO meta VALUES ('overlay', ?)", (json.dumps(meta_over),))
+    dst.commit()
+    dst.close()
+    shutil.rmtree(src, ignore_errors=True)
+    try:
+        odb.unlink()
+    except OSError:
+        pass
+    return {"files": files, "context": len(context), "graph": graph_sha, "head": head_sha}
+
+
+def _merge(db: sqlite3.Connection, odb: Path, files: list[str], context: list[str]) -> None:
+    db.execute("ATTACH DATABASE ? AS ov", (str(odb),))
+    db.execute("CREATE TEMP TABLE ch(file TEXT PRIMARY KEY)")
+    db.executemany("INSERT OR IGNORE INTO ch VALUES (?)", [(f,) for f in files])
+    db.execute("CREATE TEMP TABLE gone AS SELECT id, fqn, kind FROM main.nodes WHERE file IN (SELECT file FROM ch)")
+    db.execute("DELETE FROM main.edges WHERE file IN (SELECT file FROM ch) OR src IN (SELECT id FROM gone)")
+    db.execute("DELETE FROM main.nodes WHERE file IN (SELECT file FROM ch)")
+    db.execute("INSERT OR REPLACE INTO main.nodes SELECT * FROM ov.nodes WHERE file IN (SELECT file FROM ch)")
+    db.execute("INSERT OR IGNORE INTO main.nodes SELECT * FROM ov.nodes WHERE file IS NULL")
+    db.execute("CREATE TEMP TABLE fresh AS SELECT id FROM ov.nodes WHERE file IN (SELECT file FROM ch)")
+    db.execute("""INSERT INTO main.edges(src,dst,kind,file,line,confidence,conf_rank,attrs,gate)
+        SELECT e.src, e.dst, e.kind, e.file, e.line, e.confidence, e.conf_rank, e.attrs, e.gate FROM ov.edges e
+        WHERE (e.file IN (SELECT file FROM ch) OR e.src IN (SELECT id FROM fresh) OR e.dst IN (SELECT id FROM fresh))
+          AND NOT EXISTS (SELECT 1 FROM main.edges m WHERE m.src = e.src AND m.dst = e.dst AND m.kind = e.kind
+                          AND coalesce(m.file, '') = coalesce(e.file, '') AND coalesce(m.line, -1) = coalesce(e.line, -1))""")
+    # an unchanged file's edge into a symbol that moved (its id names the file) follows the FQN to the new node
+    moved = db.execute("""SELECT g.id, n.id FROM gone g JOIN main.nodes n ON n.fqn = g.fqn AND n.kind = g.kind
+                          WHERE g.fqn IS NOT NULL AND g.id NOT IN (SELECT id FROM main.nodes) AND n.id != g.id""").fetchall()
+    seen = set()
+    for old, new in moved:
+        if old in seen:
+            continue
+        seen.add(old)
+        db.execute("UPDATE main.edges SET dst=? WHERE dst=?", (new, old))
+    db.execute("DELETE FROM main.edges WHERE dst IN (SELECT id FROM gone) AND dst NOT IN (SELECT id FROM main.nodes)")
+    db.execute("DELETE FROM main.node_entry WHERE node_id IN (SELECT id FROM gone)")
+    try:
+        db.execute("INSERT OR IGNORE INTO main.node_entry SELECT * FROM ov.node_entry WHERE node_id IN (SELECT id FROM fresh)")
+    except sqlite3.OperationalError:
+        pass
+    db.commit()
+    db.execute("DETACH DATABASE ov")

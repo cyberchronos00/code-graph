@@ -8,6 +8,23 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-11
+
+### Added
+
+- PR overlay: `cg diff-impact --overlay` re-indexes only the files changed since the graph's commit (to the head, or the working tree with untracked files) on a sparse copy of the checkout, and answers from a copy of the graph with those files' nodes and edges replaced (deleted files removed). The main DB is never modified; the overlay is cached under `<cache>/overlay/` and reused while the changed files are the same, and stderr prints its time. Symbols the graph did not have get callers and callees and are marked `(new in PR)` (JSON `new_in_pr`). If the overlay cannot be built, the command warns and answers without it (exit 0), never a full rebuild. See [Review scope](docs/diff-impact.md#overlay).
+- `--overlay` (or `CG_OVERLAY=1`) on `search`, `snippet`, `impact`, `node`, `writers`, `readers`, `reaches` and `downstream`.
+- Per-result stale marks: in those commands, in `diff-impact` hits and in MCP replies, each hit whose file changed since the graph's commit ends with `stale: re-read` (JSON `"stale": true`); unmarked hits are current. MCP structured replies carry a `freshness` object. The changed-file set is cached for `CG_STALE_TTL` seconds (default 5). No marks without a recorded commit, outside a git checkout, or on a graph of several repositories.
+
+### Changed
+
+- The `diff-impact` freshness line reads `behind: N files changed since graph (marked stale; all other results current)`, and `ok: overlay re-indexed N changed files at head (all results current)` with `--overlay`.
+- `diff-impact` ignores whitespace-only added lines when it maps a diff to symbols on the new side, so a blank line between two methods no longer lists the class around them.
+
+### Not yet
+
+- The MCP server does not serve the PR overlay yet (marks and freshness are served). `cg tests`, `affected`, `routes` and the other commands take no `--overlay` yet.
+
 ## [0.24.1] - 2026-12-11
 
 ### Added
@@ -1895,7 +1912,8 @@ First open-source release.
 - Fictional bookstore sample apps, an example plan, `scripts/reproduce.sh`, docs, MIT license, contributing guide
   and security policy.
 
-[Unreleased]: https://github.com/cyberchronos00/code-graph/compare/v0.24.1...HEAD
+[Unreleased]: https://github.com/cyberchronos00/code-graph/compare/v0.25.0...HEAD
+[0.25.0]: https://github.com/cyberchronos00/code-graph/compare/v0.24.1...v0.25.0
 [0.24.1]: https://github.com/cyberchronos00/code-graph/compare/v0.24.0...v0.24.1
 [0.24.0]: https://github.com/cyberchronos00/code-graph/compare/v0.23.14...v0.24.0
 [0.23.14]: https://github.com/cyberchronos00/code-graph/compare/v0.23.13...v0.23.14
