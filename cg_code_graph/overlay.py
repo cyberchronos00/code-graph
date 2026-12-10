@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -104,6 +105,31 @@ def _grep_files(root, names: list[str], head: str | None) -> list[str]:
             line = line[len(head) + 1:]
         out.append(line)
     return out
+
+
+def _declaring_files(st: GraphStore, root, head: str | None, files: list[str]) -> list[str]:
+    """Files declaring the types a changed file names (PascalCase words: type hints, `new X`, `X::`), so a new file's
+    calls into unchanged code resolve. The graph knows where each class / interface / trait is."""
+    names: dict[str, None] = {}
+    for f in files:
+        c = _content(root, head, f)
+        if c is None or len(c) > 400_000:
+            continue
+        for m in re.findall(rb"\b[A-Z][A-Za-z0-9_]{2,}\b", c):
+            names[m.decode()] = None
+            if len(names) >= 400:
+                break
+    if not names:
+        return []
+    found: dict[str, None] = {}
+    keys = list(names)
+    for i in range(0, len(keys), 200):
+        chunk = keys[i:i + 200]
+        q = ",".join("?" * len(chunk))
+        for r in st.q(f"SELECT DISTINCT file FROM nodes WHERE name IN ({q}) AND kind IN "
+                      "('class','interface','trait','enum','struct','component','composable') AND file IS NOT NULL", tuple(chunk)):
+            found[r["file"]] = None
+    return list(found)
 
 
 def _neighbor_files(st: GraphStore, files: list[str]) -> list[str]:
@@ -237,7 +263,7 @@ def _build(st, meta, db, root: Path, graph_sha, head, head_sha, files, out_dir: 
     present = [f for f in files if _content(root, head, f) is not None]
     names = _added_names(root, graph_sha, head)
     context = []
-    for f in _neighbor_files(st, files) + _grep_files(root, names, head):
+    for f in _neighbor_files(st, files) + _grep_files(root, names, head) + _declaring_files(st, root, head, present):
         if f not in files and f not in context:
             context.append(f)
     context = context[:MAX_CONTEXT]

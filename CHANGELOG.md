@@ -8,6 +8,28 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-11
+
+### Added
+- MCP `how` and `cg how "<question>"`: maps a plain question (who calls / writes / reads X, what tests cover X, what this PR affects, siblings, routes, config / env keys, frontend calls, does something like X exist, check the plan, …) to the exact tool and CLI command with its arguments. Deterministic keyword rules plus the subject taken from the question; top 1-3 suggestions.
+- MCP `diff_impact`: the review scope of a diff of the server's checkout, with siblings, duplicates and the overlay.
+- MCP `verify` takes `strict`, `all_changes`, `siblings_limit` and `full`.
+- MCP read tools (`impact`, `callers`, `search`, `node`, `snippet`, `readers`, `writers`, `tests_covering`, `reaches`, `downstream`, `siblings`) take `overlay=true` (or `CG_OVERLAY=1`): symbols new in the PR resolve. The structured reply carries `overlay` and the main graph's `freshness`.
+- `how` is in the `core` tool set; the server instructions point to it.
+
+### Changed
+- Every MCP tool description opens with when to use it and how it differs from neighbouring tools, and ends with one example call.
+- Wrong or missing MCP arguments return a hint (what is missing or wrong, the call signature, an example, `how`) instead of a validation error; an unknown tool lists the closest names; an unknown symbol lists up to 5 close node ids and the next call.
+- Guessed argument names are accepted (`symbol` / `method` / `name` / `target` / `id` / `spec` / `query` for a tool's subject, `file` / `path` for `files`), and a string is accepted where a list, number or boolean is expected.
+
+### Fixed
+- The overlay also re-indexes the files declaring the types a changed file names, so a new file's calls into unchanged code (`$service->place()` through a type hint) resolve.
+
+### Not yet
+- Six long descriptions (`routes`, `attack_surface`, `reaches`, `bridges`, `protocol_links`, `tests_covering`) keep their full reference text after the head and example.
+- `how` is English keyword rules only.
+
+
 ## [0.31.1] - 2026-12-11
 
 ### Changed

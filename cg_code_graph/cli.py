@@ -370,6 +370,8 @@ def _main(argv=None):
     p.add_argument("--min-confidence", default="heuristic", choices=["heuristic", "resolved", "exact"])
     p.add_argument("--max-items", type=int, default=200); p.add_argument("--no-paths", action="store_true"); p.add_argument("--json", action="store_true")
     p.add_argument("--platform", help="only code built for this target (windows, linux, macos, ios, android, web; see docs/platforms.md)")
+    p = sub.add_parser("how", help="which cg command (and MCP tool) answers a plain question, with its arguments")
+    p.add_argument("question", nargs="*"); p.add_argument("--json", action="store_true")
     p = sub.add_parser("search", help="nodes by name / FQN substring, plus route middleware / guard / auth names")
     _add_overlay(p)
     p.add_argument("name"); p.add_argument("--db", required=True); p.add_argument("--kind"); p.add_argument("--limit", type=int, default=30)
@@ -618,6 +620,15 @@ def _main(argv=None):
     if a.cmd in OVERLAY_CMDS:
         _use_overlay(a, a.cmd)
 
+    if a.cmd == "how":
+        from .how import how as H, render as HR
+        q = " ".join(a.question).strip()
+        if not q:
+            print('cg how: give a question, e.g. cg how "who writes orders.status"', file=sys.stderr)
+            return 2
+        res = H(q)
+        print(json.dumps(res, indent=1) if a.json else HR(res))
+        return 0
     if a.cmd == "index":
         try:
             from .indexer import index_project

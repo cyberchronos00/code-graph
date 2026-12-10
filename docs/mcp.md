@@ -54,6 +54,8 @@ A registry entry may set `tools` (written by `cg install --migrate` from that ho
 
 | tool | what it returns |
 |---|---|
+| `how` | which tool answers a plain question, with its arguments (top 1-3) and the CLI command: `how(question="who writes orders.status?")` |
+| `diff_impact` | what a diff of the server's checkout affects: changed symbols, callers, callees, tests, siblings not changed, possible duplicates (`base`, `head`, `siblings`, `siblings_limit`, `overlay`, `duplicates`) |
 | `explore` | start here for a broad question: matching symbols' source, entry points, call paths and blast radius, within a token budget |
 | `reaches` | what depends on the targets, grouped by entry classification; `connection` keeps one database connection and an edge on another one shows `conn=<name>` ([connections](cli.md#database-connections)) |
 | `impact` | callers of a method up to entry points; overrides listed apart from callers; a `connections:` line when the method uses a non-default database connection |
@@ -94,6 +96,41 @@ Argument lists match the CLI (`cg <cmd> -h`). `reaches`, `impact`, `downstream`,
 
 Paths in replies are repo-relative. An empty result says why and suggests the next call.
 
+Every tool description opens with when to use it and how it differs from its neighbours, and ends with one example
+call (`Example: impact(method="OrderService::place", compact=true)`). `verify` also takes `strict`, `all_changes`,
+`siblings_limit` and `full`.
+
+## Hints instead of errors
+
+- Guessed argument names are accepted: `symbol`, `method`, `name`, `target`, `id`, `spec`, `query` for the tool's own
+  subject argument, and `file` / `path` for `files`. A string is wrapped where a list is expected, `"5"` read as 5,
+  `"true"` as true.
+- Missing or wrong arguments return a readable reply instead of a validation error:
+
+  ```
+  path: the arguments do not fit.
+  missing: `target`
+  call it as: path(source, target, min_confidence?, platform?); example: path(source="page:/reports", target="orders.total")
+  not sure which tool? how(question="...")
+  ```
+- An unknown tool lists the closest ones (`unknown tool `who_calls`. Did you mean: callers (...)`), plus `how`.
+- An unknown symbol ends with up to 5 close node ids and the next call:
+
+  ```
+  no method matches 'OrderServce::place'; try search() with part of the name
+  close matches: method:App\Services\OrderService::place
+  next: impact(method='method:App\Services\OrderService::place') or node(id_or_symbol='method:App\Services\OrderService::place')
+  ```
+
+## Overlay
+
+`impact`, `callers`, `search`, `node`, `snippet`, `readers`, `writers`, `tests_covering`, `reaches`, `downstream`
+and `siblings` take `overlay=true` (or the server runs with `CG_OVERLAY=1`): the call is answered from the graph plus
+the files changed in the server's checkout (`--root`), re-indexed and cached by content, so symbols new in the PR
+resolve. The structured content has `overlay` (`used`, `files`, `uncommitted`, `cached`, or `error`) and the
+`freshness` object of the main graph. The overlay also re-indexes the files that declare the types a changed file
+names, so a new file's calls into unchanged code resolve. Not in a combined (multi-repo) graph.
+
 ## Coverage
 
 `coverage` (and `cg coverage`) reports parser mode, file counts and blind spots. Three consequences for other tools:
@@ -113,8 +150,8 @@ and untracked files) ends with `stale: re-read`; other lines are current. The st
 object (`graph`, `head`, `status` `ok` / `behind` / `unknown`, `changed_files`, `stale_files`). The changed-file set
 is one `git diff --name-only` plus one `git ls-files -o`, cached for `CG_STALE_TTL` seconds (default 5); a cached
 call adds a few milliseconds. No marks are added when the graph's commit is unknown, the root is not a git checkout,
-or the graph combines several repositories. `CG_NO_STALE_CHECK=1` turns marks off too. The PR overlay
-(`--overlay` on the CLI) is not served by the MCP server yet.
+or the graph combines several repositories. `CG_NO_STALE_CHECK=1` turns marks off too. For the PR overlay in MCP
+replies see [Overlay](#overlay).
 
 ## Install into a host
 

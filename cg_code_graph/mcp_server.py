@@ -2,7 +2,7 @@
 
 Run:  .venv/bin/python -m cg_code_graph.mcp_server --db out/graph.db [--root path/to/project --gates path/to/gates.json] [--plans plans/]
 
-Tools: explore, reaches, impact, callers, siblings, writers, readers, roundtrip, lint_async_state, routes, node, search, stats, starters, index, downstream, path,
+Tools: how, explore, diff_impact, verify, reuse, reaches, impact, callers, siblings, writers, readers, roundtrip, lint_async_state, routes, node, search, stats, starters, index, downstream, path,
 api_calls, resolutions, channels, bridges, protocol_links, llm_tools, external_systems, tests_covering, affected, coverage, platforms, platform_divergence, plan_list, plan_load, plan_validate, plan_check, plan_baseline (planned-change layer,
 plans/<name>.yaml).
 Point --db at a combined graph (`cg link`, any number of repos) to query across repos (pages -> routes -> tables).
@@ -125,7 +125,7 @@ INSTRUCTIONS = (
     "Use cg before grep or opening files for questions about where code is, what calls what, or what a change "
     "affects. `search` finds a symbol; before editing, `impact` (callers up to entry points) or `reaches` (every "
     "dependent) shows what the change affects; `snippet` reads one symbol instead of a whole file; `explore` answers "
-    "a broad 'how does X work' in one call. Unsure which graph? Call `graphs`. Fall back to normal search only for "
+    "a broad 'how does X work' in one call. Unsure which tool? `how`. Which graph? `graphs`. Fall back to normal search only for "
     "what cg reports as not covered (`coverage`, a `coverage note:` line). Spec forms and stack notes: resource "
     "cg://guide.")
 
@@ -194,7 +194,7 @@ _STALE_NOTE = ("index note: files changed since this graph was built; answers ma
 def _stale_note(tool_name: str) -> str:
     """One line when the working tree changed since the DB was built. Cached for 5s. Empty when
     the check does not apply or anything goes wrong (never raises)."""
-    if tool_name in ("index", "doctor") or cg_env("NO_STALE_CHECK") == "1":
+    if tool_name in ("index", "doctor", "diff_impact", "how") or cg_env("NO_STALE_CHECK") == "1":
         return ""
     try:
         key = (STATE["db"], STATE["root"])
@@ -307,6 +307,7 @@ def _run_call(fn, args, kwargs) -> tuple[str, dict]:
     from .plans import PlanError
     kwargs = dict(kwargs)
     graph = kwargs.pop("graph", None)
+    want_overlay = kwargs.pop("overlay", None) if fn.__name__ in OVERLAY_TOOLS else None
     paths = _call_paths(fn, args, kwargs)
     named = None
     if STATE.get("multi") and fn.__name__ not in ("graphs", "doctor"):
@@ -322,6 +323,9 @@ def _run_call(fn, args, kwargs) -> tuple[str, dict]:
             if fn.__name__ not in allowed:
                 return (f"tool {fn.__name__} is not allowed for graph {entry.name}",
                         {"complete": False, "recorded": False, "languages": {}})
+    ov_extra = None
+    if fn.__name__ in OVERLAY_TOOLS and not STATE.get("multi") and (want_overlay or (want_overlay is None and cg_env("OVERLAY") == "1")):
+        ov_extra = _use_overlay()
     token, ptoken, xtoken = _SCOPE.set(None), _PF.set(None), _EXTRA.set(None)
     try:
         try:
@@ -358,32 +362,106 @@ def _run_call(fn, args, kwargs) -> tuple[str, dict]:
     if note:
         txt = txt.rstrip() + "\n" + note
         comp["_extra"] = {**(comp.get("_extra") or {}), "stale": True}
+    if isinstance(txt, str) and any(m in txt[:300] for m in UNKNOWN_MARKERS):
+        txt = txt.rstrip() + _close_note(fn, args, kwargs)
     txt, fr = _mark_stale(fn.__name__, txt)
     if fr is not None:
         comp["_extra"] = {**(comp.get("_extra") or {}), "freshness": fr}
+    if ov_extra is not None:
+        comp["_extra"] = {**(comp.get("_extra") or {}), "overlay": ov_extra}
     return _rel_text(txt), comp
+
+
+OVERLAY_TOOLS = ("impact", "callers", "search", "node", "snippet", "readers", "writers", "tests_covering", "reaches",
+                 "downstream", "siblings")
+UNKNOWN_MARKERS = ("no method matches", "no symbol matches", "not found:", "no node matches", "nothing matched the spec")
+
+
+def _use_overlay() -> dict:
+    """overlay=true (or CG_OVERLAY=1): answer this call from the graph plus the files changed in the server's checkout
+    (re-indexed, cached by content). Returns what the structured reply reports under `overlay`."""
+    from .overlay import OverlayError, build
+    main = STATE["db"]
+    try:
+        info = build(main, STATE.get("root"), quiet=True)
+    except (OverlayError, OSError, ValueError) as ex:
+        return {"used": False, "error": str(ex)}
+    call = dict(_CALL.get() or {})
+    call.update(db=str(info["db"]), main_db=main)
+    _CALL.set(call)
+    return {"used": True, "files": len(info.get("files") or []), "uncommitted": info.get("uncommitted", 0),
+            "cached": bool(info.get("cached"))}
+
+
+def _close_note(fn, args, kwargs) -> str:
+    """Unknown symbol: up to 5 close node ids and the call to inspect one."""
+    from .mcp_help import close_symbols
+    try:
+        bound = inspect.signature(fn).bind_partial(*args, **kwargs).arguments
+    except TypeError:
+        bound = kwargs
+    key, spec = next(((k, v) for k, v in bound.items() if isinstance(v, str) and v), (None, None))
+    if not spec:
+        return ""
+    try:
+        ids = close_symbols(_st(), spec)
+    except Exception:  # noqa: BLE001 - a hint, never an error
+        return ""
+    if not ids:
+        return ""
+    return ("\nclose matches: " + ", ".join(ids) +
+            f"\nnext: {fn.__name__}({key}={ids[0]!r}) or node(id_or_symbol={ids[0]!r})")
 
 
 def _mark_stale(tool_name: str, txt: str):
     """Per-result marks: each line naming a file changed since the graph's commit gets `stale: re-read`
     (cg_code_graph/fresh.py; the changed-file set is cached for CG_STALE_TTL seconds). Returns (text, freshness)."""
-    if tool_name in ("index", "doctor", "graphs") or cg_env("NO_STALE_CHECK") == "1":
+    if tool_name in ("index", "doctor", "graphs", "diff_impact", "how") or cg_env("NO_STALE_CHECK") == "1":
         return txt, None
     try:
         from . import fresh as F
         call = _CALL.get() or {}
         db = call.get("db") or STATE["db"]
+        main = call.get("main_db") or db          # an overlay answer: freshness of the main graph, overlay files current
         if not (os.path.isfile(db) and os.path.getsize(db) > 0):
             return txt, None
         st = GraphStore(db)
         try:
-            fr = F.freshness(st, db, STATE.get("root"))
-            stale = F.stale_set(st, db, STATE.get("root"))
+            fr = F.freshness(st, main, STATE.get("root"))
+            stale = F.stale_set(st, main, STATE.get("root"))
         finally:
             st.db.close()
         return F.mark_text(txt, stale), fr
     except Exception:  # noqa: BLE001 - marks are best effort
         return txt, None
+
+
+_SPECS: dict[str, tuple[dict, list]] = {}
+
+
+def _hinting(call):
+    """Wrap the tool manager's call_tool: rename guessed argument names, coerce simple types, and turn a validation
+    error or an unknown tool into a readable reply with the right call (no bare pydantic error)."""
+    from mcp.server.mcpserver.exceptions import ToolError
+    from .mcp_help import bad_args_hint, remap, unknown_tool_hint
+
+    async def wrapped(name, arguments, context, convert_result=False):
+        spec = _SPECS.get(name)
+        if spec is not None:
+            arguments, _notes = remap(spec[0], arguments or {})
+        try:
+            return await call(name, arguments, context, convert_result=convert_result)
+        except ToolError as ex:
+            if str(ex).startswith("Unknown tool") or spec is None:
+                txt = unknown_tool_hint(name, sorted(_tool_names()))
+                return CallToolResult(content=[TextContent(type="text", text=txt)],
+                                      structured_content={"result": txt, "completeness": {}}, is_error=True)
+            if "validation error" not in str(ex):
+                raise
+            txt = bad_args_hint(name, spec[0], spec[1], arguments, str(ex))
+            return CallToolResult(content=[TextContent(type="text", text=txt)], structured_content={"result": txt, "completeness": {}},
+                                  is_error=True)
+    return wrapped
 
 
 def tool(fn):
@@ -428,11 +506,24 @@ def tool(fn):
         ssig = sig.replace(parameters=[p for p in ps if p.kind == p.POSITIONAL_OR_KEYWORD]
                            + [p for p in ps if p.kind == p.KEYWORD_ONLY] + [extra]
                            + [p for p in ps if p not in kinds])
+    if fn.__name__ in OVERLAY_TOOLS:
+        ov = inspect.Parameter("overlay", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=bool | None)
+        ps = list(ssig.parameters.values())
+        varkw = [p for p in ps if p.kind == p.VAR_KEYWORD]
+        ssig = ssig.replace(parameters=[p for p in ps if p.kind != p.VAR_KEYWORD] + [ov] + varkw)
     served.__signature__ = ssig.replace(return_annotation=Annotated[CallToolResult, ToolReply])
+    from .mcp_help import describe
+    served.__doc__ = describe(fn.__name__, fn.__doc__ or "")
+    _SPECS[fn.__name__] = ({p.name: (p.annotation.__name__ if isinstance(p.annotation, type) else str(p.annotation)).replace("typing.", "")
+                            for p in ssig.parameters.values() if p.name != "graph"},
+                           [p.name for p in ssig.parameters.values() if p.default is inspect.Parameter.empty])
     wrapped.completeness = lambda *a, **k: {k2: v for k2, v in _run(fn, a, k)[1].items() if k2 not in ("_platform", "_extra")}
     wrapped.structured = lambda *a, **k: served(*a, **k).structured_content   # tests / scripts: the full structured reply
     server.tool()(served)
     return wrapped
+
+
+server._tool_manager.call_tool = _hinting(server._tool_manager.call_tool)
 
 
 def _rel_obj(o):
@@ -965,26 +1056,75 @@ def lint_async_state(include_tests: bool = False, limit: int = 80, rules: str = 
 
 @tool
 def verify(issue: str = "", pr: str = "", issue_text: str = "", pr_text: str = "", draft: bool = False,
-           root: str = "", base: str = "", overlay: bool = True) -> str:
+           root: str = "", base: str = "", overlay: bool = True, strict: bool = False, all_changes: bool = False,
+           siblings_limit: int = -1, full: bool = False) -> str:
     """Use when a PR is ready for review: does the change do what its issue planned? Reads a ```cg-plan block (lines
     `change: Symbol`, `add: Symbol`, `writes: table.column`, `route: METHOD /path`, `route+auth: ...`, `test: Class::method`,
     `forbid: A -> B`, `scope: glob`) from the issue (a number or URL read with gh, a file, or `issue_text`), falling back to
     the PR body, and checks it against the graph plus the PR overlay (working tree included): a Markdown "Plan check"
     table with done / missing / untested / violated / unclear per item and the tests that reach it, unplanned changes
     (scope creep outside `scope:`), siblings left unchanged and a phpunit line. draft=true proposes a cg-plan block from the
-    issue's free text and the graph instead (real issues rarely have one)."""
+    issue's free text and the graph instead (real issues rarely have one). strict=true: an untested item fails;
+    all_changes=true lists changed properties / constants / tests / migrations too; siblings_limit (default 10, 0 all);
+    full=true shows every test per item."""
     from . import verify as V
     notes = []
     try:
-        res = V.run(STATE["db"], issue or None, pr or None, root=root or None, base=base or None, use_overlay=overlay,
+        res = V.run(STATE["db"], issue or None, pr or None, root=root or STATE.get("root") or None, base=base or None, use_overlay=overlay,
                     draft_mode=draft, issue_text=issue_text or None, pr_text=pr_text or None, quiet=True,
-                    warn=notes.append)
+                    warn=notes.append, strict=strict, all_changes=all_changes,
+                    siblings_limit=None if siblings_limit is None or siblings_limit < 0 else siblings_limit)
     except (V.VerifyError, ValueError) as ex:
         return f"verify: {ex}"
     head = [f"note: {n}" for n in notes]
     if res["mode"] == "draft":
         return "\n".join(head + [res["block"]])
-    return "\n".join(head + [V.render_md(res)])
+    return "\n".join(head + [V.render_md(res, full=full)])
+
+
+@tool
+def how(question: str) -> str:
+    """Deterministic: keyword rules per intent (callers, impact, readers / writers, tests, PR scope, siblings, routes,
+    config / env keys, frontend calls, reuse, plan check, source, search) plus the subject taken from the question
+    (backticked names, Class::method, table.column, routes, paths, CamelCase / snake_case / UPPER_CASE words).
+    Each suggestion has the MCP call and the CLI command."""
+    from .how import how as H, render
+    return render(H(question))
+
+
+@tool
+def diff_impact(base: str = "origin/main", head: str = "", siblings: bool = True, siblings_limit: int = -1,
+                tests: bool = True, depth: int = 1, limit: int = 50, overlay: bool = True, duplicates: bool = True) -> str:
+    """What a diff BASE..HEAD (default: the working tree) of the server's checkout affects: changed symbols, callers
+    and callees, tests, siblings not changed (ranked, capped) and possible duplicates of new symbols. overlay=true
+    (default) re-indexes the changed files so symbols new in the PR are found. Needs a checkout root (--root)."""
+    from . import diff_impact as DI
+    from .config import ConfigError, load as load_config
+    from .overlay import OverlayError, build, default_root
+    st = _st()
+    root = STATE.get("root") or default_root((st.meta() or {}).get("root"))
+    if not root or not os.path.isdir(root):
+        return "diff_impact: no checkout to diff; start the server with --root PROJECT"
+    try:
+        dicfg = (load_config(root) or {}).get("diff_impact") or {}
+    except ConfigError as ex:
+        return f"diff_impact: {ex}"
+    ov, query_st, note = None, st, ""
+    if overlay:
+        try:
+            ov = build(STATE["db"], root, head or None, quiet=True)
+            query_st = GraphStore(ov["db"])
+        except OverlayError as ex:
+            note = f"note: overlay failed ({ex}); results without it\n"
+    try:
+        res = DI.diff_impact(query_st, STATE["db"], root, base, head or None, depth=max(1, depth), limit=limit,
+                             deep_paths=dicfg.get("deep_paths") or [], tests=tests, overlay=ov,
+                             main_st=st if ov else None, siblings=siblings,
+                             siblings_limit=dicfg.get("siblings_limit") if siblings_limit < 0 else siblings_limit,
+                             duplicates=duplicates and dicfg.get("duplicates", True))
+    except ValueError as ex:
+        return f"diff_impact: {ex}"
+    return note + DI.render(res)
 
 
 @tool
@@ -1793,7 +1933,7 @@ def graphs() -> str:
 
 
 _CORE_TOOLS = ("explore", "search", "node", "snippet", "impact", "reaches", "callers", "routes",
-                "downstream", "path", "coverage", "index", "graphs")
+                "downstream", "path", "coverage", "index", "graphs", "how")
 
 
 def _tool_names() -> list[str]:
