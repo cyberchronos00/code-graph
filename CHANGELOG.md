@@ -8,6 +8,18 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-19
+
+### Added
+- `cg verify --pr N --pr-head`: checks the PR's own code. The PR head is fetched into a temporary git worktree (read-only on the remote, never pushes), the overlay and the diff read that worktree, and it is removed afterwards.
+- TS/JS: READS_CONST edges for exported `const` constants, `enum` members, `static readonly` fields and members of top-level `const` objects (`X.Y`, including `as const` objects). `cg readers` and the diff-impact `(reads const)` note work for them.
+
+### Changed
+- `cg stale`: code reachable from outside the repo (route handlers and controllers, console commands and scheduled tasks, jobs, listeners, middleware, policies, service providers, Nuxt pages, layouts, middleware, plugins and server routes, a package's public entry, `__main__` and pyproject script entry points) is labelled `entry point (old)` instead of `likely unused`.
+
+### Fixed
+- Nuxt directory-prefixed component names: `components/foo/Bar.vue` used as `<FooBar>`, `<foo-bar>` or `<LazyFooBar>` resolves to that component even when the prepared `.nuxt` component map only registers the plain file name (for example with `pathPrefix: false`). `cg verify` and `cg search` / `cg node` also find a component by its directory-prefixed name.
+
 ## [0.34.0] - 2026-12-19
 
 ### Added

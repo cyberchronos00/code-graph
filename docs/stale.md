@@ -17,6 +17,10 @@ fresh. Blame results are cached per file blob, so re-runs are fast. Test files a
 - `likely left behind`: old, while its siblings (from `cg siblings`), callees or callers changed recently
   (`.cg.yaml` `stale.recent_days`, default 90).
 - `likely stable`: old, reached by tests, and its callers and callees are quiet too.
+- `entry point (old)`: old, and reachable from outside the repo without an edge in the graph: route handlers and
+  controllers, console commands and scheduled tasks, jobs, listeners, middleware, policies, service providers, Nuxt
+  pages, layouts, middleware, plugins and server routes, a package's public entry (`package.json` main / exports / bin),
+  `__main__` and pyproject script entry points.
 - `old`: old, reached by code, but no test reaches it.
 
 `--older-than` takes `6m`, `2w`, `90d` or `1y` (default `6m`). Results are grouped by module. On a linked graph, the

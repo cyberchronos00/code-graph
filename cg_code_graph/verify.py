@@ -729,7 +729,7 @@ def find_db(root=None) -> str | None:
 
 def run(db: str | None, issue: str | None, pr: str | None = None, *, root=None, base: str | None = None, use_overlay: bool = True,
         draft_mode: bool = False, issue_text: str | None = None, pr_text: str | None = None, quiet: bool = False,
-        warn=None, strict: bool = False, all_changes: bool = False, siblings_limit: int | None = None, new_only: bool = False) -> dict:
+        warn=None, strict: bool = False, all_changes: bool = False, siblings_limit: int | None = None, new_only: bool = False, pr_head: bool = False) -> dict:
     """Shared by the CLI and MCP: {"mode": "draft", ...draft} or {"mode": "verify", ...report}. Raises VerifyError."""
     from .overlay import OverlayError, build, default_root
     db = db or find_db(root)
@@ -740,9 +740,29 @@ def run(db: str | None, issue: str | None, pr: str | None = None, *, root=None, 
     main_st = GraphStore(db)
     root = str(root or default_root((main_st.meta() or {}).get("root")))
     src = {"title": "", "body": issue_text, "ref": "issue text"} if issue_text is not None else read_source(issue, "issue", root)
-    prs = {"title": "", "body": pr_text, "ref": "PR text"} if pr_text is not None else read_source(pr, "pr", root)
+    from .prhead import pr_number as pr_number_of
+    try:
+        prs = {"title": "", "body": pr_text, "ref": "PR text"} if pr_text is not None else read_source(pr, "pr", root)
+    except VerifyError:
+        if not (pr_number_of(pr) and issue):
+            raise
+        prs = None      # --pr-head only needs the PR number; the plan comes from the issue
     if src is None and prs is None:
         raise VerifyError("give --issue (a number, a URL or a file) or --pr")
+    if pr_head:
+        from .prhead import PrHeadError, PrWorktree, pr_number
+        if pr_number(pr):
+            try:
+                with PrWorktree(root, pr) as wt:
+                    res = run(db, issue, pr, root=str(wt.member_root), base=base, use_overlay=use_overlay,
+                              draft_mode=draft_mode, issue_text=issue_text, pr_text=pr_text, quiet=quiet, warn=warn,
+                              strict=strict, all_changes=all_changes, siblings_limit=siblings_limit, new_only=new_only,
+                              pr_head=False)
+            except PrHeadError as ex:
+                raise VerifyError(str(ex)) from None
+            res["pr_head"] = {"pr": wt.num, "sha": wt.sha[:8]}
+            return res
+        (warn or (lambda m: None))("--pr is not a PR number or URL; checking the current checkout")
     ov, st = None, main_st
     if use_overlay:
         try:

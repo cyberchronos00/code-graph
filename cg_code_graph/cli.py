@@ -586,6 +586,8 @@ def _main(argv=None):
                    "base, compared from the merge-base)")
     p.add_argument("--draft", action="store_true", help="propose a cg-plan block from the issue's text and the graph")
     p.add_argument("--no-overlay", action="store_true", help="check against the graph only (default: graph plus PR overlay)")
+    p.add_argument("--pr-head", action="store_true", help="with --pr N: check the PR's own code, fetched into a temporary "
+                   "git worktree (read-only on the remote) and removed afterwards, instead of the current checkout")
     p = sub.add_parser("stale", help="the oldest code, ranked by last real change (git blame, ignoring reformats and "
                        "bulk renames) and labelled likely stable / likely left behind / likely unused from graph signals")
     p.add_argument("--db", help="graph DB (default: out/graph.db, .codegraph/graph.db or graph.db in the checkout)")
@@ -1376,7 +1378,7 @@ def verify_cmd(a) -> int:
     try:
         res = V.run(a.db, a.issue, a.pr, root=a.root, base=a.base, use_overlay=not a.no_overlay, draft_mode=a.draft,
                     warn=lambda m: print(f"cg verify: {m}", file=sys.stderr), strict=a.strict,
-                    all_changes=a.all_changes, siblings_limit=limit, new_only=a.new_only)
+                    all_changes=a.all_changes, siblings_limit=limit, new_only=a.new_only, pr_head=a.pr_head)
     except (V.VerifyError, ValueError) as ex:
         print(f"cg verify: {ex}", file=sys.stderr)
         return 2

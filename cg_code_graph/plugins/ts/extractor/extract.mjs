@@ -88,6 +88,58 @@ if (cfg.components_dts && fs.existsSync(cfg.components_dts)) {
 }
 const pascal = s => s.split('-').map(x => x ? x[0].toUpperCase() + x.slice(1) : '').join('')
 
+// Nuxt component names derived from the files under components/, independent of the generated map: the
+// directory-prefixed name (components/foo/Bar.vue -> FooBar) and the plain file name (Bar, the name with
+// pathPrefix: false). Used for tags the generated map does not know, e.g. a prepared .nuxt that registers
+// only one of the two spellings. A name two files share is ambiguous and left out.
+const splitCase = s => (s.replace(/[-_\s]+/g, ' ').replace(/([^A-Z])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').trim().split(/\s+/).filter(Boolean))
+function nuxtComponentName(parts) {
+  const dirs = parts.slice(0, -1)
+  const stem = parts[parts.length - 1].replace(/(\.(client|server))?\.(vue|tsx|jsx|ts|js)$/, '')
+  const fileParts = stem.toLowerCase() === 'index' && dirs.length ? [] : splitCase(stem)
+  const content = fileParts.join('/').toLowerCase()
+  let nameParts = dirs.flatMap(splitCase)
+  let cut = null, suffix = []
+  for (let i = dirs.length - 1; i >= 0; i--) {
+    suffix = splitCase(dirs[i]).map(w => w.toLowerCase()).concat(suffix)
+    const sc = suffix.join('/')
+    if (content && (content === sc || content.startsWith(sc + '/'))) cut = dirs.slice(0, i).flatMap(splitCase).length
+  }
+  if (cut !== null) nameParts = nameParts.slice(0, cut)
+  return nameParts.concat(fileParts).map(w => w[0].toUpperCase() + w.slice(1)).join('')
+}
+let derivedComponents = null
+function derivedMap() {
+  if (derivedComponents) return derivedComponents
+  derivedComponents = (() => {
+  const byName = new Map()
+  for (const file of fileNode.keys()) {
+    const r = rel(file)
+    const m = /(^|\/)components\/(.+\.(vue|tsx|jsx))$/.exec(r)
+    if (!m) continue
+    const parts = m[2].split('/')
+    const stem = parts[parts.length - 1].replace(/(\.(client|server))?\.(vue|tsx|jsx)$/, '')
+    const names = new Set([nuxtComponentName(parts), pascal(stem)])
+    if (stem.toLowerCase() === 'index' && parts.length > 1) names.add(pascal(parts[parts.length - 2]))
+    for (const n of names) {
+      if (!n) continue
+      if (!byName.has(n)) byName.set(n, new Set())
+      byName.get(n).add(file)
+    }
+  }
+  const out = {}
+  for (const [n, files] of byName) if (files.size === 1) out[n] = [...files][0]
+  return out
+  })()
+  return derivedComponents
+}
+function derivedComponent(name) {
+  const derivedComponents = derivedMap()
+  if (derivedComponents[name]) return derivedComponents[name]
+  if (name.startsWith('Lazy') && derivedComponents[name.slice(4)]) return derivedComponents[name.slice(4)]
+  return undefined
+}
+
 // ---------- tsconfig ----------
 // tsconfig.json, else jsconfig.json; a solution-style config (`files: []` + references) uses its referenced
 // configs; with no config at all (plain JS projects) the source dirs are walked with allowJs defaults.
@@ -1336,6 +1388,18 @@ for (const sf of sourceFiles) {
         && ts.isVariableDeclarationList(node.parent) && (node.parent.flags & ts.NodeFlags.Const)
         && ts.isVariableStatement(node.parent.parent) && node.parent.parent.parent === sf && constInit(node.initializer))
       addValue('constant', `${r}#${node.name.text}`, node.name.text, node, sf, r, fid)     // `export const MAX = 3` (#84)
+    if (!qual && !inObj && ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
+        && ts.isVariableDeclarationList(node.parent) && (node.parent.flags & ts.NodeFlags.Const)
+        && ts.isVariableStatement(node.parent.parent) && node.parent.parent.parent === sf) {
+      // members of a top-level `const X = { Y: ... } as const` (or a plain const object literal): `X.Y`
+      let obj = node.initializer
+      while (ts.isAsExpression(obj) || ts.isSatisfiesExpression?.(obj) || ts.isParenthesizedExpression(obj) || ts.isTypeAssertionExpression?.(obj)) obj = obj.expression
+      const asConst = obj !== node.initializer
+      if (ts.isObjectLiteralExpression(obj) && (asConst || constInit(obj))) for (const p of obj.properties) {
+        if ((ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && p.name && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)))
+          addValue('constant', `${r}#${node.name.text}.${p.name.text}`, `${node.name.text}.${p.name.text}`, p, sf, r, fid)
+      }
+    }
     const tp = ((ts.isPropertyAssignment(node) && node.name && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)))
       || (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer)) && trpcResolver(node.initializer)
     if (tp) {                       // a tRPC procedure's inline resolver: its own node, the rest of the chain stays outside
@@ -3006,8 +3070,24 @@ for (const sf of sourceFiles) {
       try { s = checker.getSymbolAtLocation(node) } catch { }
       if (s && (s.flags & ts.SymbolFlags.Alias)) { try { s = checker.getAliasedSymbol(s) } catch { s = null } }
       const vd = s && (s.valueDeclaration || (s.declarations || [])[0])
+      const vid = vd && valueIds.get(vd) && !valueIds.has(node.parent) ? valueIds.get(vd) : null
+      if (vid && vid !== cur) {
+        addEdge(cur, vid, 'USES_VALUE', r, lineOf(node, sf), 'exact', { how: 'checker' })
+        addEdge(cur, vid, 'READS_CONST', r, lineOf(node, sf), 'exact', { how: 'checker' })
+      }
+    }
+    // `X.Y`: a member of an `as const` object, or an enum member reached through a namespace / object
+    if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.name)
+        && !(node.parent && ((ts.isPropertyAssignment(node.parent) && node.parent.name === node.name && node.parent.initializer === node)
+                             || (ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node)))) {
+      let s = null
+      try { s = checker.getSymbolAtLocation(node.name) } catch { }
+      if (s && (s.flags & ts.SymbolFlags.Alias)) { try { s = checker.getAliasedSymbol(s) } catch { s = null } }
+      const vd = s && (s.valueDeclaration || (s.declarations || [])[0])
       const vid = vd && valueIds.get(vd)
-      if (vid && vid !== cur) addEdge(cur, vid, 'USES_VALUE', r, lineOf(node, sf), 'exact', { how: 'checker' })
+      if (vid && vid !== cur && cur && !edges.some(e => e.src === cur && e.dst === vid && e.kind === 'READS_CONST' && e.line === lineOf(node, sf))) {
+        addEdge(cur, vid, 'READS_CONST', r, lineOf(node, sf), 'exact', { how: 'member' })
+      }
     }
     if (ts.isTypeReferenceNode(node)) {
       const sym = checker.getSymbolAtLocation(ts.isQualifiedName(node.typeName) ? node.typeName.right : node.typeName)
@@ -3702,7 +3782,8 @@ for (const [file, info] of sfcInfo) {
   for (const tg of info.tags) {
     const already = edges.some(e => e.src === src && e.kind === 'RENDERS' && e.line === tg.line)
     if (already) { stats.components_imported++; continue }
-    const target = globalComponents[tg.name]
+    let target = globalComponents[tg.name]
+    if (!(target && fileNode.has(target))) target = derivedComponent(tg.name) || target
     if (target && fileNode.has(target)) { addEdge(src, fileNode.get(target), 'RENDERS', r, tg.line, 'resolved', { via: ['nuxt-global-component'], tag: tg.tag }); stats.components_global++ }
     else if (target) stats.components_external++
     else { stats.components_unknown++; stats.unknown_tags[tg.name] = (stats.unknown_tags[tg.name] || 0) + 1 }

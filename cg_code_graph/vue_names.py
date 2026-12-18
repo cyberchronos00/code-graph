@@ -47,11 +47,46 @@ def _roots(st) -> list[str]:
     return roots
 
 
+def _split_case(s: str) -> list[str]:
+    s = re.sub(r"[-_\s]+", " ", s)
+    s = re.sub(r"([^A-Z])([A-Z])", r"\1 \2", s)
+    s = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", s)
+    return [w for w in s.split() if w]
+
+
+def nuxt_prefixed_name(file: str) -> str | None:
+    """Nuxt's directory-prefixed name of a component under components/: components/foo/Bar.vue -> FooBar,
+    base/BaseButton.vue -> BaseButton, form/input/index.vue -> FormInput."""
+    m = re.search(r"(?:^|/)components/(.+)\.(?:vue|tsx|jsx)$", file or "")
+    if not m:
+        return None
+    parts = m.group(1).split("/")
+    dirs = parts[:-1]
+    if not dirs:
+        return None
+    stem = re.sub(r"\.(client|server)$", "", parts[-1])
+    file_parts = [] if stem.lower() == "index" else _split_case(stem)
+    content = "/".join(file_parts).lower()
+    name_parts = [w for d in dirs for w in _split_case(d)]
+    cut, suffix = None, []
+    for i in range(len(dirs) - 1, -1, -1):
+        suffix = [w.lower() for w in _split_case(dirs[i])] + suffix
+        sc = "/".join(suffix)
+        if content and (content == sc or content.startswith(sc + "/")):
+            cut = sum(len(_split_case(d)) for d in dirs[:i])
+    if cut is not None:
+        name_parts = name_parts[:cut]
+    return "".join(w[:1].upper() + w[1:] for w in name_parts + file_parts) or None
+
+
 def component_names(st, nid: str, file: str | None) -> set[str]:
-    """The names a component node answers to (file stem forms plus declared names)."""
+    """The names a component node answers to (file stem forms, the Nuxt directory-prefixed name, declared names)."""
     stem = os.path.basename(file or nid.split(":", 1)[-1])
     stem = re.sub(r"\.(vue|svelte)$", "", stem)
     names = {stem, pascal(stem), kebab(stem)}
+    pre = nuxt_prefixed_name(file or nid.split(":", 1)[-1])
+    if pre:
+        names |= {pre, kebab(pre), "Lazy" + pre}
     if stem.lower() == "index" and file:
         parent = os.path.basename(os.path.dirname(file))
         names |= {parent, pascal(parent), kebab(parent)}

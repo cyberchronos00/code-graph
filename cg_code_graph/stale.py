@@ -28,7 +28,62 @@ KINDS = ("method", "function", "class", "interface", "trait", "enum", "route", "
          "property", "job", "listener", "command")
 SKIP_KINDS = ("module", "file", "test", "directory", "package", "external_class")
 _TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec)/|(Test|Tests|Spec)\.\w+$|\.(test|spec)\.\w+$|(^|/)test_")
-LABELS = ("likely unused", "likely left behind", "likely stable", "old")
+LABELS = ("likely unused", "likely left behind", "likely stable", "entry point (old)", "old")
+# reachable from outside the repo without an edge in the graph: never "likely unused"
+_ENTRY_PATH = re.compile(
+    r"(^|/)(app/Http/Controllers|app/Console/Commands|app/Console/Kernel\.php|routes/console\.php|app/Jobs|app/Listeners|"
+    r"app/Http/Middleware|app/Policies|app/Providers|app/Observers|app/Mail|app/Notifications|bootstrap/app\.php|"
+    r"pages|layouts|middleware|plugins|server/api|server/routes|server/middleware|app/pages|app/layouts|app/middleware|"
+    r"app/plugins)(/|$)|(^|/)(__main__|main|cli|manage|artisan)\.\w+$|\.server\.ts$|\.global\.vue$")
+_SCRIPTS_CACHE: dict[str, set] = {}
+
+
+def _pyproject_scripts(root: Path) -> set[str]:
+    """Module paths named by [project.scripts] / [project.gui-scripts] / [tool.poetry.scripts] in pyproject.toml."""
+    key = str(root)
+    if key in _SCRIPTS_CACHE:
+        return _SCRIPTS_CACHE[key]
+    out: set[str] = set()
+    f = root / "pyproject.toml"
+    if f.is_file():
+        try:
+            import tomllib
+            d = tomllib.loads(f.read_text())
+            for sec in ((d.get("project") or {}).get("scripts"), (d.get("project") or {}).get("gui-scripts"),
+                        ((d.get("tool") or {}).get("poetry") or {}).get("scripts")):
+                for v in (sec or {}).values():
+                    mod = str(v).split(":")[0].strip()
+                    if mod:
+                        out.add(mod.replace(".", "/"))
+        except Exception:  # noqa: BLE001
+            pass
+    _SCRIPTS_CACHE[key] = out
+    return out
+
+
+def _package_exports(root: Path) -> set[str]:
+    """Entry files of package.json main / module / exports / bin."""
+    out: set[str] = set()
+    f = root / "package.json"
+    if not f.is_file():
+        return out
+    try:
+        d = json.loads(f.read_text())
+    except Exception:  # noqa: BLE001
+        return out
+
+    def walk(x):
+        if isinstance(x, str):
+            out.add(x.lstrip("./"))
+        elif isinstance(x, dict):
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+    for k in ("main", "module", "exports", "bin"):
+        walk(d.get(k))
+    return out
 CAVEAT = ("note: code that looks unused can still run through config, dynamic calls or cron; "
           "these are candidates to check, not to delete")
 RECENT_DAYS = 90
@@ -229,8 +284,26 @@ def stale(st, db: str, root, *, older_than: str = "6m", kinds: list[str] | None 
         callers[e["dst"]].add(e["src"])
         callees[e["src"]].add(e["dst"])
     members = defaultdict(set)
+    owner = {}
     for e in st.q("SELECT src, dst FROM edges WHERE kind='CONTAINS'"):
         members[e["src"]].add(e["dst"])
+        owner[e["dst"]] = e["src"]
+    for e in st.q("SELECT src, dst FROM edges WHERE kind IN ('ROUTES_TO', 'HANDLED_BY', 'SCHEDULES')"):
+        entries.add(e["dst"])
+    scripts = _pyproject_scripts(root)
+    pkg_entries = _package_exports(root)
+
+    def is_entry(nid: str, rel: str) -> bool:
+        if nid in entries or (owner.get(nid) in entries):
+            return True
+        if _ENTRY_PATH.search(rel):
+            return True
+        stem = re.sub(r"\.[a-z]+$", "", rel)
+        if any(stem == m or stem.endswith("/" + m) or stem == "src/" + m for m in scripts):
+            return True
+        if rel in pkg_entries or any(rel == e or rel.endswith("/" + e) for e in pkg_entries):
+            return True
+        return False
     nb_age: dict[str, int | None] = dict(age_of)
     nb_db = _cache_db()
 
@@ -261,7 +334,8 @@ def stale(st, db: str, root, *, older_than: str = "6m", kinds: list[str] | None 
         if r["kind"] in ("class", "interface", "trait", "enum"):
             for m in members.get(nid, ()):
                 callers_ |= callers.get(m, set())
-        reached = bool(callers_) or nid in entries or r["kind"] == "route"
+        entry = is_entry(nid, r["rel"])
+        reached = bool(callers_) or entry or r["kind"] == "route"
         label, why = "old", []
         moved = []
         for side, ids in (("caller", callers_), ("callee", callees_)):
@@ -287,6 +361,9 @@ def stale(st, db: str, root, *, older_than: str = "6m", kinds: list[str] | None 
             if moved:
                 label = "likely left behind"
                 why = moved[:3]
+            elif entry and not moved:
+                label = "entry point (old)"
+                why = ["reachable from outside the repo (route, command, job, listener, page, package or CLI entry)"]
             else:
                 has_test = nid in tested or any(m in tested for m in members.get(nid, ()))
                 if has_test:
