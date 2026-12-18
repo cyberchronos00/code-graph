@@ -204,9 +204,16 @@ def _is_migration(f: str) -> bool:
     return bool(re.search(r"(^|/)(migrations?|database/migrations)/", f or ""))
 
 
-def _in_scope(path: str | None, globs: list[str]) -> bool:
-    return bool(path) and any(fnmatch.fnmatch(path, g) or fnmatch.fnmatch(path, g.rstrip("/") + "/*")
-                              or path.startswith(g.rstrip("*").rstrip("/") + "/") for g in globs)
+def _in_scope(path: str | None, globs: list[str], member: str | None = None) -> bool:
+    """`member`: on a linked graph, files are `<member>/<path>`; a glob matches relative to the member too."""
+    if not path:
+        return False
+    paths = [path]
+    if member and path.startswith(member + "/"):
+        paths.append(path[len(member) + 1:])
+    globs = [g[len(member) + 1:] if member and g.startswith(member + "/") else g for g in globs] + list(globs)
+    return any(fnmatch.fnmatch(p, g) or fnmatch.fnmatch(p, g.rstrip("/") + "/*")
+               or p.startswith(g.rstrip("*").rstrip("/") + "/") for p in paths for g in globs)
 
 
 def verify(st: GraphStore, main_st: GraphStore, db: str, root, items: list[dict], *, base: str | None = None,
@@ -219,7 +226,7 @@ def verify(st: GraphStore, main_st: GraphStore, db: str, root, items: list[dict]
     from .fresh import graph_commit
     plan = to_plan(items)
     cx = Ctx(st, plan)
-    gsha = graph_commit(main_st, db)
+    gsha = graph_commit(main_st, db, root)
     base = base or gsha or "HEAD"
     try:
         from .config import load as load_config
@@ -352,7 +359,15 @@ def verify(st: GraphStore, main_st: GraphStore, db: str, root, items: list[dict]
         else:
             unplanned.append(c)
     # tests and migrations are never scope creep, even when listed (--all-changes)
-    creep = [c for c in unplanned if scope_globs and not _in_scope(c.get("file"), scope_globs)
+    member = None
+    meta = st.meta() or {}
+    if meta.get("repos"):
+        try:
+            from .overlay import pick_member
+            member = (overlay or {}).get("member") or pick_member(meta, Path(root).resolve())
+        except Exception:  # noqa: BLE001 - not a member checkout: match as stored
+            member = None
+    creep = [c for c in unplanned if scope_globs and not _in_scope(c.get("file"), scope_globs, member)
              and _skip_change(c) not in ("tests", "migrations")]
     seeds = []
     for it in out_items:

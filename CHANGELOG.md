@@ -8,6 +8,13 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.33.2] - 2026-12-19
+
+### Fixed
+- `cg verify` on a linked graph: `scope:` globs are matched relative to the member whose checkout is verified (files are stored as `<member>/<path>`), and globs written with the member prefix match too, so in-scope changes are no longer reported as scope creep.
+- `cg verify` on a linked graph takes its default base, and the graph commit in the freshness line, from that member's recorded commit, so committed PR changes count for `change:` items and the line no longer reads "graph unknown".
+
+
 ## [0.33.1] - 2026-12-11
 
 ### Fixed

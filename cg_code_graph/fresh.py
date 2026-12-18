@@ -36,12 +36,25 @@ def _git(root, args) -> str | None:
     return proc.stdout if proc.returncode == 0 else None
 
 
-def graph_commit(st, db=None) -> str | None:
+def _member_commit(st, db, root) -> str | None:
+    """A linked graph records one commit per member: the commit of the member whose checkout `root` is."""
+    try:
+        from .overlay import pick_member
+        meta = st.meta() or {}
+        member = pick_member(meta, Path(root).resolve())
+        return (meta.get("commit") or {}).get(member)
+    except Exception:  # noqa: BLE001 - not a member checkout: unknown
+        return None
+
+
+def graph_commit(st, db=None, root_hint=None) -> str | None:
     """The commit recorded at index time: meta `commit` (one repo of a linked DB when it has one), else `.cg-head`."""
     c = (st.meta() or {}).get("commit")
     if isinstance(c, dict):
         vals = [v for v in c.values() if v]
         c = vals[0] if len(vals) == 1 else None
+        if c is None and len(vals) > 1 and root_hint:
+            c = _member_commit(st, db, root_hint)
     if c:
         return str(c)
     if db is None:

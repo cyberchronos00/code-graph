@@ -361,7 +361,7 @@ def diff_impact(st, db: str, root, base: str, head: str | None = None, *, depth:
     base_sha = _sha(root, base)
     head_sha = _sha(root, head) if head else _sha(root, "HEAD")
     changes = diff_changes(root, base, head)
-    fr = freshness(root, graph_commit(st, db), base_sha, head_sha)
+    fr = freshness(root, graph_commit(st, db, root), base_sha, head_sha)
     # the graph's line numbers are the new side when it was built at the head, else the old side (built at base / main)
     # line numbers come from the new side when the graph is at the head, or when it was built on top of the base
     # (it holds the head's content, or the range's own changes); otherwise from the old side (graph at base / main)
