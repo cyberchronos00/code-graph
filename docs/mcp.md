@@ -222,3 +222,30 @@ Before changing code that affects a table, column, DB connection, config key or 
 Quote the file:line evidence. Re-run index after editing.
 If coverage() or a coverage note says a language or file is not covered, use normal search for that part.
 ```
+
+## Shared multi-repo server (`--registry`)
+
+`cg-mcp --registry FILE` starts one stdio server for several repos, meant to be shared by several agents. The registry is YAML:
+
+```yaml
+default: api            # repo used when a call leaves `repo` out (default: the first repo)
+repos:
+  api:
+    root: /srv/api
+    db: /srv/graphs/api.db
+  web:
+    root: /srv/web
+    db: /srv/graphs/web.db
+    linked: /srv/graphs/web+api.db   # optional; also served as the repo "web+linked"
+  fetched:
+    root: /srv/fetched
+    source: /srv/graphs/fetched.db   # instead of db: the graph file a fetch step provides
+```
+
+`repos` may also be a list of mappings with a `name`. Relative paths are resolved against the registry file's directory. `--default NAME` overrides the default.
+
+- Every tool takes an optional `repo` argument (the existing `graph` argument still works). Without it, the default repo is used.
+- The `repos` tool lists each repo with its root, graph database, the commit the graph was built from, the checkout HEAD, whether they match (a linked graph reports each member), and the graph's age.
+- Graphs are opened per call, so a database replaced by a refresh is read on the next call without a restart.
+- An unknown repo returns `unknown repo '<name>'; choices: …` with a hint to call `repos()`.
+- Single-repo mode (`cg-mcp --db FILE`, or no arguments) is unchanged: no `repo` argument is added.

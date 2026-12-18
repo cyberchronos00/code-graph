@@ -8,6 +8,8 @@ import re
 
 # tool -> (when to use it and how it differs from its neighbours, one real example call)
 HEADS: dict[str, tuple[str, str]] = {
+    "repos": ("Use to see which repos a shared multi-repo server can query and whether their graphs are fresh "
+               "(graph commit vs checkout HEAD, and age). Pass `repo` to other tools to choose one.", 'repos()'),
     "how": ("Use when you do not know which cg tool fits a question: maps a plain question to the exact tool and "
             "arguments (top 1-3).", 'how(question="who writes orders.status?")'),
     "explore": ("Use first for a broad question (\"how does X work\"): source, entry points, call paths and blast "

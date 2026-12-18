@@ -8,6 +8,11 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-19
+
+### Added
+- Shared multi-repo MCP server: `cg-mcp --registry FILE` reads a YAML registry of named repos (name, root, `db` or `source`, optional `linked`, `default`). Every tool takes an optional `repo` argument and uses the default repo when it is left out. The new `repos` tool lists repos with freshness (graph commit vs checkout HEAD, per member for linked graphs) and graph age. Graphs are opened per call, so a refreshed database is picked up without a restart. An unknown repo returns a hint listing the choices. Single-repo mode is unchanged.
+
 ## [0.36.0] - 2026-12-19
 
 ### Added

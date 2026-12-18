@@ -307,6 +307,12 @@ def _run_call(fn, args, kwargs) -> tuple[str, dict]:
     from .plans import PlanError
     kwargs = dict(kwargs)
     graph = kwargs.pop("graph", None)
+    repo = kwargs.pop("repo", None) if STATE.get("registry_mode") and "repo" not in inspect.signature(fn).parameters else None
+    if repo and not graph:
+        graph = repo
+    elif repo and graph and repo != graph:
+        return (f"repo {repo!r} and graph {graph!r} name different graphs; pass only repo",
+                {"complete": False, "recorded": False, "languages": {}})
     want_overlay = kwargs.pop("overlay", None) if fn.__name__ in OVERLAY_TOOLS else None
     dbsel = kwargs.pop("db", None) if fn.__name__ not in _NO_DB_ARG else None
     paths = _call_paths(fn, args, kwargs)
@@ -321,10 +327,16 @@ def _run_call(fn, args, kwargs) -> tuple[str, dict]:
         _CALL.set({"db": str(Path(path).resolve()), "graph_name": dbsel})
     elif STATE.get("multi") and fn.__name__ not in ("graphs", "doctor"):
         try:
+            if STATE.get("registry_mode") and not graph and STATE["registry"].default:
+                graph = STATE["registry"].default
             entry = resolve_graph(STATE["registry"], graph=graph, paths=paths,
                                   cwd=Path.cwd(), mcp_roots=_MCP_ROOTS.get())
         except GraphError as ex:
-            return str(ex), {"complete": False, "recorded": False, "languages": {}}
+            msg = str(ex)
+            if STATE.get("registry_mode"):
+                msg = msg.replace("unknown graph", "unknown repo", 1) + \
+                    f". Call repos() to list repos with their freshness; default repo: {STATE['registry'].default}."
+            return msg, {"complete": False, "recorded": False, "languages": {}}
         _CALL.set({"graph_entry": entry, "graph_name": entry.name, "db": str(Path(entry.db).resolve())})
         named = entry.name
         if entry.tools and str(entry.tools).strip():
@@ -1991,6 +2003,91 @@ def index(root: str | None = None, gates: str | None = None, repo: str | None = 
 
 
 @tool
+def repos() -> str:
+    """Use to see which repos a shared multi-repo server can query and whether their graphs are fresh. Example: `repos()`. Lists the repos: name, root, graph database, the commit the graph was built from, the checkout HEAD, whether they match, and the graph's age. Pass `repo` to any other tool to choose one; without it the default repo is used."""
+    import datetime
+    import time as _time
+    from .mcp_graphs import GraphEntry, Registry, describe, git_head
+    reg = STATE.get("registry") if STATE.get("multi") and STATE.get("registry") is not None \
+        else Registry([GraphEntry("default", Path(STATE["db"]), roots=[])])
+    lines = [f"{len(reg.entries)} repo(s)" + (f", default={reg.default}" if reg.default else "")]
+    for entry in reg.entries:
+        info = describe(entry)
+        roots = [Path(r) for r in info["roots"]]
+        heads = [h for h in (git_head(r) for r in roots) if h]
+        commit = info["commit"] or "unknown"
+        members: dict = {}
+        try:
+            st = GraphStore(entry.db)
+            try:
+                mm = st.meta() or {}
+                members = mm.get("sources") if isinstance(mm.get("repos"), list) else (mm.get("repos") or {})
+            finally:
+                st.db.close()
+        except Exception:  # noqa: BLE001
+            members = {}
+        if not entry.db.is_file():
+            state = "db missing"
+        elif isinstance(members, dict) and members:
+            parts = []
+            for mname, minfo in members.items():
+                minfo = minfo if isinstance(minfo, dict) else {}
+                mc = str(minfo.get("commit") or "")
+                mroot = minfo.get("root")
+                if isinstance(minfo, str) or (not mc and isinstance(members.get(mname), str)):
+                    try:
+                        ms = GraphStore(Path(str(members[mname])))
+                        try:
+                            mmeta = ms.meta() or {}
+                        finally:
+                            ms.db.close()
+                        mc = mmeta.get("commit") if isinstance(mmeta.get("commit"), str) else ""
+                        mroot = mmeta.get("root")
+                    except Exception:  # noqa: BLE001
+                        pass
+                mh = git_head(Path(mroot)) if mroot else None
+                if not mc or not mh:
+                    parts.append(f"{mname}: unknown")
+                else:
+                    parts.append(f"{mname}: {'up to date' if mh.startswith(mc) or mc.startswith(mh) else 'differs'}")
+            state = "members " + ", ".join(parts)
+            if not heads:
+                for mname, src in members.items():
+                    try:
+                        ms = GraphStore(Path(str(src))) if isinstance(src, str) else None
+                        if ms is not None:
+                            try:
+                                mr = (ms.meta() or {}).get("root")
+                            finally:
+                                ms.db.close()
+                            h = git_head(Path(mr)) if mr else None
+                            if h:
+                                heads.append(h)
+                    except Exception:  # noqa: BLE001
+                        pass
+        elif not heads:
+            state = "checkout HEAD unknown"
+        else:
+            cs = [c.strip() for c in str(commit).replace(",", "+").split("+") if c.strip()]
+            ok = all(any(h.startswith(c) or c.startswith(h) for c in cs) for h in heads) if cs and commit != "unknown" else False
+            state = "up to date" if ok else "graph differs from checkout HEAD"
+        age = ""
+        try:
+            secs = max(0, int(_time.time() - entry.db.stat().st_mtime))
+            age = f"{secs // 3600}h{(secs % 3600) // 60:02d}m" if secs >= 3600 else f"{secs // 60}m"
+            built = datetime.datetime.fromtimestamp(entry.db.stat().st_mtime).astimezone().isoformat(timespec="minutes")
+            age = f"age {age} (built {built})"
+        except OSError:
+            age = "age unknown"
+        mark = " (default)" if reg.default == entry.name else ""
+        lines.append(f"{entry.name}{mark}: root {', '.join(info['roots']) or '(unknown)'}; db {entry.db}; "
+                     f"graph commit {commit}; checkout HEAD {', '.join(h[:12] for h in heads) or 'unknown'}; "
+                     f"{state}; {age}")
+    lines.append("select: pass repo=\"<name>\" to any tool; without repo=, the default repo is used.")
+    return "\n".join(lines)
+
+
+@tool
 def graphs() -> str:
     """Use when unsure which graph a question belongs to. Lists the graphs this server can query: name, repo roots, languages, indexed commit and freshness.
     One `cg-mcp` process serves every registered graph. Pass `graph` to other tools to choose one, or omit it
@@ -2136,7 +2233,12 @@ def expose_graph_argument() -> None:
                 "Registered graph name. Omit to resolve from a path in the call, then MCP roots or the "
                 "working directory, then the configured default."))]
             param = inspect.Parameter("graph", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=ann)
-            fn.__signature__ = sig.replace(parameters=[*sig.parameters.values(), param])
+            params = [*sig.parameters.values(), param]
+            if STATE.get("registry_mode") and "repo" not in sig.parameters:
+                rann = Annotated[str | None, Field(description=(
+                    "Registered repo name from the registry. Omit to use the default repo."))]
+                params.append(inspect.Parameter("repo", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=rann))
+            fn.__signature__ = sig.replace(parameters=params)
         server.remove_tool(info.name)
         server.add_tool(fn, name=info.name, description=info.description)
     STATE["graph_arg"] = True
@@ -2201,6 +2303,7 @@ def main(argv=None):
     ap.add_argument("--db-dir", help="register every *.db in this directory")
     ap.add_argument("--graphs", default=cg_env("GRAPHS"),
                     help="graph registry TOML (default: CG_GRAPHS, or ~/.config/cg/graphs.toml when no --db is given)")
+    ap.add_argument("--registry", help="YAML repo registry for a shared multi-repo server (repos: name -> root, db or source, linked)")
     ap.add_argument("--default", help="graph name used when a call matches no root and no path")
     ap.add_argument("--root")
     ap.add_argument("--gates")
@@ -2214,8 +2317,25 @@ def main(argv=None):
     dbs = list(a.db or [])
     explicit_file = a.graphs is not None
     auto = Path(a.graphs).expanduser() if explicit_file else default_graphs_path()
-    multi = bool(a.db_dir) or len(dbs) > 1 or explicit_file or (not dbs and auto.is_file())
-    if not multi:
+    multi = bool(a.db_dir) or len(dbs) > 1 or explicit_file or (not dbs and auto.is_file()) or bool(a.registry)
+    if a.registry:
+        from .mcp_registry import load_yaml_registry
+        try:
+            reg = load_yaml_registry(a.registry)
+        except GraphError as ex:
+            print(f"cg-mcp: {ex}", file=sys.stderr)
+            raise SystemExit(2) from ex
+        if a.default:
+            if a.default not in reg.by_name():
+                print(f"cg-mcp: default repo {a.default!r} is not registered; repos: {', '.join(reg.names())}", file=sys.stderr)
+                raise SystemExit(2)
+            reg.default = a.default
+        STATE["multi"] = True
+        STATE["registry"] = reg
+        STATE["registry_mode"] = True
+        STATE["db"] = str(Path(reg.by_name()[reg.default].db).resolve())
+        expose_graph_argument()
+    elif not multi:
         STATE["multi"] = False
         STATE["registry"] = None
         STATE["graph_entry"] = None

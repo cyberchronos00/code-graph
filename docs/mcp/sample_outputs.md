@@ -4,51 +4,57 @@ Server: `code-graph`, DB: combined graph of `examples/bookstore-api` + `examples
 
 ## tools/list
 
-- `reaches`: Use before changing a column, table, connection, env key or symbol: everything that depends on it.
-- `impact`: Use before editing a function: what a change to it affects. Reverse callers of a method (Class::method, short or FQN) up to entry points, with the shortest call path
-- `callers`: Use to see who calls X right now. Direct callers of a function / method / class (one level: CALLS, INSTANTIATES, dispatch and framework edges
-- `siblings`: Code parallel to a symbol that often needs the same change: classes sharing its parent/interface/trait,
-- `resolutions`: Every place a concept (e.g. 'timezone', 'locale') is resolved, deterministically: assignment/return sites
-- `roundtrip`: Heuristic (#88): does a stored property `Type.prop` round-trip through a lossy transform? Each write site with
-- `lint_async_state`: Heuristic (#88 phase 3); `rules` is a comma-separated subset (default all). stale-async-result: a write of
-- `readers`: Who reads a DB table, a column or a stored property. `prop` is `table`, `table:X`, `table.column` / `column:table.column`
-- `writers`: Who writes a DB table, a column or a stored property. `table` is `table`, `table:X`, `table.column` / `column:table.column`
-- `channels`: Broadcast channels (Laravel Broadcast::channel, events' broadcastOn, Echo / pusher-js subscriptions on a combined
-- `bridges`: Web / native bridge calls: Capacitor plugins (registerPlugin / Plugins.X -> @CapacitorPlugin @PluginMethod,
-- `protocol_links`: Every protocol endpoint in one view (#31 model): HTTP client endpoints and routes (http / ws / graphql), Pusher
-- `external_systems`: External systems the code connects to (#40): databases, caches, brokers, mail relays, directories, file-transfer
-- `attack_surface`: Security views over recorded facts (#47): findings plus the inbound / outbound attack surface, with file:line
-- `llm_tools`: LLM tools and MCP primitives (#66): tools offered to a model (OpenAI / Anthropic schema literals, LangChain @tool /
-- `tests_covering`: Tests that exercise a symbol, route or table. DIRECT: the test code itself calls / instantiates it or sends an
-- `affected`: Tests and entry points a change reaches. files are whole repo-relative paths; base is a git
-- `node`: Use to inspect a symbol without reading its file. Details of one node: kind, FQN, file:line span, module, entry kinds, docblock (PHPDoc), and edge counts
-- `snippet`: Use instead of opening a whole file. Source of one symbol: a `path:start-end` header then the body with line numbers. Resolves a
-- `search`: Use first to find a symbol instead of grep. Finds nodes by name / FQN substring (case-insensitive), optionally filtered by kind
-- `explore`: Start here for a broad question ("how does X work") or a spec you have not pinned down.
-- `routes`: Use for route, auth and middleware questions. Routes with their middleware / guards / auth, in one call. Optional scope: writes="*" (routes that reach any
-- `doctor`: What this cg installation can index: versions of cg and the tools it uses, whether the Node / PHP / Dart
-- `coverage`: Use when cg finds nothing or you need to know if a file is indexed. Which languages and files this index covers. Per language: parser mode (exact, heuristic only when an
-- `starters`: Starter queries derived from this graph, each with the tool call to run: the write route without an auth guard
-- `stats`: Index metadata and node/edge counts by kind.
-- `downstream`: Use to see what X ends up calling or reading (page -> routes -> tables). Forward dependencies of a node. On a combined graph a frontend page goes
-- `path`: Use to answer "how does A reach B". Shortest forward evidence chain from source to target (e.g. page:/reports/:id ->
-- `platforms`: Platform-specific code in this graph: the targets (declared in .cg.yaml platforms.targets, or detected from
-- `platform_divergence`: Where per-platform implementations diverge: VARIANTS (a symbol implemented per platform, by platform files,
-- `api_calls`: Frontend HTTP calls (method + path template) with call sites, request keys and the matched backend
-- `plan_list`: List planned-change files (plans/*.yaml): name, status, title, counts, schema errors.
-- `plan_load`: Show one plan (name or path): planned nodes (+), modified targets with intent (~), planned edges, forbidden
-- `plan_validate`: Schema check + does every referenced existing node resolve in the graph (unresolved / ambiguous specs with
-- `plan_check`: Deterministic check of a plan against the real graph. Default reply: a compact summary (counts per section and
-- `plan_baseline`: Fingerprint (sha1 of source lines) every modified target of a plan before implementing it, so
-- `index`: Use after editing so later answers see the change. Re-index (static analysis only: never boots the app or touches a database).
-- `graphs`: Use when unsure which graph a question belongs to. Lists the graphs this server can query: name, repo roots, languages, indexed commit and freshness.
+- `reaches`: Use before changing data or config: everything that depends on a table, column, connection, env key or symbol, grouped by entry kind. impact is the same walk for one method.
+- `impact`: Use before editing a function: everything that calls it, transitively, up to routes / commands / jobs. callers is one level only; reaches starts from data (tables, columns, env).
+- `callers`: Use for "who calls X" one level up (direct callers). impact walks all the way to entry points; reaches also covers tables, columns and env keys.
+- `siblings`: Use when fixing one code path to find parallel ones that often need the same fix (same parent, same method elsewhere, same columns). diff_impact lists unchanged siblings of a whole diff.
+- `resolutions`: Use to list every place a concept (timezone, currency, locale) is resolved and how; spots places that resolve it differently.
+- `roundtrip`: Use when a stored property may be lost through a transform (rounding, truncation) on the way back.
+- `lint_async_state`: Use to find stale async results written to shared state (frontend races).
+- `verify`: Use when a PR is ready for review: checks its issue's cg-plan block against the change. diff_impact lists scope without a plan.
+- `how`: Use when you do not know which cg tool fits a question: maps a plain question to the exact tool and arguments (top 1-3).
+- `diff_impact`: Use to review what a PR / diff affects: changed symbols, callers, callees, tests, siblings not changed and possible duplicates. affected only lists tests and entry points.
+- `stale`: Use to find old code that may have been left behind: the oldest code, by last real change (git blame), labelled likely stable / likely left behind / likely unused. Candidates to check, not to delete.
+- `reuse`: Use BEFORE writing a new component, composable, service or helper: existing code that already does it. search matches names only.
+- `readers`: Use for who reads a table, column, stored property or constant. writers is the write side.
+- `writers`: Use for who writes a table, column or stored property. readers is the read side.
+- `channels`: Use for broadcast / realtime channels and who subscribes. protocol_links covers every protocol.
+- `bridges`: Use for web <-> native bridge calls (Capacitor, WebView, React Native modules).
+- `protocol_links`: Use for every protocol endpoint in one view (HTTP, websocket, GraphQL, gRPC, queues) and which side lacks a partner.
+- `external_systems`: Use for the outside systems the code connects to (databases, caches, brokers, mail).
+- `attack_surface`: Use for security review: findings plus inbound / outbound surface.
+- `llm_tools`: Use for LLM tools / MCP primitives the code offers to a model.
+- `tests_covering`: Use for which tests exercise a symbol, route or table (direct and transitive). affected starts from changed files instead.
+- `affected`: Use with a list of changed files (or a git base): the tests and entry points they reach. For a review of a whole diff with callers and siblings use diff_impact.
+- `node`: Use to inspect one symbol without reading its file: kind, file:line, doc, edge counts. search finds candidates; snippet prints the source.
+- `snippet`: Use instead of opening a whole file: the source of one symbol with line numbers. node gives metadata only.
+- `search`: Use to find a symbol's id or file when you only know part of its name (instead of grep). For one symbol's details use node; for its source use snippet.
+- `explore`: Use first for a broad question ("how does X work"): source, entry points, call paths and blast radius in one call. For one known symbol use node / impact instead.
+- `routes`: Use for route, auth and middleware questions: routes with guards; filters for routes that write a table or miss a guard. api_calls is the frontend side.
+- `doctor`: Use when indexing looks incomplete: what this cg install can index and what to install.
+- `coverage`: Use when cg finds nothing or you need to know whether a file is indexed.
+- `starters`: Use when you do not know where to start: ready-made queries for this graph.
+- `stats`: Use for index metadata and node / edge counts.
+- `downstream`: Use for what X ends up calling or reading (forward: page -> routes -> tables). impact / reaches go backwards.
+- `path`: Use for "how does A reach B": the shortest forward chain between two nodes.
+- `platforms`: Use to list platform targets and platform-specific code.
+- `platform_divergence`: Use when per-platform implementations may differ.
+- `api_calls`: Use for frontend -> backend HTTP calls with their call sites and matched routes. routes lists the backend side.
+- `plan_list`: Use to list planned-change files (plans/*.yaml).
+- `plan_load`: Use to show one plan's planned nodes, edges and forbidden paths.
+- `plan_validate`: Use to check a plan's schema and that its nodes resolve.
+- `plan_check`: Use to check a plan against the real graph (before or after implementing). verify checks an issue's cg-plan block instead.
+- `plan_baseline`: Use before implementing a plan: fingerprints its targets for plan_check(verify=true).
+- `index`: Use after editing so later answers see the change: re-index.
+- `repos`: Use to see which repos a shared multi-repo server can query and whether their graphs are fresh (graph commit vs checkout HEAD, and age). Pass `repo` to other tools to choose one.
+- `graphs`: Use when unsure which graph a question belongs to.
 
-## `stats {}`  (1337 chars)
+## `stats {}`  (1355 chars)
 
 ```
 project=bookstore-api+bookstore-web root=None indexed_at=<indexed_at> index_seconds=None
-nodes: method×53, column×30, class×27, config×18, property×14, route×14, request_key×12, external_class×10, http×10, env×8, function×7, module×6, script×6, composable×5, table×5, resolution×4, connection×3, page×3, setting×3, external×2, field×2, i18n×2, type×2, admin×1, channel×1, channel_sub×1, command×1, component×1, event×1, layout×1, store×1
-edges: CONTAINS×114, CALLS×30, READS_COLUMN×28(gated 1), EXTENDS×21, WRITES_COLUMN×20, VALIDATES×17, REFERENCES×16, READS_ENV×16, ROUTES_TO×14, READS_PROP×14, CONFIG_CONTAINS×14, READS_INPUT×12, HTTP_CALLS×10, WRITES_TABLE×8, CONNECTS_TO×7, USES_COMPOSABLE×6, FALLS_BACK_TO×6, CONFIGURED_BY×6, USES_CONNECTION×5(gated 1), MATCHES_ROUTE×5, INJECTS×5, VALIDATED_BY×4, MAPS_TO_TABLE×4, INSTANTIATES×4, HAS_RESOLUTION×4, HANDLED_BY×4, USES_LAYOUT×3, READS_SETTING×3, READS_CONFIG×3, WRITES_PROP×2, USES_TRAIT×2, USES_I18N×2, REGISTERS_CONNECTION×2, REFERS_TO×2, REFERENCES_TYPE×2, IMPORTS×2, WRITES_CONFIG×1, USES_STORE×1, SUBSCRIBES_CHANNEL×1, RENDERS×1, READS_TABLE×1, MENTIONS_COLUMN×1, MATCHES_CHANNEL×1, LISTENS_FOR×1, IMPLEMENTS×1, HAS_RELATION×1, DISPATCHES×1, BROADCASTS_ON×1, BINDS×1
+nodes: method×53, column×30, class×27, config×18, property×14, route×14, request_key×12, external_class×10, http×10, env×8, function×8, module×6, script×6, composable×5, table×5, resolution×4, connection×3, page×3, setting×3, external×2, field×2, i18n×2, type×2, admin×1, channel×1, channel_sub×1, command×1, component×1, event×1, layout×1, store×1
+edges: CONTAINS×114, CALLS×30, READS_COLUMN×28(gated 1), EXTENDS×21, WRITES_COLUMN×20, VALIDATES×17, REFERENCES×16, READS_ENV×16, ROUTES_TO×14, READS_PROP×14, CONFIG_CONTAINS×14, READS_INPUT×12, HTTP_CALLS×10, WRITES_TABLE×8, CONNECTS_TO×7, USES_COMPOSABLE×6, FALLS_BACK_TO×6, CONFIGURED_BY×6, USES_CONNECTION×5(gated 1), MATCHES_ROUTE×5, INJECTS×5, VALIDATED_BY×4, MAPS_TO_TABLE×4, INSTANTIATES×4, HAS_RESOLUTION×4, HANDLED_BY×4, WRITES_SETTING×3, USES_LAYOUT×3, READS_SETTING×3, READS_CONFIG×3, WRITES_PROP×2, USES_TRAIT×2, USES_I18N×2, REGISTERS_CONNECTION×2, REFERS_TO×2, REFERENCES_TYPE×2, IMPORTS×2, WRITES_CONFIG×1, USES_STORE×1, SUBSCRIBES_CHANNEL×1, RENDERS×1, READS_TABLE×1, MENTIONS_COLUMN×1, MATCHES_CHANNEL×1, LISTENS_FOR×1, IMPLEMENTS×1, HAS_RELATION×1, DISPATCHES×1, BROADCASTS_ON×1, BINDS×1
 coverage bookstore-api: php 32 exact
 coverage bookstore-web: typescript 12 exact | generated: 4 files excluded
 ```
@@ -342,7 +348,7 @@ table books has no column 'titel'; similar: title. columns: id, store_id, isbn, 
 
 structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 12, "excluded": 1, "indexed": 11, "mode": "exact"}}}`
 
-## `node {'id_or_symbol': 'App\\Http\\Controllers\\Admin\\InventoryController::index'}`  (685 chars)
+## `node {'id_or_symbol': 'App\\Http\\Controllers\\Admin\\InventoryController::index'}`  (764 chars)
 
 ```
 method:App\Http\Controllers\Admin\InventoryController::index
@@ -351,11 +357,12 @@ reached by: route×1
 attrs: {"repo":"bookstore-api"}
 doc:
 /** Stock list; stores still on the old warehouse read it from there. */
-out: CALLS×1, READS_COLUMN×2, READS_SETTING×1, USES_CONNECTION×1
+out: CALLS×1, READS_COLUMN×2, READS_SETTING×1, USES_CONNECTION×1, WRITES_SETTING×1
   CALLS: Models\Store::getSetting :16
   READS_COLUMN: column:warehouse_stock.is_active :17!g; column:books.is_active :20
   READS_SETTING: setting:features.new_inventory.enabled :16
   USES_CONNECTION: connection:warehouse :17!g
+  WRITES_SETTING: setting:features.new_inventory.enabled :16
 in: CONTAINS×1, ROUTES_TO×1
   ROUTES_TO: route:GET /api/v1/{store}/admin/inventory :16
 ```
@@ -563,13 +570,13 @@ ENTRY CHAINS (entry point -> modified code)
 
 structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}}}`
 
-## `index (gating fixture, temp db)`  (554 chars)
+## `index (gating fixture, temp db)`  (569 chars)
 
 ```
-indexed tests/gating_fixture -> fixture.db: 25 nodes, 78 edges in <s>s; gated edges {'new_inventory': 20}
+indexed tests/gating_fixture -> fixture.db: 25 nodes, 79 edges in <s>s; gated edges {'new_inventory': 20}
 project=gating_fixture root=tests/gating_fixture indexed_at=<indexed_at> index_seconds=<s>
 nodes: method×16, class×5, property×3, constant×1
-edges: CALLS×30(gated 10), READS_PROP×23(gated 10), CONTAINS×20, INJECTS×3, USES_VALUE×1, REFERENCES×1
+edges: CALLS×30(gated 10), READS_PROP×23(gated 10), CONTAINS×20, INJECTS×3, USES_VALUE×1, REFERENCES×1, READS_CONST×1
 gate predicates: [new_inventory] Support\FeatureGate::oldMode=false; [new_inventory] Support\FeatureGate::usesNewInventory=true; [new_inventory] Support\Flags::on=true
 coverage gating_fixture: php 1 exact
 ```
