@@ -355,7 +355,8 @@ def diff_impact(st, db: str, root, base: str, head: str | None = None, *, depth:
                 deep_paths: list[str] | None = None, tests: bool = True, clients=None,
                 min_conf: str = "heuristic", near_depth: int | None = 3, phpunit: bool = False,
                 overlay: dict | None = None, main_st=None, siblings: bool = False,
-                siblings_limit: int | None = None, duplicates: bool = True) -> dict:
+                siblings_limit: int | None = None, duplicates: bool = True, mark_since: bool = True,
+                new_only: bool = False) -> dict:
     """Review scope of base..head. Raises ValueError for a bad revision or a root that is not a checkout.
     `overlay`: the info of overlay.build(); `st` is then the overlay DB and `main_st` the main graph."""
     base_sha = _sha(root, base)
@@ -497,6 +498,12 @@ def diff_impact(st, db: str, root, base: str, head: str | None = None, *, depth:
     if sib_rows is not None:
         out["siblings"], out["siblings_more"] = cap_siblings(sib_rows, SIB_LIMIT if siblings_limit is None else siblings_limit)
         out["counts"]["siblings"] = len(sib_rows)
+    if mark_since or new_only:
+        from .prbase import mark_diff_impact
+        try:
+            mark_diff_impact(out, st, root, base, head, prefix, new_only)
+        except Exception:      # noqa: BLE001 - the marks must never break the review scope
+            pass
     return out
 
 
@@ -750,11 +757,15 @@ def _loc(r: dict) -> str:
 
 
 def _st_tail(r: dict) -> str:
-    return "  stale: re-read" if r.get("stale") else ""
+    from .prbase import since_tail
+    return ("  stale: re-read" if r.get("stale") else "") + (since_tail(r) if r.get("since") == "already on base" else "")
 
 
 def render(res: dict) -> str:
     out = [freshness_line(res["freshness"])]
+    from .prbase import header as _since_header
+    if _since_header(res):
+        out.append(_since_header(res))
     fr = res["freshness"]
     if fr.get("files") and fr["status"] in ("behind", "ahead"):
         files = fr["files"]
@@ -777,7 +788,8 @@ def render(res: dict) -> str:
                     out.append(f"  {_loc(r)}  {r['name'] or '(whole file)'}  (new, not in graph)")
                 else:
                     tail = ((" depth 2 (deep path)" if r.get("deep") else "") + ("  (new in PR)" if r.get("new_in_pr") else "")
-                            + ("  stale: re-read" if r.get("stale") else ""))
+                            + ("  stale: re-read" if r.get("stale") else "")
+                            + ("  [already on base]" if r.get("since") == "already on base" else ""))
                     out.append(f"  {_loc(r)}  {r['name']}  ({r['kind']}){tail}")
             elif k in ("callers", "callees"):
                 hop = f"  hop {r['hop']}" if r["hop"] > 1 else ""
@@ -806,7 +818,8 @@ def render(res: dict) -> str:
     if res.get("duplicates"):
         from .reuse import dup_line
         out.append(f"Possible duplicates ({len(res['duplicates'])})")
-        out += [f"  {_loc(d)}  {dup_line(d)}" for d in res["duplicates"]]
+        out += [f"  {_loc(d)}  {dup_line(d)}" + ("  [already on base]" if d.get("since") == "already on base" else "")
+                for d in res["duplicates"]]
     if "phpunit_command" in res:
         out.append("phpunit")
         out.append(f"  {res['phpunit_command']}")

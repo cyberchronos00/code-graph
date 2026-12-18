@@ -47,6 +47,8 @@ HEADS: dict[str, tuple[str, str]] = {
                     'diff_impact(base="origin/main", siblings=true)'),
     "verify": ("Use when a PR is ready for review: checks its issue's cg-plan block against the change. diff_impact "
                "lists scope without a plan.", 'verify(issue="123", strict=true)'),
+    "stale": ("Use to find old code that may have been left behind: the oldest code, by last real change (git blame), labelled likely stable / likely left behind / "
+              "likely unused. Candidates to check, not to delete.", 'stale(older_than="6m")'),
     "reuse": ("Use BEFORE writing a new component, composable, service or helper: existing code that already does "
               "it. search matches names only.", 'reuse(text="employee avatar with name")'),
     "routes": ("Use for route, auth and middleware questions: routes with guards; filters for routes that write a "

@@ -218,7 +218,7 @@ def _in_scope(path: str | None, globs: list[str], member: str | None = None) -> 
 
 def verify(st: GraphStore, main_st: GraphStore, db: str, root, items: list[dict], *, base: str | None = None,
            overlay: dict | None = None, source: dict | None = None, phpunit: bool = True, strict: bool = False,
-           all_changes: bool = False, siblings_limit: int | None = None) -> dict:
+           all_changes: bool = False, siblings_limit: int | None = None, new_only: bool = False) -> dict:
     """The report: {items: [{kind, spec, status, why, at, tests}], unplanned, siblings, phpunit_command, ok, ...}.
     `st` answers (the overlay DB, or the graph), `main_st` is the graph (to tell what the PR adds)."""
     from . import diff_impact as DI
@@ -394,15 +394,22 @@ def verify(st: GraphStore, main_st: GraphStore, db: str, root, items: list[dict]
         if t.get("test"):
             b["cases"].append({"id": t["test"], "name": t.get("name")})
     php = DI.phpunit_line(root, list(rows_by_file.values())) if phpunit else None
+    member_prefix = member + "/" if member else ""
     counts = {s: sum(1 for i in out_items if i["status"] == s) for s in STATUSES}
     ok = counts["missing"] == 0 and counts["violated"] == 0 and not creep and not (strict and counts["untested"])
-    return {"source": source, "base": base, "graph": (gsha or "")[:8] or None, "freshness": DI.freshness_line(di["freshness"]),
+    out = {"source": source, "base": base, "graph": (gsha or "")[:8] or None, "freshness": DI.freshness_line(di["freshness"]),
             "overlay": ({"files": len(overlay.get("files") or []), "uncommitted": overlay.get("uncommitted", 0)} if overlay else None),
             "changed_files": sorted(changed_files), "items": out_items, "counts": counts,
             "unplanned": [{"id": c["id"], "name": c["name"], "kind": c["kind"], "at": loc(c["file"], c["line"]),
                            "outside_scope": c in creep} for c in unplanned],
             "unplanned_skipped": skipped, "scope": scope_globs, "scope_creep": len(creep), "siblings": sibs,
             "duplicates": dups, "siblings_total": len(sib_rows), "siblings_more": sib_more, "phpunit_command": php, "strict": strict, "ok": ok}
+    try:
+        from .prbase import mark_verify
+        mark_verify(out, st, root, base, None, member_prefix, member, new_only)
+    except Exception:      # noqa: BLE001 - the marks must never break the plan check
+        pass
+    return out
 
 
 # ----------------------------------------------------------------------------------------------- draft
@@ -628,12 +635,19 @@ def _skipped_line(res: dict) -> str | None:
     return ("not listed: " + ", ".join(f"{n} {k}" for k, n in sorted(sk.items())) + " changed (--all-changes to show)")
 
 
+def _old(r: dict) -> str:
+    return " [already on base]" if r.get("since") == "already on base" else ""
+
+
 def render_md(res: dict, full: bool = False) -> str:
     from . import diff_impact as DI
+    from .prbase import header as _since_header
     out = ["## Plan check", ""]
     if res.get("source"):
         out.append(f"Plan from {res['source'].get('ref')}" + (f" ({res['source']['from']})" if res["source"].get("from") else ""))
     out.append(f"`{res['freshness']}`")
+    if _since_header(res):
+        out.append(_since_header(res))
     if res.get("overlay"):
         out.append(f"Overlay: {res['overlay']['files']} changed file(s); overlay includes {res['overlay']['uncommitted']} "
                    "uncommitted/untracked file(s).")
@@ -643,20 +657,22 @@ def render_md(res: dict, full: bool = False) -> str:
             "| # | Item | Status | Where | Tests | Why |", "|---|---|---|---|---|---|"]
     for n, it in enumerate(res["items"], 1):
         out.append(f"| {n} | `{_cell(it['kind'])}: {_cell(it['spec'])}` | {it['status']} | {_cell(it['at'])} | "
-                   f"{_cell(_tests_cell(it['tests'], full))} | {_cell(it['why'])} |")
+                   f"{_cell(_tests_cell(it['tests'], full))} | {_cell(it['why'] + _old(it))} |")
     if res["unplanned"]:
         out += ["", "### Unplanned changes", ""]
         out += [f"- `{u['name']}` ({u['kind']}) {u['at']}" + (" **outside scope**" if u["outside_scope"] else "")
-                for u in res["unplanned"]]
+                + _old(u) for u in res["unplanned"]]
     if _skipped_line(res):
         out += ["", _skipped_line(res)]
     if res.get("duplicates"):
         from .reuse import dup_line
         out += ["", "### Possible duplicates", ""]
-        out += [f"- {dup_line(d)}" + ("" if d.get("planned") else " **(unplanned duplicate)**") for d in res["duplicates"]]
+        out += [f"- {dup_line(d)}" + ("" if d.get("planned") else " **(unplanned duplicate)**") + _old(d)
+                for d in res["duplicates"]]
     if res["siblings"]:
         out += ["", f"### Siblings not changed ({DI.sib_count(len(res['siblings']), res.get('siblings_total', len(res['siblings'])))})", ""]
-        out += [f"- `{Q.short_id(s['id'])}` {s['at']} (sibling of `{s['of']}`: {s.get('why') or ''})" for s in res["siblings"]]
+        out += [f"- `{Q.short_id(s['id'])}` {s['at']} (sibling of `{s['of']}`: {s.get('why') or ''})" + _old(s)
+                for s in res["siblings"]]
         if res.get("siblings_more"):
             out.append(f"- … {res['siblings_more']} more (--siblings-limit 0 for all)")
     if res.get("phpunit_command") and not res["phpunit_command"].startswith("("):
@@ -665,21 +681,25 @@ def render_md(res: dict, full: bool = False) -> str:
 
 
 def render_text(res: dict, full: bool = False) -> str:
+    from .prbase import header as _since_header
     out = [res["freshness"]]
+    if _since_header(res):
+        out.append(_since_header(res))
     if res.get("overlay"):
         out.append(f"overlay includes {res['overlay']['uncommitted']} uncommitted/untracked files")
     for it in res["items"]:
-        out.append(f"{it['status']:<9} {it['kind']}: {it['spec']}  {it['at'] or ''}  {it['why']}"
+        out.append(f"{it['status']:<9} {it['kind']}: {it['spec']}  {it['at'] or ''}  {it['why']}" + _old(it)
                    + (f"  tests: {_tests_cell(it['tests'], full)}" if it["tests"] else ""))
     for u in res["unplanned"]:
-        out.append(f"unplanned {u['name']} ({u['kind']}) {u['at']}" + ("  outside scope" if u["outside_scope"] else ""))
+        out.append(f"unplanned {u['name']} ({u['kind']}) {u['at']}" + ("  outside scope" if u["outside_scope"] else "")
+                   + _old(u))
     if _skipped_line(res):
         out.append(_skipped_line(res))
     for d in res.get("duplicates") or []:
         from .reuse import dup_line
-        out.append(f"duplicate {dup_line(d)}" + ("" if d.get("planned") else "  (unplanned duplicate)"))
+        out.append(f"duplicate {dup_line(d)}" + ("" if d.get("planned") else "  (unplanned duplicate)") + _old(d))
     for s in res["siblings"]:
-        out.append(f"sibling   {Q.short_id(s['id'])} {s['at']} (of {s['of']}) not changed: {s.get('why') or ''}")
+        out.append(f"sibling   {Q.short_id(s['id'])} {s['at']} (of {s['of']}) not changed: {s.get('why') or ''}" + _old(s))
     if res.get("siblings_more"):
         out.append(f"sibling   … {res['siblings_more']} more (--siblings-limit 0 for all)")
     if res.get("phpunit_command"):
@@ -709,7 +729,7 @@ def find_db(root=None) -> str | None:
 
 def run(db: str | None, issue: str | None, pr: str | None = None, *, root=None, base: str | None = None, use_overlay: bool = True,
         draft_mode: bool = False, issue_text: str | None = None, pr_text: str | None = None, quiet: bool = False,
-        warn=None, strict: bool = False, all_changes: bool = False, siblings_limit: int | None = None) -> dict:
+        warn=None, strict: bool = False, all_changes: bool = False, siblings_limit: int | None = None, new_only: bool = False) -> dict:
     """Shared by the CLI and MCP: {"mode": "draft", ...draft} or {"mode": "verify", ...report}. Raises VerifyError."""
     from .overlay import OverlayError, build, default_root
     db = db or find_db(root)
@@ -742,5 +762,5 @@ def run(db: str | None, issue: str | None, pr: str | None = None, *, root=None, 
         raise VerifyError("no ```cg-plan block in the issue or the PR body; run with --draft to propose one")
     res = verify(st, main_st, db, root, items, base=base, overlay=ov,
                  source={"ref": origin[0]["ref"], "from": origin[1]}, strict=strict, all_changes=all_changes,
-                 siblings_limit=siblings_limit)
+                 siblings_limit=siblings_limit, new_only=new_only)
     return {"mode": "verify", **res}

@@ -8,6 +8,12 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-19
+
+### Added
+- `cg stale`: ranks the oldest symbols by their last real change (`git blame -w`, skipping `.git-blame-ignore-revs` and `.cg.yaml` `stale.ignore_revs`, and blank lines added by reformats) and labels them likely stable, likely left behind or likely unused from graph signals. Grouped by module; `--older-than`, `--kind`, `--limit`, `--md`, `--json`. Works on linked graphs for the `--root` member. Blame results are cached per file blob. Also an MCP `stale` tool. The output notes that code that looks unused can still run through config, dynamic calls or cron, so results are candidates to check, not to delete.
+- `cg diff-impact` and `cg verify` mark warnings as new in this PR or already on base, compared from the merge-base of base and head so changes the base got after the branch point are not blamed on the PR. A header line counts both; `--new-only` shows only the new ones. The MCP `diff_impact` and `verify` tools take `new_only`. Works on linked graphs.
+
 ## [0.33.2] - 2026-12-19
 
 ### Fixed

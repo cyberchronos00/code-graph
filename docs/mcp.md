@@ -62,6 +62,7 @@ A registry entry may set `tools` (written by `cg install --migrate` from that ho
 | `callers` | direct callers; `ref@file:line` when code takes the function as a value |
 | `siblings` | hierarchy, the same method on sibling classes, shared resources |
 | `reuse` | existing components, composables, services and functions that already do what you describe (`text`), or code like a symbol or draft file (`like`); call it before writing a new one ([reuse](reuse.md)) |
+| `stale` | the oldest code by last real change, labelled likely stable / likely left behind / likely unused; candidates to check, not to delete ([stale](stale.md)) |
 | `downstream` | forward dependencies (calls, HTTP, routes, tables) |
 | `path` | one shortest evidence chain between two specs |
 | `node` | one node and its edges; an ambiguous name lists candidates |

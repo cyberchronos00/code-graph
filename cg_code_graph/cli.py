@@ -519,6 +519,8 @@ def _main(argv=None):
                                                          "gives matching symbols 2)")
     p.add_argument("--limit", type=int, default=50, metavar="N", help="at most N hit lines in total (default 50; 0: no cap)")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--new-only", action="store_true", help="show only warnings that are new in this PR (not already on the "
+                   "base, compared from the merge-base of base and head)")
     p.add_argument("--clients", metavar="CLIENT_DB", help="linked DB (`cg link`): client call sites of changed route handlers")
     p.add_argument("--no-tests", action="store_true", help="leave out the tests section")
     p.add_argument("--overlay", action="store_true", help="re-index only the files changed since the graph's commit "
@@ -580,8 +582,20 @@ def _main(argv=None):
     p.add_argument("--siblings-limit", type=int, default=None, metavar="N", help="at most N missed siblings, strongest "
                    "first (default 10, .cg.yaml diff_impact.siblings_limit; 0: all)")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--new-only", action="store_true", help="show only warnings that are new in this PR (not already on the "
+                   "base, compared from the merge-base)")
     p.add_argument("--draft", action="store_true", help="propose a cg-plan block from the issue's text and the graph")
     p.add_argument("--no-overlay", action="store_true", help="check against the graph only (default: graph plus PR overlay)")
+    p = sub.add_parser("stale", help="the oldest code, ranked by last real change (git blame, ignoring reformats and "
+                       "bulk renames) and labelled likely stable / likely left behind / likely unused from graph signals")
+    p.add_argument("--db", help="graph DB (default: out/graph.db, .codegraph/graph.db or graph.db in the checkout)")
+    p.add_argument("--root", help="checkout for git blame (default: the one you are in)")
+    p.add_argument("--older-than", default="6m", metavar="AGE", help="only symbols unchanged for at least AGE: 6m, 2w, 90d, 1y (default 6m)")
+    p.add_argument("--kind", action="append", help="only this node kind (repeatable), e.g. method, route, component, column")
+    p.add_argument("--limit", type=int, default=50, help="at most N symbols (default 50; 0: all)")
+    p.add_argument("--head", default="HEAD", help="revision to blame (default HEAD)")
+    p.add_argument("--md", action="store_true", help="Markdown output")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("reuse", help="existing components, composables, functions, methods and services that already do what "
                        "you are about to write: cg reuse \"employee avatar with name\" or --like FILE|Symbol (docs/reuse.md)")
     p.add_argument("text", nargs="*", help="what you are about to build, in plain words or identifiers")
@@ -900,6 +914,8 @@ def _main(argv=None):
         return
     if a.cmd == "diff-impact":
         return diff_impact_cmd(a)
+    if a.cmd == "stale":
+        return stale_cmd(a)
     if a.cmd == "reuse":
         return reuse_cmd(a)
     if a.cmd == "verify":
@@ -1300,6 +1316,28 @@ def _note(comp: dict, as_json: bool) -> None:
             print(n)
 
 
+def stale_cmd(a) -> int:
+    """`cg stale`: exit 0, or 2 for a missing DB, a checkout without git history or a bad --older-than."""
+    from . import stale as S
+    from .verify import find_db
+    db = a.db or find_db(a.root)
+    if not db or not os.path.isfile(db) or os.path.getsize(db) == 0:
+        print(f"cg stale: no graph at {db or 'out/graph.db'}: run `cg index` (or `cg link`) first, or give --db", file=sys.stderr)
+        return 2
+    st = GraphStore(db)
+    from .overlay import default_root
+    root = a.root or default_root((st.meta() or {}).get("root"))
+    if (st.meta() or {}).get("repos") and not a.root:
+        root = os.getcwd()
+    try:
+        res = S.stale(st, db, root, older_than=a.older_than, kinds=a.kind, limit=max(0, a.limit), head=a.head)
+    except (S.StaleError, ValueError) as ex:
+        print(f"cg stale: {ex}", file=sys.stderr)
+        return 2
+    print(S.to_json(res) if a.json else S.render(res, md=a.md))
+    return 0
+
+
 def reuse_cmd(a) -> int:
     """`cg reuse`: exit 0 (also with no match), 2 for bad input."""
     from . import reuse as R
@@ -1338,7 +1376,7 @@ def verify_cmd(a) -> int:
     try:
         res = V.run(a.db, a.issue, a.pr, root=a.root, base=a.base, use_overlay=not a.no_overlay, draft_mode=a.draft,
                     warn=lambda m: print(f"cg verify: {m}", file=sys.stderr), strict=a.strict,
-                    all_changes=a.all_changes, siblings_limit=limit)
+                    all_changes=a.all_changes, siblings_limit=limit, new_only=a.new_only)
     except (V.VerifyError, ValueError) as ex:
         print(f"cg verify: {ex}", file=sys.stderr)
         return 2
@@ -1396,7 +1434,8 @@ def diff_impact_cmd(a) -> int:
                              min_conf=a.min_confidence, phpunit=a.phpunit, overlay=ov_info,
                              main_st=st if ov_info else None, siblings=siblings,
                              siblings_limit=sib_limit,
-                             duplicates=a.duplicates if a.duplicates is not None else dicfg.get("duplicates", True))
+                             duplicates=a.duplicates if a.duplicates is not None else dicfg.get("duplicates", True),
+                             new_only=a.new_only)
     except ValueError as ex:
         print(f"cg diff-impact: {ex}", file=sys.stderr)
         return 2

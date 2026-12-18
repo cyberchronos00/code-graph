@@ -1095,7 +1095,7 @@ def lint_async_state(include_tests: bool = False, limit: int = 80, rules: str = 
 @tool
 def verify(issue: str = "", pr: str = "", issue_text: str = "", pr_text: str = "", draft: bool = False,
            root: str = "", base: str = "", overlay: bool = True, strict: bool = False, all_changes: bool = False,
-           siblings_limit: int = -1, full: bool = False) -> str:
+           siblings_limit: int = -1, full: bool = False, new_only: bool = False) -> str:
     """Use when a PR is ready for review: does the change do what its issue planned? Reads a ```cg-plan block (lines
     `change: Symbol`, `add: Symbol`, `writes: table.column`, `route: METHOD /path`, `route+auth: ...`, `test: Class::method`,
     `forbid: A -> B`, `scope: glob`) from the issue (a number or URL read with gh, a file, or `issue_text`), falling back to
@@ -1104,14 +1104,17 @@ def verify(issue: str = "", pr: str = "", issue_text: str = "", pr_text: str = "
     (scope creep outside `scope:`), siblings left unchanged and a phpunit line. draft=true proposes a cg-plan block from the
     issue's free text and the graph instead (real issues rarely have one). strict=true: an untested item fails;
     all_changes=true lists changed properties / constants / tests / migrations too; siblings_limit (default 10, 0 all);
-    full=true shows every test per item."""
+    full=true shows every test per item. Warnings (items not done, unplanned changes, siblings, duplicates) are marked
+    new in this PR or already on base, compared from the merge-base so base drift is not blamed on the PR; the header
+    counts both. new_only=true shows only the new ones."""
     from . import verify as V
     notes = []
     try:
         res = V.run(STATE["db"], issue or None, pr or None, root=root or STATE.get("root") or None, base=base or None, use_overlay=overlay,
                     draft_mode=draft, issue_text=issue_text or None, pr_text=pr_text or None, quiet=True,
                     warn=notes.append, strict=strict, all_changes=all_changes,
-                    siblings_limit=None if siblings_limit is None or siblings_limit < 0 else siblings_limit)
+                    siblings_limit=None if siblings_limit is None or siblings_limit < 0 else siblings_limit,
+                    new_only=new_only)
     except (V.VerifyError, ValueError) as ex:
         return f"verify: {ex}"
     head = [f"note: {n}" for n in notes]
@@ -1132,9 +1135,12 @@ def how(question: str) -> str:
 
 @tool
 def diff_impact(base: str = "origin/main", head: str = "", siblings: bool = True, siblings_limit: int = -1,
-                tests: bool = True, depth: int = 1, limit: int = 50, overlay: bool = True, duplicates: bool = True) -> str:
+                tests: bool = True, depth: int = 1, limit: int = 50, overlay: bool = True, duplicates: bool = True,
+                new_only: bool = False) -> str:
     """What a diff BASE..HEAD (default: the working tree) of the server's checkout affects: changed symbols, callers
-    and callees, tests, siblings not changed (ranked, capped) and possible duplicates of new symbols. overlay=true
+    and callees, tests, siblings not changed (ranked, capped) and possible duplicates of new symbols. Each warning is marked
+    new in this PR or already on base, compared from the merge-base of base and head so changes the base got after the
+    branch point are not blamed on the PR; the header counts both. new_only=true shows only the new ones. overlay=true
     (default) re-indexes the changed files so symbols new in the PR are found. Needs a checkout root (--root)."""
     from . import diff_impact as DI
     from .config import ConfigError, load as load_config
@@ -1159,10 +1165,35 @@ def diff_impact(base: str = "origin/main", head: str = "", siblings: bool = True
                              deep_paths=dicfg.get("deep_paths") or [], tests=tests, overlay=ov,
                              main_st=st if ov else None, siblings=siblings,
                              siblings_limit=dicfg.get("siblings_limit") if siblings_limit < 0 else siblings_limit,
-                             duplicates=duplicates and dicfg.get("duplicates", True))
+                             duplicates=duplicates and dicfg.get("duplicates", True), new_only=new_only)
     except ValueError as ex:
         return f"diff_impact: {ex}"
     return note + DI.render(res)
+
+
+@tool
+def stale(older_than: str = "6m", kind: str = "", limit: int = 50, root: str = "") -> str:
+    """Use to find old code that may have been left behind: the oldest code, ranked by when each symbol (method, function, class, route, component, column) last really
+    changed, and labelled from graph signals. Age comes from git blame over the symbol's lines, ignoring whitespace,
+    commits in .git-blame-ignore-revs and .cg.yaml stale.ignore_revs, so reformats and bulk renames do not count.
+    Labels: likely unused (no caller, route, frontend API call, job, listener or binding reaches it), likely left behind
+    (old, while its siblings, callees or callers changed recently), likely stable (old, reached by tests, surroundings
+    quiet), or old. Grouped by module. older_than: 6m, 2w, 90d, 1y (default 6m); kind: comma-separated node kinds;
+    limit: at most N symbols (0 all). Code that looks unused can still run through config, dynamic calls or cron, so
+    results are candidates to check, not to delete. Examples: stale(), stale(older_than="1y"),
+    stale(older_than="6m", kind="method,function", limit=20)."""
+    from . import stale as S
+    from .overlay import default_root
+    st = _st()
+    r = root or STATE.get("root") or default_root((st.meta() or {}).get("root"))
+    if (st.meta() or {}).get("repos") and not root and not STATE.get("root"):
+        r = os.getcwd()
+    try:
+        res = S.stale(st, STATE["db"], r, older_than=older_than, kinds=[k.strip() for k in kind.split(",") if k.strip()] or None,
+                      limit=max(0, limit))
+    except (S.StaleError, ValueError) as ex:
+        return f"stale: {ex}"
+    return S.render(res, md=True)
 
 
 @tool
