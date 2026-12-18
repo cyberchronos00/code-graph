@@ -498,6 +498,12 @@ def diff_impact(st, db: str, root, base: str, head: str | None = None, *, depth:
     if sib_rows is not None:
         out["siblings"], out["siblings_more"] = cap_siblings(sib_rows, SIB_LIMIT if siblings_limit is None else siblings_limit)
         out["counts"]["siblings"] = len(sib_rows)
+    try:
+        st_rows = setting_changes(st, changes, prefix)
+    except Exception:      # noqa: BLE001 - settings must never break the review scope
+        st_rows = []
+    if st_rows:
+        out["settings"] = st_rows
     if mark_since or new_only:
         from .prbase import mark_diff_impact
         try:
@@ -815,6 +821,11 @@ def render(res: dict) -> str:
             out.append("  (none)")
         if res.get("siblings_more"):
             out.append(f"  … {res['siblings_more']} more (--siblings-limit 0 for all)")
+    if res.get("settings"):
+        out.append(f"Changed settings / feature flags ({len(res['settings'])})")
+        for srow in res["settings"]:
+            rd = ", ".join(f"{x['name']} ({x['file']}:{x['line']})" for x in srow["readers"][:10]) or "(none)"
+            out.append(f"  setting:{srow['name']}  readers: {rd}" + ("  written, never read in indexed code" if not srow["readers"] else ""))
     if res.get("duplicates"):
         from .reuse import dup_line
         out.append(f"Possible duplicates ({len(res['duplicates'])})")
@@ -827,6 +838,37 @@ def render(res: dict) -> str:
         out.append("changed files with no symbol in the graph: " + ", ".join(res["not_indexed"][:10])
                    + (f" … {len(res['not_indexed']) - 10} more" if len(res["not_indexed"]) > 10 else ""))
     return "\n".join(out)
+
+
+def setting_changes(st, changes: list[dict], prefix: str = "") -> list[dict]:
+    """Settings / feature flags whose READS_SETTING / WRITES_SETTING sites are on changed lines, with their readers."""
+    lines: dict[str, set] = {}
+    whole = set()
+    for ch in changes:
+        p = prefix + ch["path"]
+        if ch["status"] in ("A", "D"):
+            whole.add(p)
+        ls = lines.setdefault(p, set())
+        for a, b in (ch.get("new") or []) + (ch.get("old") or []):
+            ls.update(range(a, b + 1))
+        for g in (ch.get("new_gap") or []) + (ch.get("old_gap") or []):
+            ls.update((g, g + 1))
+    if not lines:
+        return []
+    found: dict[str, dict] = {}
+    for e in st.q("SELECT src, dst, kind, file, line FROM edges WHERE kind IN ('READS_SETTING', 'WRITES_SETTING')"):
+        f = e["file"]
+        if f in lines and (f in whole or e["line"] in lines[f]):
+            found.setdefault(e["dst"], {"id": e["dst"], "name": e["dst"][len("setting:"):], "sites": []})["sites"].append(
+                {"file": f, "line": e["line"], "kind": e["kind"]})
+    out = []
+    for sid, row in sorted(found.items()):
+        row["readers"] = [{"id": r["src"], "name": Q.short_id(r["src"]), "file": r["file"], "line": r["line"]}
+                          for r in st.q("SELECT src, file, line FROM edges WHERE dst=? AND kind='READS_SETTING' ORDER BY file, line", (sid,))]
+        row["writers"] = [{"id": r["src"], "name": Q.short_id(r["src"]), "file": r["file"], "line": r["line"]}
+                          for r in st.q("SELECT src, file, line FROM edges WHERE dst=? AND kind='WRITES_SETTING' ORDER BY file, line", (sid,))]
+        out.append(row)
+    return out
 
 
 def to_json(res: dict) -> str:

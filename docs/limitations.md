@@ -94,6 +94,9 @@ cg describes the indexed code. It does not model what a process does at run time
 - A setting → API response → client chain is not followed. Response fields are not nodes.
 - The visual view is comfortable at a few hundred nodes. Above about 1,500 it keeps the closest ones (`truncated`). The server binds to localhost and has no auth ([Visual view](viz.md)).
 
+
+- Settings accessors (#181): keys built at run time are counted as dynamic, not linked; accessors that reach the store through more than one helper must be listed in `.cg.yaml`. HTTP wrappers (#119): wrapper detection is by source pattern; calls with a URL that is a variable are not recorded.
+
 ## Language pages
 
 | area | page |

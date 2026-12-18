@@ -177,6 +177,16 @@ carries `branch` and `branch_line`. Two branches that render the same component 
 `cg readers` / `cg writers` take `Class.field`. Public numbers:
 [TypeScript / JavaScript frameworks](validation-log.md#typescript--javascript-frameworks).
 
+## HTTP wrappers (#119)
+
+Frontend calls made through a project HTTP wrapper are linked to routes of the same project. A wrapper is a function, composable or method that forwards a URL (and a method) to `fetch`, `$fetch`, `ofetch`, `axios` or `ky`, for example `useApi('/x')`, `api.get('/x')`, `http.post('playlists', data)` or `request('POST', '/x')`. Detection follows up to two levels (`post` calls `request`, which calls the client). A `baseURL` / `prefix` / `prefixUrl` of the client instance is folded in; runtime template parts are dropped and the literal tail is kept.
+
+Each call with a literal or template URL (`${x}` becomes `{}`) adds a client endpoint `http:<METHOD> <path>` (`attrs.client = "wrapper"`) and an `HTTP_CALLS` edge from the calling function (`attrs.via_wrapper`). The endpoint is then matched to routes in the same graph with the same matcher as `cg link`, which adds `MATCHES_ROUTE` (`attrs.same_graph = true`). This works in one repo that holds both frontend and backend, and the matches stay when that graph is linked with others. Two-graph `cg link` results are unchanged.
+
+False positives are kept low: the URL parameter is picked by name (`url`, `path`, `endpoint`, `uri`, `route`) or by being passed as the client URL; a verb-named wrapper (`get`, `post`, …) counts only when called on an object that holds it (an instance of its class, an object literal that defines it, or the class itself); calls inside the wrapper declarations are skipped; URLs that start with a runtime value are skipped.
+
+Overrides: `.cg.yaml` [`http_wrappers`](configuration.md#settings-accessors-and-http-wrappers) with `name`, `url_arg`, `method_arg`, `method` and `base_prefix`, and `exclude`.
+
 ## Limitations
 
 - Paths built in a loop or from config become `{param}` or are missed. Custom decorators that

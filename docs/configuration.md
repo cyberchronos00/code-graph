@@ -130,6 +130,22 @@ A detected language or framework brings a preset from `cg_code_graph/presets/*.y
 
 A guard matches on its name, ignoring namespace and arguments (`auth:sanctum`, `AuthGuard('jwt')`). Project guards match the shared name pattern or `auth.extra_patterns`. The same `auth.extra_patterns` select inline Laravel checks (`$this->assertCanManage($order)`) when the project is indexed. Merge order: `common`, languages, frameworks, `.cg.yaml`, then flags. `cg coverage` and `cg routes` name which presets and patterns matched. `cg config show` lists every preset value with its source.
 
+## Settings accessors and HTTP wrappers
+
+```yaml
+settings:
+  accessors:                       # #181: project accessors that read or write a setting by string key
+    - {name: shopFlag, key_arg: 1, kind: read, namespace: shop, store: options}
+    - {name: saveShopFlag, key_arg: 1, kind: write, namespace: shop}
+  exclude: [helperName]            # detected accessors to ignore
+http_wrappers:                     # #119: project HTTP wrappers; a list, or {wrappers: [...], exclude: [...]}
+  wrappers:
+    - {name: fetchList, url_arg: 0, method: GET, base_prefix: api}
+    - {name: request, url_arg: 1, method_arg: 0}
+```
+
+`settings.accessors` entries add to the presets and detected accessors (see [settings and feature flags](php.md#settings-and-feature-flags-181)). `http_wrappers` entries name wrappers that detection misses and set the URL argument, the method argument or a fixed method, and the base prefix (see [HTTP wrappers](ts-frameworks.md#http-wrappers-119)).
+
 ## Gate scenarios
 
 A gates file names scenarios and the settings that are true in each (`examples/bookstore.gates.json`):

@@ -66,6 +66,10 @@ counts as a change to that function; an insertion between two functions changes 
 
 When a changed line is a constant or enum case (`const KIND_OPENING = 'opening';`), its readers are its callers: each reader of `READS_CONST` (or, in other languages, `USES_VALUE`) is listed under callers with `(reads const)` in place of its kind, at the line of the read (JSON: `edge`: `READS_CONST`, `reads_const`: true). Changing a constant's value shows every reader, including class-level ones (a property default, another constant). `--overlay` and the stale marks work as for other callers.
 
+## Settings and feature flags
+
+When read or write sites of a [setting or feature flag](php.md#settings-and-feature-flags-181) are on changed lines, the report lists `Changed settings / feature flags (N)` with the setting's readers, or `written, never read in indexed code`. `--json` has them under `settings`.
+
 ## Stale marks
 
 Each caller, callee, test or client hit whose file changed between the graph's commit and the head (the working

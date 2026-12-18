@@ -9,6 +9,7 @@ the TS extractor).
 | | VALIDATES (`rule`) | FormRequest `rules()` keys. Inline `$request->validate([...])` is not a VALIDATES edge; the key is read through `$validated['k']` |
 | `method:…::rules` | VALIDATED_BY | an action whose parameter is typed with that FormRequest |
 | `setting:<key>` | READS_SETTING / WRITES_SETTING | `getSetting` / `setSetting` on a class that declares them |
+| `setting:<ns.>key` | READS_SETTING / WRITES_SETTING (`via` accessor, `default`) | project accessors that take the key as a string argument, PHP and TS/JS ([settings and feature flags](php.md#settings-and-feature-flags-181)) |
 | `resolution:<fn>#<target>@<line>` | HAS_RESOLUTION, FALLS_BACK_TO (`order`, `ambiguous`, `candidates`) | a `??` / `?:` / `match` chain, or a helper with two or more ordered early returns |
 
 The same request arrays feed column writes: when `validated()`, `safe()->only([...])`, `all()` and the like reach the array argument of `update` / `create` / `fill` (directly, through a local, a parameter or `array_merge`), the FormRequest `rules()` keys (or the inline `validate([...])` keys), narrowed by the model's `$fillable` / `$guarded`, become `WRITES_COLUMN` edges with `attrs.via` and `attrs.keys_from` ([PHP](php.md#column-writes-by-mass-assignment-177)).

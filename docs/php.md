@@ -23,6 +23,26 @@ A plain `= v` is a write. These are writes with `via`, plus the read the walk re
 reads for model attributes and relations are unchanged, so every other edge stays the same. This was checked on koel
 and laravel.io.
 
+## Settings and feature flags (#181)
+
+Settings and feature flags read or written through a project accessor by string key, for example `shopFlag($shop, 'lots_required_on_sale')` or `setting('checkout.fast')`, become `setting:<ns.>key` nodes with `READS_SETTING` / `WRITES_SETTING` edges from the calling function (edge `attrs.via` is the accessor, `attrs.default` the default argument when there is one). The node records the accessors that reach it and the backing store column (`attrs.source`) when one is found. Works for PHP and for TS/JS/Vue.
+
+Accessors:
+
+- **Presets:** `getSetting` / `setSetting`, and Laravel Pennant `Feature::active` / `inactive` / `value` (namespace `feature`).
+- **Detected:** a function or method with a string parameter whose name looks like a key (`key`, `name`, `flag`, `setting`, `option`, `slug`, `code`) and that uses it only as a key into a store: `$store->options[$key]`, `data_get($x, $key)`, `Arr::get(...)`, `$store->get($key)`, and the TS equivalents (`store[key]`, `store.get(key)`). It must be called with a literal key at least once. The store column is taken from the receiver, also through a local alias (`$flags = $store->options; $flags[$key]`). A name starting with `set`, `save`, `update`, `write`, `put`, `store`, `enable` or `disable` counts as a writer.
+- **Configured:** `.cg.yaml` [`settings.accessors`](configuration.md#settings-accessors-and-http-wrappers). A gates file `setting_accessors` list is merged in.
+
+Writers also include literal keys written to the backing column (`update(['options->gift_wrap' => v])`, `['options' => ['gift_wrap' => v]]`, `data_set`) and FormRequest rule keys such as `options.gift_wrap`. A rule-key write is attributed to the actions that use the FormRequest, else to writers of the column, else to the `rules()` method.
+
+Queries:
+
+- `cg readers setting:KEY` / `cg writers setting:KEY` (also a bare key) list the readers and writers. When there are none, the answer says `written, never read in indexed code` or `read, never written in indexed code (default … at file:L)`. The MCP `readers` / `writers` tools take the same specs.
+- `cg search KEY` finds setting keys.
+- [`cg diff-impact`](diff-impact.md) lists `Changed settings / feature flags (N)`: settings whose read or write sites are on changed lines, with their readers (or `written, never read in indexed code`).
+
+Limits: keys built at run time are counted as dynamic and not linked. Accessors that reach the store through more than one helper are not detected; list them in `.cg.yaml`.
+
 ## Constants
 
 Class constants, enum cases and global constants (`define('NAME', ...)`, `const NAME = ...`) are nodes. `READS_CONST` edges (attr `how`: `class`, `typed`, `global`, `name`) link each reader, with its line, to the constant it reads: `Foo::BAR`, `\Ns\Foo::BAR`, an imported alias, `self::`, `static::`, `parent::`, inherited and interface constants, `Status::Paid` (and `->value`), `$typed::BAR`, and a global constant by its bare name (the namespaced one first, then the global one). The reader is the enclosing method or function; a read in a property default, a constant or enum case value, or an attribute argument belongs to the class, and one in a parameter default or a method attribute to the method. `resolved` when the class resolves; `heuristic` when it does not, only if exactly one project constant has that name. The older `USES_VALUE` edge is still recorded next to it. `cg readers StockBatch::KIND_OPENING` lists the readers ([CLI](cli.md#constant-readers)).

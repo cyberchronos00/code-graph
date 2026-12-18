@@ -8,6 +8,12 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-19
+
+### Added
+- Settings and feature flags (#181): project accessors that take a setting key as a string argument (`shopFlag($shop, 'x')`, `setting('x')`) are detected in PHP and TS/JS, or listed in `.cg.yaml` `settings.accessors`. They add `setting:<ns.>key` nodes with `READS_SETTING` / `WRITES_SETTING` edges; literal writes to the backing column and FormRequest rule keys count as writers. `cg readers` / `cg writers` (CLI and MCP) accept `setting:KEY` and report settings that are written but never read, or read but never written. `cg diff-impact` lists changed settings with their readers.
+- HTTP wrappers (#119): frontend calls through project wrappers (`useApi('/x')`, `api.get('/x')`, `request('POST', '/x')`) that forward to fetch, `$fetch`, ofetch, axios or ky become client endpoints, with the base prefix folded in, and are matched to routes in the same graph. `.cg.yaml` `http_wrappers` can add or override wrappers.
+
 ## [0.35.0] - 2026-12-19
 
 ### Added

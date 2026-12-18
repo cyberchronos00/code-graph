@@ -1997,6 +1997,46 @@ def _node_or_edge(st: GraphStore, nid: str) -> bool:
     return bool(st.q("SELECT 1 FROM nodes WHERE id=? LIMIT 1", (nid,)) or st.q("SELECT 1 FROM edges WHERE dst=? LIMIT 1", (nid,)))
 
 
+def setting_nodes(st: GraphStore, spec: str) -> list[str]:
+    """Setting / feature-flag nodes named by `setting:X`, or by a bare key `X` / `ns.X` when a setting node has it."""
+    s = (spec or "").strip()
+    if s.startswith("setting:"):
+        key = s[len("setting:"):]
+        forced = True
+    else:
+        key, forced = s, False
+    if not key:
+        return []
+    ids = [r["id"] for r in st.q("SELECT id FROM nodes WHERE kind='setting' AND (id=? OR name=? OR name LIKE ?)",
+                                 (f"setting:{key}", key, f"%.{key}"))]
+    if not ids and forced:
+        return [f"setting:{key}"]
+    return ids
+
+
+def setting_notice(st: GraphStore, spec: str, what: str, groups: list[dict]) -> str | None:
+    """`written, never read in indexed code` / `read, never written in indexed code`, for a setting with no rows."""
+    ids = [i for g in groups if g["target_kind"] == "setting" for i in g.get("ids") or []]
+    if not ids or any(g["rows"] for g in groups):
+        return None
+    q = ",".join("?" * len(ids))
+    other = "WRITES_SETTING" if what == "readers" else "READS_SETTING"
+    n = st.q(f"SELECT COUNT(*) AS n FROM edges WHERE kind=? AND dst IN ({q})", (other, *ids))[0]["n"]
+    name = ids[0][len("setting:"):]
+    if what == "readers":
+        return (f"no readers recorded for setting '{name}' ({n} writer{'s' if n != 1 else ''}): written, never read in indexed code."
+                if n else f"no readers or writers recorded for setting '{name}'.")
+    dflt = None
+    for r in st.q(f"SELECT file, line, attrs FROM edges WHERE kind='READS_SETTING' AND dst IN ({q}) ORDER BY file, line", tuple(ids)):
+        d = json.loads(r["attrs"] or "{}").get("default")
+        if d is not None:
+            dflt = f" (default {d} at {r['file']}:{r['line']})"
+            break
+    cnt = st.q(f"SELECT COUNT(*) AS n FROM edges WHERE kind='READS_SETTING' AND dst IN ({q})", tuple(ids))[0]["n"]
+    return (f"no writers recorded for setting '{name}' ({cnt} reader{'s' if cnt != 1 else ''}): read, never written in indexed code"
+            f"{dflt or ''}." if cnt else f"no readers or writers recorded for setting '{name}'.")
+
+
 def access_targets(st: GraphStore, spec: str) -> list[dict]:
     """What a `readers` / `writers` spec names (#178): `[{target_kind: property|table|column, id|ids, name}]`, possibly more than
     one (a Python class field and a table with the same dotted name). Forms: `table`, `table:X`, `table.column`,
@@ -2011,6 +2051,9 @@ def access_targets(st: GraphStore, spec: str) -> list[dict]:
         cids = const_nodes(st, spec)
         if cids:
             out.append({"target_kind": "constant", "ids": cids, "name": spec})
+    sids = setting_nodes(st, spec)
+    if sids:
+        out.append({"target_kind": "setting", "ids": sids, "name": spec})
     if forced in (None, "table") and name and _node_or_edge(st, f"table:{name}"):
         out.append({"target_kind": "table", "id": f"table:{name}", "name": name})
     if forced in (None, "column") and "." in name and _node_or_edge(st, f"column:{name}"):
@@ -2046,7 +2089,14 @@ def access(st: GraphStore, spec: str, what: str, connection: str | None = None) 
     for t in targets:
         tk, name = t["target_kind"], t["name"]
         tag = f"{tk} {name}: " if multi else ""
-        if tk == "constant":
+        if tk == "setting":
+            kind = "READS_SETTING" if what == "readers" else "WRITES_SETTING"
+            q = ",".join("?" * len(t["ids"]))
+            g = _site_rows(st, f"e.kind='{kind}' AND e.dst IN ({q})", tuple(t["ids"]), tk, "setting",
+                           f"setting {name}" if multi else None)
+            g["ids"] = t["ids"]
+            groups.append(g)
+        elif tk == "constant":
             rows = const_access(st, t["ids"]) if what == "readers" and len(t["ids"]) == 1 else []
             for r in rows:
                 r["target_kind"], r["group"] = "constant", "constant"
@@ -2084,7 +2134,7 @@ def access(st: GraphStore, spec: str, what: str, connection: str | None = None) 
     if connection:
         for g in groups:
             g["rows"] = [r for r in g["rows"] if r.get("connection") == connection]
-    return [g for g in groups if g["rows"] or g["target_kind"] == "constant"]    # an empty constant group still carries its ids
+    return [g for g in groups if g["rows"] or g["target_kind"] in ("constant", "setting")]    # an empty constant group still carries its ids
 
 
 def readers(st: GraphStore, spec: str, connection: str | None = None) -> list[dict]:

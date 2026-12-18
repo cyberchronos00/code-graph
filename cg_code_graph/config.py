@@ -64,7 +64,7 @@ SCHEMA: dict[str, set | None] = {     # top-level key -> allowed sub-keys (None:
                   "processes", "compile_commands"}, "include": None, "apps": None,
     "rust": {"targets"}, "protocols": {"external"}, "lossy": None, "surface": {"ignore"},
     "diff_impact": {"deep_paths", "siblings", "siblings_limit", "duplicates"},
-    "dbs": None, "default_db": None,
+    "dbs": None, "default_db": None, "settings": None, "http_wrappers": None, "stale": None,
 }
 APP_KEYS = ("name", "root", "role", "links")
 APP_ROLES = ("backend", "frontend")
@@ -380,6 +380,9 @@ def parse(data: Any, fname: str = ".cg.yaml") -> dict:
         out["default_db"] = d
     if data.get("lossy") is not None:      # #88: extra lossy-transform call names / globs for `cg roundtrip`
         out["lossy"] = _strings(data["lossy"], f"{fname}: lossy")
+    for k in ("settings", "http_wrappers", "stale"):
+        if data.get(k) is not None:
+            out[k] = data[k]
     ignored = sorted(str(k) for k in set(data) - KNOWN_KEYS)
     if ignored:
         out["ignored_keys"] = ignored

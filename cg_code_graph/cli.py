@@ -1141,7 +1141,7 @@ def _main(argv=None):
             amb = Q.const_ambiguity(st, groups)
             print(json.dumps({"status": "ambiguous", "spec": a.spec, "candidates": amb} if amb else rows, indent=1)); return
         if not rows:
-            print(Q.const_notice(st, a.spec, a.cmd, groups)
+            print(Q.const_notice(st, a.spec, a.cmd, groups) or Q.setting_notice(st, a.spec, a.cmd, groups)
                   or (Q.explain_no_connection(st, a.spec, a.connection, a.cmd) if a.connection else Q.explain_no_writers(st, a.spec, a.cmd)))
             return
         print("\n".join(Q.render_access(groups)))

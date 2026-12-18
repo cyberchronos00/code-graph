@@ -158,6 +158,7 @@ An id that exists in two repos is stored as `repo:` plus the original id (`order
 | `books`, `table:books` | `WRITES_TABLE` and `WRITES_COLUMN` of every column | `READS_TABLE`, then `READS_COLUMN` per column, then `MENTIONS_COLUMN` |
 | `books.title`, `column:books.title` | `WRITES_COLUMN` into the column, then `table-level writes of books (columns not recorded)`: `WRITES_TABLE` edges from functions that record no column write to that table | `READS_COLUMN`, then `MENTIONS_COLUMN` (heuristic string-literal matches, labelled) |
 | `Cart.total`, `Cart::$total`, `field:Cart.total` | `WRITES_PROP` | `READS_PROP` |
+| `setting:checkout.fast`, `setting:KEY` | `WRITES_SETTING` | `READS_SETTING` (see [settings and feature flags](php.md#settings-and-feature-flags-181)) |
 | `StockBatch::KIND_OPENING`, `App\Models\StockBatch::KIND_OPENING`, `KIND_OPENING`, `Status::Paid`, `GLOBAL_LIMIT`, `constant:<id>` | nothing: a constant is never written (the answer says so) | `READS_CONST` (PHP); `USES_VALUE` for constants of other languages (`Kind.Opening`, `MAX`) |
 
 ```text

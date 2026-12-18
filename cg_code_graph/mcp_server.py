@@ -1036,7 +1036,7 @@ def _access_text(st, spec: str, what: str, limit: int, connection: str | None = 
     groups = Q.access(st, spec, what, connection)
     rows = [r for g in groups for r in g["rows"]]
     if not rows:
-        return Q.const_notice(st, spec, what, groups) or (
+        return Q.const_notice(st, spec, what, groups) or Q.setting_notice(st, spec, what, groups) or (
             Q.explain_no_connection(st, spec, connection, what) if connection else Q.explain_no_writers(st, spec, what))
     if all(g["target_kind"] in ("property", "constant") for g in groups) and len(groups) == 1:
         return _prop_text(st, spec, what, rows, limit)
@@ -1217,7 +1217,9 @@ def reuse(text: str = "", like: str = "", limit: int = 10) -> str:
 
 @tool
 def readers(prop: str, limit: int = 60, connection: str | None = None) -> str:
-    """Who reads a DB table, a column, a stored property or a constant. `prop` is `table`, `table:X`, `table.column` / `column:table.column`
+    """Also a setting / feature flag `setting:KEY` (or its bare key) read through a project accessor by string key, e.g.
+    readers(prop="setting:lots_required_on_sale"); a key with writers and no readers says "written, never read in indexed code".
+    Who reads a DB table, a column, a stored property or a constant. `prop` is `table`, `table:X`, `table.column` / `column:table.column`
     (READS_TABLE / READS_COLUMN edges, grouped by column; heuristic string-literal MENTIONS_COLUMN matches come last and are
     labelled), `Type.prop` / `Class::$prop` (READS_PROP edges: Swift, Kotlin, Python, TypeScript, PHP) or a constant / enum case
     `Class::NAME`, `StockBatch::KIND_OPENING`, a bare `KIND_OPENING` or a global `LIMIT` (READS_CONST edges in PHP: self / static /
@@ -1232,7 +1234,7 @@ def readers(prop: str, limit: int = 60, connection: str | None = None) -> str:
 
 @tool
 def writers(table: str, limit: int = 60, connection: str | None = None) -> str:
-    """Who writes a DB table, a column or a stored property. `table` is `table`, `table:X`, `table.column` / `column:table.column`
+    """Also a setting / feature flag `setting:KEY` written by an accessor or by literal keys of its backing column; a key with readers and no writers says "read, never written in indexed code". Who writes a DB table, a column or a stored property. `table` is `table`, `table:X`, `table.column` / `column:table.column`
     (WRITES_TABLE / WRITES_COLUMN edges; for a column, the writers of that column, then a separate "table-level writes (columns
     not recorded)" group) or `Type.prop` / `Class::$prop` (WRITES_PROP edges: Swift, Kotlin, Python, TypeScript, PHP). Grouped by
     module, with the columns written, evidence lines and the entry-point kinds that reach each writer. A writer on a database

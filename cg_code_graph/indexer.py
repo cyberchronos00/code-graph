@@ -427,6 +427,12 @@ def index_project(root: str | Path, db_path: str | Path, name: str | None = None
     stats["entry_tagging_seconds"] = round(time.time() - t_tag, 2)
     from .core.redact import sweep as redact_sweep
     redact_sweep(builder, builder.redact_salt)
+    from .settings_keys import apply as apply_settings_keys
+    if (sk := apply_settings_keys(project, builder)):
+        stats["settings_accessors"] = sk
+    from .http_wrappers import apply as apply_http_wrappers
+    if (hw := apply_http_wrappers(project, builder)):
+        stats["http_wrappers"] = hw
     store = GraphStore.create(db_path)
     with gc_paused():
         store.write(builder.nodes.values(), builder.edges.values())
