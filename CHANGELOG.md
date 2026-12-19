@@ -8,7 +8,10 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-19
+
 ### Added
+- `cg brief`: budgeted starting-scope pack for a task (CLI and MCP `brief`). Given an issue text, a symbol or files, it returns the files and symbols to change, sibling paths, related tests and the attached docs, within a size limit.
 - `cg check`: pre-PR pass/fail gate (CLI and MCP `check`) that overlays the graph, lists what the diff changed and which symbols / routes / contracts it affects, and reports findings as new in this PR or already on base. Default gate fails only on new findings; `--all` includes pre-existing ones. Exit 0 / 1 / 2. `--json` is structured pass/fail. Registry mode takes `repo`.
 
 ### Fixed

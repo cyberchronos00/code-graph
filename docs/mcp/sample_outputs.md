@@ -31,6 +31,7 @@ Server: `code-graph`, DB: combined graph of `examples/bookstore-api` + `examples
 - `search`: Use to find a symbol's id or file when you only know part of its name (instead of grep). For one symbol's details use node; for its source use snippet.
 - `explore`: Use first for a broad question ("how does X work"): source, entry points, call paths and blast radius in one call. For one known symbol use node / impact instead.
 - `brief`: Use first for a task or issue: a budgeted starting-scope pack (starting points, connections, reuse, tests, snippets). explore answers "how does X work"; brief is the edit-ready pack.
+- `check`: Use before opening a PR: one pass/fail gate of what the diff changed, what it affects, and new findings versus already on base. verify checks a cg-plan; diff_impact lists review scope.
 - `routes`: Use for route, auth and middleware questions: routes with guards; filters for routes that write a table or miss a guard. api_calls is the frontend side.
 - `doctor`: Use when indexing looks incomplete: what this cg install can index and what to install.
 - `coverage`: Use when cg finds nothing or you need to know whether a file is indexed.
