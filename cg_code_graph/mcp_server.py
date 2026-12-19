@@ -123,12 +123,12 @@ GUIDE = (
         "nodes/edges exist, forbidden paths gone or guarded, modified targets changed).")
 
 INSTRUCTIONS = (
-    "Use cg before grep or opening files for questions about where code is, what calls what, or what a change "
-    "affects. `search` finds a symbol; before editing, `impact` (callers up to entry points) or `reaches` (every "
-    "dependent) shows what the change affects; `snippet` reads one symbol instead of a whole file; `explore` answers "
-    "how X works; `brief` packs a task start. Unsure which tool? `how`. Which graph? `graphs`. Fall back to normal search only for "
-    "what cg reports as not covered (`coverage`, a `coverage note:` line). Spec forms and stack notes: resource "
-    "cg://guide.")
+    "Start an unfamiliar task with `brief` before grep or opening files. "
+    "Before opening a PR, run `check`. "
+    "`search` finds a symbol; `impact` shows what a change affects; "
+    "`snippet` reads one symbol instead of a whole file. "
+    "Which graph? `graphs`. Fall back to normal search only for what cg reports as not covered (`coverage`). "
+    "Spec forms: resource cg://guide.")
 
 server = MCPServer(name="code-graph", instructions=INSTRUCTIONS)
 
@@ -495,19 +495,76 @@ def _hinting(call):
         spec = _SPECS.get(name)
         if spec is not None:
             arguments, _notes = remap(spec[0], arguments or {})
+        t0 = time.perf_counter()
+        result = None
+        ok = True
         try:
-            return await call(name, arguments, context, convert_result=convert_result)
-        except ToolError as ex:
-            if str(ex).startswith("Unknown tool") or spec is None:
-                txt = unknown_tool_hint(name, sorted(_tool_names()))
-                return CallToolResult(content=[TextContent(type="text", text=txt)],
-                                      structured_content={"result": txt, "completeness": {}}, is_error=True)
-            if "validation error" not in str(ex):
-                raise
-            txt = bad_args_hint(name, spec[0], spec[1], arguments, str(ex))
-            return CallToolResult(content=[TextContent(type="text", text=txt)], structured_content={"result": txt, "completeness": {}},
-                                  is_error=True)
+            try:
+                result = await call(name, arguments, context, convert_result=convert_result)
+            except ToolError as ex:
+                if str(ex).startswith("Unknown tool") or spec is None:
+                    txt = unknown_tool_hint(name, sorted(_tool_names()))
+                    result = CallToolResult(content=[TextContent(type="text", text=txt)],
+                                            structured_content={"result": txt, "completeness": {}}, is_error=True)
+                elif "validation error" not in str(ex):
+                    ok = False
+                    raise
+                else:
+                    txt = bad_args_hint(name, spec[0], spec[1], arguments, str(ex))
+                    result = CallToolResult(content=[TextContent(type="text", text=txt)],
+                                            structured_content={"result": txt, "completeness": {}}, is_error=True)
+            if result is not None and getattr(result, "is_error", False):
+                ok = False
+            return result
+        except Exception:
+            ok = False
+            raise
+        finally:
+            _log_usage(name, t0, result, ok)
     return wrapped
+
+
+def _usage_repo() -> str | None:
+    name = STATE.get("graph_name")
+    if name:
+        return str(name)
+    cached = STATE.get("_usage_repo")
+    if cached is not None:
+        return cached or None
+    repo = None
+    try:
+        db = STATE.get("db")
+        if db:
+            repo = GraphStore(db).meta().get("project") or None
+    except Exception:  # noqa: BLE001
+        repo = None
+    STATE["_usage_repo"] = repo or ""
+    return repo
+
+
+def _result_bytes(result) -> int:
+    if result is None:
+        return 0
+    try:
+        parts = []
+        for c in getattr(result, "content", None) or []:
+            parts.append(getattr(c, "text", "") or "")
+        if parts:
+            return len("".join(parts).encode("utf-8"))
+        if isinstance(result, str):
+            return len(result.encode("utf-8"))
+        return len(str(result).encode("utf-8"))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _log_usage(name: str, t0: float, result, ok: bool) -> None:
+    try:
+        from .usage import log_call
+        log_call(tool=name, repo=_usage_repo(), duration_ms=(time.perf_counter() - t0) * 1000.0,
+                 result_bytes=_result_bytes(result), ok=ok)
+    except Exception:  # noqa: BLE001 - logging must never fail the MCP call
+        return
 
 
 def tool(fn):
@@ -1488,11 +1545,12 @@ def explore(query: str, budget_tokens: int = 3000, max_symbols: int = 4) -> str:
 def brief(task: str = "", query: str = "", files: list[str] | str | None = None,
           symbols: list[str] | str | None = None, max_lines: int = 200,
           include_snippets: bool = True, json: bool = False) -> str:
-    """Start here for a task or issue: ranked starting points, immediate connections, reusable helpers,
-    related tests and tight snippets in one budgeted pack. Prefer this over separate search / impact /
-    tests / reuse / snippet calls until you know where to edit. `query` is accepted as an alias of `task`.
-    files / symbols seed the pack when you already know them. max_lines caps the Markdown reply
-    (default 200). include_snippets=false returns a map-only pack. json=true returns the same data as JSON."""
+    """Start here for an unfamiliar task or issue, before grep or reading whole files: ranked starting
+    points, immediate connections, reusable helpers, related tests and tight snippets in one budgeted pack.
+    Prefer this over separate search / impact / tests / reuse / snippet calls until you know where to edit.
+    `query` is accepted as an alias of `task`. files / symbols seed the pack when you already know them.
+    max_lines caps the Markdown reply (default 200). include_snippets=false returns a map-only pack.
+    json=true returns the same data as JSON."""
     from . import brief as B
     text = (task or query or "").strip()
     if not text and not files and not symbols:
@@ -1520,12 +1578,12 @@ def _check_root() -> str | None:
 @tool
 def check(base: str = "", head: str = "", scope: str = "", new_only: bool = False,
           all: bool = False, json: bool = False) -> str:
-    """Use before opening a PR: one pass/fail gate over the overlay and the diff. Lists what changed, which
-    symbols / routes / contracts it affects, and findings (siblings not changed, possible duplicates) marked
-    new in this PR or already on base. Default gate fails only on new findings so pre-existing base issues
-    do not fail the PR; all=true includes already-on-base findings. new_only=true hides the already-on-base
-    rows. json=true returns pure JSON with status, counts and findings. base defaults to the auto-detected
-    base branch; head defaults to the working tree."""
+    """Use at the end of a task, before opening a PR: one pass/fail gate over the overlay and the diff.
+    Lists what changed, which symbols / routes / contracts it affects, and findings (siblings not changed,
+    possible duplicates) marked new in this PR or already on base. Default gate fails only on new findings
+    so pre-existing base issues do not fail the PR; all=true includes already-on-base findings.
+    new_only=true hides the already-on-base rows. json=true returns pure JSON with status, counts and
+    findings. base defaults to the auto-detected base branch; head defaults to the working tree."""
     from . import check as C
     if new_only and all:
         err = "check: new_only and all cannot be used together"
@@ -2192,7 +2250,7 @@ def _aliases() -> dict:
         return {}
 
 
-_CORE_TOOLS = ("brief", "explore", "search", "node", "snippet", "impact", "reaches", "callers", "routes",
+_CORE_TOOLS = ("brief", "check", "explore", "search", "node", "snippet", "impact", "reaches", "callers", "routes",
                 "downstream", "path", "coverage", "index", "graphs", "how")
 
 
@@ -2314,6 +2372,7 @@ def configure(*, dbs: list[str] | None = None, db_dir: str | None = None, graphs
         STATE["graph_entry"] = None
         STATE["graph_name"] = None
         STATE["db"] = str(Path(single_db).resolve())
+        STATE.pop("_usage_repo", None)
         return
     reg = build_registry(dbs=dbs, db_dir=db_dir, config=Path(graphs) if graphs else None,
                          default=default, read_config=bool(graphs))

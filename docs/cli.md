@@ -26,7 +26,8 @@
 | `brief TASK` | Task or issue → budgeted starting-scope pack: starting points, connections, reuse, tests, snippets. `--files`, `--symbols`, `--max-lines`, `--no-snippets`, `--json`. | [brief](#brief) |
 | `check` | Pre-PR pass/fail gate: overlay + diff findings. `--db`, `--base`, `--head`, `--scope`, `--new-only`, `--all`, `--json`. Exit 0 clean, 1 blocking findings, 2 missing DB / usage. | [check](#check) |
 | `node SPEC` | Location, fqn, platforms, attrs, and edges (one site, with a count). | `cg node -h` |
-| `stats` | Project, languages, coverage line, node and edge counts. | `cg stats -h` |
+| `stats` | Project, languages, coverage line, node and edge counts. `--session` (`--usage`) summarizes logged MCP tool calls: totals, per tool, per repo, average latency, bytes, errors. `--since`, `--json`. | `cg stats -h` |
+| `rules` | Write or update a short cg snippet in `AGENTS.md` (default), `CLAUDE.md` or `.cursor/rules/code-graph.mdc`. `--target`, `--all`, `--dry-run`. Does not install git hooks. | [rules](#rules) |
 | `writers SPEC` | Writers of a table, a column, or a stored property (`WRITES_TABLE`, `WRITES_COLUMN`, `WRITES_PROP`). `SPEC` is `table`, `table:X`, `table.column`, `column:table.column`, `Type.prop` or `Class::$prop`. A column lists its column writers, then "table-level writes (columns not recorded)". `--json` rows carry `target_kind` (`table`, `column`, `property`) and `connection`. `--connection NAME` keeps one database connection. | [spec forms](#readers-and-writers-specs) |
 | `readers SPEC` | Readers of a table (`READS_TABLE`, `READS_COLUMN` grouped by column), a column (`READS_COLUMN`), a stored property (`READS_PROP`) or a constant / enum case (`READS_CONST`). Same `SPEC` forms as `writers`, plus `Class::NAME`. Heuristic string matches (`MENTIONS_COLUMN`) come last and are labelled. `--connection NAME` keeps one database connection. | [spec forms](#readers-and-writers-specs) |
 | `siblings SYMBOL` | Hierarchy, the same method on siblings, shared resources, co-callers. | `cg siblings -h` |
@@ -350,6 +351,14 @@ At most `--max-targets` symbols are walked (default 200, `0` for no cap). The te
 | `--max-targets N` | cap on symbols walked (`0`: none) |
 | `--json` | the result object, plus `completeness` |
 | `--min-confidence` | `heuristic` (default), `resolved`, `exact` |
+
+## rules
+
+`cg rules` writes a 6-line snippet that tells an agent to start unfamiliar tasks with `cg brief` (or MCP `brief`) before grepping or reading whole files, to use `cg snippet` / `cg affected` for targeted reads, and to run `cg check` (or MCP `check`) before opening a PR. The block sits between `<!-- code-graph:start -->` and `<!-- code-graph:end -->`. A re-run replaces only that block; other bytes stay.
+
+Default target is `AGENTS.md`. `--target claude` writes `CLAUDE.md`. `--target cursor` writes `.cursor/rules/code-graph.mdc` with an `alwaysApply` header. `--target` repeats. `--all` selects all three. `--dir` is the project root (default `.`). `--dry-run` prints the planned writes and writes nothing. This command does not install git hooks (`cg hooks` remains opt-in).
+
+`cg stats --session` (alias `--usage`) reads the local MCP usage log and does not need `--db`. See [MCP usage log](mcp.md#usage-log).
 
 ## agents
 

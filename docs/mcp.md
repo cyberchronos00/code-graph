@@ -56,8 +56,8 @@ A registry entry may set `tools` (written by `cg install --migrate` from that ho
 |---|---|
 | `how` | which tool answers a plain question, with its arguments (top 1-3) and the CLI command: `how(question="who writes orders.status?")` |
 | `diff_impact` | what a diff of the server's checkout affects: changed symbols, callers, callees, tests, siblings not changed, possible duplicates (`base`, `head`, `siblings`, `siblings_limit`, `overlay`, `duplicates`) |
-| `brief` | start here for a task or issue: budgeted starting points, connections, reuse, tests and snippets (`files`, `symbols`, `max_lines`, `include_snippets`) |
-| `check` | pre-PR pass/fail gate: what the diff changed, what it affects, new findings versus already on base (`base`, `head`, `scope`, `new_only`, `all`, `json`) |
+| `brief` | start here for an unfamiliar task or issue, before grep: budgeted starting points, connections, reuse, tests and snippets (`files`, `symbols`, `max_lines`, `include_snippets`) |
+| `check` | end of task, before opening a PR: pass/fail gate of what the diff changed, what it affects, new findings versus already on base (`base`, `head`, `scope`, `new_only`, `all`, `json`) |
 | `explore` | start here for a broad question: matching symbols' source, entry points, call paths and blast radius, within a token budget |
 | `reaches` | what depends on the targets, grouped by entry classification; `connection` keeps one database connection and an edge on another one shows `conn=<name>` ([connections](cli.md#database-connections)) |
 | `impact` | callers of a method up to entry points; overrides listed apart from callers; a `connections:` line when the method uses a non-default database connection |
@@ -199,11 +199,13 @@ Agent rules: project-scope `cg install` also writes a short "use cg first" rule 
 
 `cg agents install` writes a short cg reading-rules block into `AGENTS.md`, `CLAUDE.md` or `.cursor/rules/cg.mdc`. It previews the change and asks before writing. `--mcp` edits only the `cg` entry in `.cursor/mcp.json` (or `--mcp-file`). `cg agents remove` takes it back out. See `cg agents -h`.
 
+`cg rules` writes a shorter adoption snippet (`brief` at the start of a task, `snippet` / `affected` for targeted reads, `check` before a PR) between `<!-- code-graph:start -->` and `<!-- code-graph:end -->` in `AGENTS.md`, `CLAUDE.md` or `.cursor/rules/code-graph.mdc`. A re-run replaces only that block. See [CLI reference](cli.md#rules).
+
 ## Choosing tools
 
 `CG_MCP_TOOLS` and `cg-mcp --tools` choose which tools are listed. Unset or empty means all of them. Items are separated by commas or spaces:
 
-- `core` is `brief`, `explore`, `search`, `node`, `snippet`, `impact`, `reaches`, `callers`, `routes`, `downstream`, `path`, `coverage`, `index`, `graphs`
+- `core` is `brief`, `check`, `explore`, `search`, `node`, `snippet`, `impact`, `reaches`, `callers`, `routes`, `downstream`, `path`, `coverage`, `index`, `graphs`, `how`
 - a name or an `fnmatch` glob (`plan_*`) adds tools
 - a leading `-` removes them (`all,-plan_*`)
 
@@ -211,7 +213,13 @@ An unknown name is ignored after one warning. If the selection is empty, `cg-mcp
 
 ## Server instructions
 
-The `initialize` result carries short instructions (under 600 characters): use cg before grep or opening files, `search` to find a symbol, `impact` / `reaches` before editing, `snippet` instead of whole files, `brief` for a task start, `graphs` when unsure, and normal search only for what cg reports as not covered. Each core tool's description opens with when to use it. The full reference (stacks, spec forms, per-feature notes) is the resource `cg://guide`.
+The `initialize` result carries short instructions (under 600 characters): start an unfamiliar task with `brief` before grep or opening files, run `check` before opening a PR, `search` to find a symbol, `impact` for what a change affects, `snippet` instead of whole files, `graphs` when unsure, and normal search only for what cg reports as not covered. Each core tool's description opens with when to use it. `brief` is the start-of-task tool; `check` is the end-of-task / pre-PR gate. The full reference (stacks, spec forms, per-feature notes) is the resource `cg://guide`.
+
+## Usage log
+
+Each MCP tool call appends one JSONL line to a local file: UTC timestamp, tool name, repo name when known, `duration_ms`, `result_bytes`, and `ok`. The default path is `<cache root>/usage.jsonl` (`~/.cache/cg/usage.jsonl`, `%LOCALAPPDATA%\cg\usage.jsonl` on Windows, or `$CG_CACHE/usage.jsonl`). `CG_USAGE_LOG` overrides the path. `CG_NO_USAGE_LOG=1` turns logging off. The log stays on this machine; a write failure never fails the MCP call.
+
+`cg stats --session` (`--usage`) summarizes the log: total calls, calls per tool, calls per repo, average latency, total bytes returned, and error count. `--since` keeps rows at or after an ISO 8601 UTC timestamp. `--json` prints the same fields as one object.
 
 ## Suggested agent instructions
 

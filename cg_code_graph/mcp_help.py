@@ -12,11 +12,13 @@ HEADS: dict[str, tuple[str, str]] = {
                "(graph commit vs checkout HEAD, and age). Pass `repo` to other tools to choose one.", 'repos()'),
     "how": ("Use when you do not know which cg tool fits a question: maps a plain question to the exact tool and "
             "arguments (top 1-3).", 'how(question="who writes orders.status?")'),
-    "brief": ("Use first for a task or issue: a budgeted starting-scope pack (starting points, connections, reuse, "
-              "tests, snippets). explore answers \"how does X work\"; brief is the edit-ready pack.",
+    "brief": ("Use first, at the start of an unfamiliar task, before grep or reading whole files: a budgeted "
+              "starting-scope pack (starting points, connections, reuse, tests, snippets). explore answers "
+              "\"how does X work\"; brief is the edit-ready pack.",
               'brief(task="place an order")'),
-    "check": ("Use before opening a PR: one pass/fail gate of what the diff changed, what it affects, and new "
-              "findings versus already on base. verify checks a cg-plan; diff_impact lists review scope.",
+    "check": ("Use last, at the end of a task and before opening a PR: one pass/fail gate of what the diff "
+              "changed, what it affects, and new findings versus already on base. verify checks a cg-plan; "
+              "diff_impact lists review scope.",
               'check(base="origin/main")'),
     "explore": ("Use first for a broad question (\"how does X work\"): source, entry points, call paths and blast "
                 "radius in one call. For one known symbol use node / impact instead.", 'explore(query="refund flow")'),

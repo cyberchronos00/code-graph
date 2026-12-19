@@ -27,10 +27,15 @@ def test_initialize_instructions_and_guide(tmp_path):
 
     instructions, tools, guide = asyncio.run(go())
     assert instructions and len(instructions) <= 600
-    for word in ("before grep", "`search`", "`impact`", "`snippet`", "`graphs`", "not covered", "cg://guide"):
+    for word in ("before grep", "`brief`", "`check`", "`search`", "`impact`", "`snippet`", "`graphs`",
+                 "not covered", "cg://guide"):
         assert word in instructions, word
+    assert instructions.index("`brief`") < instructions.index("`search`")
+    assert "PR" in instructions
     assert "Specs:" in guide and "COVERAGE" in guide
-    assert len(tools) == 15
-    assert "brief" in tools
+    assert len(tools) == 16
+    assert "brief" in tools and "check" in tools
+    assert "before grep" in tools["brief"] or "start of an unfamiliar task" in tools["brief"]
+    assert "before opening a PR" in tools["check"]
     for name, desc in tools.items():
         assert desc.startswith(("Use ", "Start here")), (name, desc[:60])

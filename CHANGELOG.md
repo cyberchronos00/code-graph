@@ -9,7 +9,12 @@ commands, output and the graph schema; such changes are listed under **Changed**
 ## [Unreleased]
 
 ### Added
+- `cg rules`: write or update a short, idempotent agent snippet in `AGENTS.md` (default), `CLAUDE.md` (`--target claude`) and `.cursor/rules/code-graph.mdc` (`--target cursor`). The block sits between `<!-- code-graph:start -->` and `<!-- code-graph:end -->`; a re-run replaces only that block. The snippet tells agents to start unfamiliar tasks with `cg brief` (or MCP `brief`), use `cg snippet` / `cg affected` for targeted reads, and run `cg check` (or MCP `check`) before opening a PR. Git hooks stay opt-in (`cg hooks`).
+- MCP usage log: each MCP tool call appends one JSONL line (UTC timestamp, tool, repo, duration_ms, result_bytes, ok) under the cache root (`usage.jsonl`). Override with `CG_USAGE_LOG`; turn logging off with `CG_NO_USAGE_LOG=1`. A log write failure never fails the MCP call. `cg stats --session` (`--usage`) summarizes total calls, calls per tool, calls per repo, average latency, total bytes returned and error count; `--since` and `--json` are supported.
 - Response checks (#190): Elysia `response:` (inline `t.Object`, per-status map, named `.model()` refs) and Laravel `response()->json([...])` / `JsonResource::toArray()` (`::collection`, `data` wrapping) are stored on the route as `attrs.response.shapes`. PHP Http clients record `->json('a.b')`, `->json()['a']`, `->object()->a`, and a decoded helper result indexed by the caller. TypeScript clients record `res.data.x`, `(await $fetch(...)).x`, destructuring, and members of `T` in `$fetch<T>()` / `axios.get<T>()`. Reads behind `??` / `isset` / `?.` are `coalesce`. `cg api-calls` prints `response keys:`, `cg routes --json` includes the response shape, and `cg link --report` lists `response_missing_key` / `response_case_mismatch` / `response_type`.
+
+### Changed
+- MCP `instructions` and the `brief` / `check` tool descriptions name `brief` as the start of an unfamiliar task (before grep) and `check` as the pre-PR gate. `--tools core` now includes `check`.
 
 ## [0.38.0] - 2026-12-19
 
