@@ -195,6 +195,8 @@ Starter cards are built in this order: `serve --presets FILE` or `viz.presets`; 
 | `CG_NO_UPDATE_CHECK=1` | `cg doctor` does not ask PyPI for a newer release and `cg --version` does not show the cached notice ([CLI reference](cli.md)); also off when `CI` is set |
 | `CG_NO_HOOKS=1` | git hooks installed by `cg hooks` do nothing for that command ([CLI reference](cli.md#hooks)) |
 | `CG_NO_STALE_CHECK=1` | MCP tool replies skip the staleness `index note:` ([MCP server](mcp.md#staleness)) |
+| `CG_USAGE_LOG=PATH` | MCP usage JSONL path (else `<cache root>/usage.jsonl`). [Usage log](mcp.md#usage-log) |
+| `CG_NO_USAGE_LOG=1` | do not append MCP tool calls to the usage log |
 | `CG_CACHE=DIR` | cache root (else `%LOCALAPPDATA%\cg` on Windows, `$XDG_CACHE_HOME/cg`, `~/.cache/cg`). `cg clean` empties it ([clean](cli.md#clean)) |
 | `CG_NODE=PATH` | JavaScript runtime for the TypeScript extractor (Node.js or Bun; a path or a name on PATH); else `node`, then `bun` on PATH ([Installing and updating cg](install.md#javascript-runtime)) |
 | `CG_RUST_SCIP=0`, `CG_C_SCIP=0`, `CG_COMPDB`, `CG_CFAMILY`, … | Rust / C / C++ options ([environment variables](native.md#environment-variables)) |

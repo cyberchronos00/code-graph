@@ -15,6 +15,8 @@
   python -m cg_code_graph.cli search <name> --db ... [--kind route] [--compact]
   python -m cg_code_graph.cli brief <task> --db ... [--files F] [--symbols S] [--max-lines N] [--no-snippets] [--json]
   python -m cg_code_graph.cli check [--db DB] [--base REF] [--head REF] [--scope GLOB] [--new-only|--all] [--json]
+  python -m cg_code_graph.cli rules [--dir ROOT] [--target agents|claude|cursor] [--all] [--dry-run]
+  python -m cg_code_graph.cli stats --session [--since TS] [--json]
   python -m cg_code_graph.cli channels [PATTERN] --db ...   (who can join, which events publish, which client code listens)
   python -m cg_code_graph.cli tests <spec> --db ...          (tests covering a symbol / route / table: direct + transitive)
   python -m cg_code_graph.cli bridges [PATTERN] --db ... [--protocol capacitor] [--unmatched]   (web / native bridge calls)
@@ -664,6 +666,12 @@ def _main(argv=None):
     p.add_argument("--mcp-file", help="MCP config path (default: <dir>/.cursor/mcp.json)")
     p.add_argument("--dry-run", action="store_true", help="print the exact changes and write nothing")
     p.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
+    p = sub.add_parser("rules", help="write or update a short cg snippet in AGENTS.md / CLAUDE.md / .cursor/rules/code-graph.mdc")
+    p.add_argument("--dir", default=".", help="project root (default: current directory)")
+    p.add_argument("--target", action="append", choices=["agents", "claude", "cursor"],
+                   help="which file(s); repeatable (default: AGENTS.md)")
+    p.add_argument("--all", action="store_true", help="AGENTS.md, CLAUDE.md and .cursor/rules/code-graph.mdc")
+    p.add_argument("--dry-run", action="store_true", help="print the planned writes and write nothing")
     _add_install_parser(sub, uninstall=False)
     _add_install_parser(sub, uninstall=True)
     p = sub.add_parser("hooks", help="opt-in: git hooks that refresh the index in the background after commit, checkout and merge")
@@ -690,7 +698,7 @@ def _main(argv=None):
              "writers": "code that writes a table, a column (`table.column`) or a stored property `Type.prop`",
              "readers": "code that reads a table, a column (`table.column`), a stored property `Type.prop` or a constant / enum case `Class::NAME`",
              "impact": "callers of a method up to their entry points (reverse walk), overrides listed apart",
-             "stats": "node / edge counts of a graph DB",
+             "stats": "node / edge counts of a graph DB, or MCP usage with --session",
              "node": "one node's details and its incoming / outgoing edges",
              "downstream": "forward dependencies of a symbol or page (calls, HTTP, routes, services, tables)",
              "api-calls": "client HTTP calls with call sites, request keys and the matched route"}
@@ -702,8 +710,12 @@ def _main(argv=None):
             p.add_argument("spec", help="all | unmatched | a substring | a * glob ('GET /v1/*/orders*', '*useOrders*')")
         elif name != "stats":
             p.add_argument("spec")
-        p.add_argument("--db", required=True)
+        p.add_argument("--db", required=(name != "stats"))
         p.add_argument("--json", action="store_true")
+        if name == "stats":
+            p.add_argument("--session", "--usage", action="store_true", dest="session",
+                           help="summarize logged MCP tool usage (no graph DB)")
+            p.add_argument("--since", help="only usage rows at or after this UTC timestamp (ISO 8601)")
         p.add_argument("--min-confidence", default="heuristic", choices=["heuristic", "resolved", "exact"])
         p.add_argument("--no-paths", action="store_true")
         if name in OVERLAY_CMDS:
@@ -894,6 +906,17 @@ def _main(argv=None):
         from . import agents as AG
         return AG.run(a.action, root=a.dir, targets=a.target, all_targets=a.all, mcp=a.mcp,
                       mcp_file=a.mcp_file, dry_run=a.dry_run, assume_yes=a.yes)
+    if a.cmd == "rules":
+        from . import repo_rules as RR
+        return RR.run(root=a.dir, targets=a.target, all_targets=a.all, dry_run=a.dry_run)
+    if a.cmd == "stats" and getattr(a, "session", False):
+        from . import usage as U
+        if a.since and U._parse_ts(a.since) is None:
+            print(f"cg stats: --since must be an ISO 8601 timestamp, got {a.since!r}", file=sys.stderr)
+            return 2
+        doc = U.summarize(since=a.since)
+        print(json.dumps(doc, indent=1) if a.json else U.render(doc))
+        return 0
     if a.cmd in ("install", "uninstall"):
         from .mcp_install import run as run_install
         registry = bool(getattr(a, "registry", False))
@@ -962,6 +985,9 @@ def _main(argv=None):
         except ValueError as ex:
             print(f"cg {a.cmd}: {ex}", file=sys.stderr)
             return 2
+    if a.cmd == "stats" and not a.db:
+        print("cg stats: --db is required unless --session", file=sys.stderr)
+        return 2
     st = GraphStore(a.db)
     if a.cmd == "platforms":
         from . import platforms as PF

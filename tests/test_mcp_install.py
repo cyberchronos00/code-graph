@@ -376,7 +376,7 @@ def test_tool_allowlist(capsys):
     from cg_code_graph import mcp_server as M
     before = [t.name for t in asyncio.run(M.server.list_tools())]
     assert "explore" in before and "affected" in before
-    core = {"brief", "explore", "search", "node", "snippet", "impact", "reaches", "callers", "routes",
+    core = {"brief", "check", "explore", "search", "node", "snippet", "impact", "reaches", "callers", "routes",
             "downstream", "path", "coverage", "index", "graphs", "how"}
     try:
         assert M.apply_tool_allowlist("core") == [n for n in before if n in core]
