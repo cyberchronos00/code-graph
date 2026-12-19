@@ -156,6 +156,7 @@ def test_unknown_symbol_lists_close_matches(mcp):
 
 def test_read_tools_take_the_overlay(mcp, monkeypatch):
     M, r = mcp
+    monkeypatch.setenv("CG_NO_AUTO_REFRESH", "1")   # the base graph must stay as indexed here
     (r / "app/Services/Refund.php").write_text(H + "class Refund\n{\n    public function issue(OrderService $s)\n    {\n"
                                                    "        return $s->place(2);\n    }\n}\n")
     txt, sc = _call(M, "search", {"name": "Refund"})

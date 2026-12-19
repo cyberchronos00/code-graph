@@ -8,6 +8,11 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-19
+
+### Fixed
+- Two MCP tests now account for the automatic refresh from #145: the overlay test turns it off, and the freshness test checks both the disabled and the default behaviour.
+
 ### Added
 - Prebuilt graphs for cloud agents and CI: `cg pack` writes a gzip tar of the graph DB with commit SHA, schema version, `cg` version, optional `.cg-head`, and a SHA-256 sidecar. `cg fetch` restores from a local path or `file://` URL, an HTTP/HTTPS URL (`--auth-env` names the bearer-token variable), or a GitHub Actions artifact / Release asset via `gh`. Restore checks the checksum, schema, and a non-zero node count, then replaces `--db` atomically. `--refresh` runs incremental catch-up; `--fallback-index` runs `cg index` when no bundle is available.
 - Keep indexes fresh (#145): opt-in `cg hooks` writes a marked block (`# code-graph:start` / `# code-graph:end`) into `post-commit`, `post-checkout` and `post-merge`. Those hooks identify changed files and start an incremental background refresh; they never block git and never fail a commit, checkout or merge. An explicitly opt-in `pre-push` hook (`--with-check` or `--hooks pre-push`, off by default) runs `cg check` and may fail the push. Install and uninstall chain with existing hooks and remove only the cg-owned block.

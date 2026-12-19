@@ -131,7 +131,8 @@ def test_ten_graphs_one_tool_set_and_resolution(mcp, tmp_path, monkeypatch):
     assert "graphs" in kept and "attack_surface" not in kept
 
 
-def test_freshness_follows_head(mcp, tmp_path):
+def test_freshness_follows_head(mcp, tmp_path, monkeypatch):
+    monkeypatch.setenv("CG_NO_AUTO_REFRESH", "1")   # without auto refresh, a moved HEAD shows as stale
     if shutil.which("git") is None:
         pytest.skip("git is not installed")
     repo = tmp_path / "repo"
@@ -152,6 +153,8 @@ def test_freshness_follows_head(mcp, tmp_path):
     assert _git(repo, "add", "a.py").returncode == 0
     assert _git(repo, "commit", "-m", "edit").returncode == 0
     assert "freshness: stale" in mcp.graphs()
+    monkeypatch.delenv("CG_NO_AUTO_REFRESH")
+    assert "freshness: fresh" in mcp.graphs()   # default: the small change is refreshed before answering
 
 
 def test_migrate_dry_run_and_apply(tmp_path, monkeypatch, capsys):
