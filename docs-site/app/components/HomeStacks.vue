@@ -68,7 +68,7 @@ const stacks = [
   },
   {
     title: 'Go',
-    detail: 'packages / modules, methods, implicit interfaces',
+    detail: 'net/http, Gin, Echo, Chi',
     icons: [
       { name: 'i-simple-icons-go', label: 'Go' }
     ]

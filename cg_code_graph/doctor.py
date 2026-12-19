@@ -39,7 +39,7 @@ PIP_NAMES = {"tree_sitter": "tree-sitter", "tree_sitter_rust": "tree-sitter-rust
 PLUGIN_PACKAGES = {"python": ("python", "pyweb", "django"), "typescript": ("ts", "tsweb", "nuxt", "nest", "nextjs", "express"),
                    "php": ("php", "laravel"), "dart": ("dart", "flutter"), "rust": ("rust", "native", "scip"),
                    "c_cpp": ("cfamily", "native", "scip"), "kotlin": ("kotlin", "scip"), "java": ("java",),
-                   "swift": ("swift",), "go": ("go", "native", "scip")}
+                   "swift": ("swift",), "go": ("go", "goweb", "native", "scip")}
 
 
 def _script_dirs() -> list[str]:

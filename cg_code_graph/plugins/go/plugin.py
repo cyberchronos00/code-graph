@@ -136,6 +136,7 @@ class GFile:
         self.imports: dict[str, str] = {}     # alias -> import path
         self.dots: list[str] = []
         self.locals: dict[str, dict[str, str]] = defaultdict(dict)  # owner id -> name -> type
+        self.test = rel.endswith("_test.go")
 
 
 class GoPlugin(LanguagePlugin):
@@ -201,8 +202,10 @@ class GoPlugin(LanguagePlugin):
             self._collect_refs(gf)
         self._resolve_calls()
         self._interfaces()
+        self._mark_tests()
         self.file_report = {"seen": [gf.rel for gf in gfiles] + failed, "parse_failed": failed, "syntax_errors": errs}
         mode = self._exact(project, files)
+        self.program = self
         st = dict(self.st)
         st.update({"mode": mode, "files": len(gfiles), "declarations": len(self.decls),
                    "seconds": round(time.time() - t0, 2),
@@ -236,9 +239,15 @@ class GoPlugin(LanguagePlugin):
         self.st["scip"] = info
         return mode
 
+    def _test_attrs(self, gf: GFile, extra: dict | None = None) -> dict:
+        attrs = dict(extra or {})
+        if gf.test:
+            attrs["test"] = True
+        return attrs
+
     def _file_node(self, gf: GFile) -> str:
         fid = self.b.add_node("file", f"go:{gf.rel}", name=gf.rel, file=gf.rel, line=1, lang="go",
-                              module=gf.pkg_path or None)
+                              module=gf.pkg_path or None, attrs=self._test_attrs(gf) or None)
         if gf.pkg_path:
             pid = self.b.add_node("package", gf.pkg_path, name=gf.package or gf.pkg_path.rsplit("/", 1)[-1],
                                   fqn=gf.pkg_path, file=gf.rel, line=1, lang="go", module=gf.pkg_path)
@@ -399,7 +408,7 @@ class GoPlugin(LanguagePlugin):
         if recv:
             attrs["receiver"] = ("*" if recv[1] else "") + recv[0]
         self.b.add_node(d.kind, d.fqn, name=name, fqn=d.fqn, file=gf.rel, line=line, end_line=end,
-                        lang="go", module=pkg, attrs=attrs, entry_kind=entry)
+                        lang="go", module=pkg, attrs=self._test_attrs(gf, attrs), entry_kind=entry)
         if pkg:
             self.b.add_edge(f"package:{pkg}", d.id, "CONTAINS", gf.rel, line, EXACT)
         if recv:
@@ -421,7 +430,7 @@ class GoPlugin(LanguagePlugin):
         self._add(d)
         self.types[d.fqn] = d
         self.b.add_node("class", d.fqn, name=name, fqn=d.fqn, file=gf.rel, line=line, end_line=end,
-                        lang="go", module=pkg, attrs={"go_kind": go_kind})
+                        lang="go", module=pkg, attrs=self._test_attrs(gf, {"go_kind": go_kind}))
         if pkg:
             self.b.add_edge(f"package:{pkg}", d.id, "CONTAINS", gf.rel, line, EXACT)
         if body is None:
@@ -446,7 +455,8 @@ class GoPlugin(LanguagePlugin):
                     self._add(md)
                     self.methods[d.fqn][mname].append(md)
                     self.b.add_node("method", md.fqn, name=mname, fqn=md.fqn, file=gf.rel, line=md.line,
-                                    end_line=md.end, lang="go", module=pkg, attrs={"go_kind": "interface_method"})
+                                    end_line=md.end, lang="go", module=pkg,
+                                    attrs=self._test_attrs(gf, {"go_kind": "interface_method"}))
                     self.b.add_edge(d.id, md.id, "CONTAINS", gf.rel, md.line, EXACT)
                 elif ch.type in ("type_identifier", "qualified_type", "type_elem"):
                     # embedded interface
@@ -474,7 +484,7 @@ class GoPlugin(LanguagePlugin):
                 owner.embedded.append(ty_clean)
             self.b.add_node("field", f"{owner.fqn}.{nm}", name=nm, fqn=f"{owner.fqn}.{nm}",
                             file=gf.rel, line=fd.start_point[0] + 1, lang="go", module=owner.pkg,
-                            attrs={"embedded": True} if embedded else {})
+                            attrs=self._test_attrs(gf, {"embedded": True} if embedded else {}))
             self.b.add_edge(owner.id, fid, "CONTAINS", gf.rel, fd.start_point[0] + 1, EXACT)
 
     def _value_spec(self, spec, gf: GFile, kind: str) -> None:
@@ -490,7 +500,7 @@ class GoPlugin(LanguagePlugin):
                      spec.end_point[0] + 1, pkg)
             self._add(d)
             self.b.add_node(kind, nid_key, name=name, fqn=nid_key, file=gf.rel, line=d.line,
-                            lang="go", module=pkg)
+                            lang="go", module=pkg, attrs=self._test_attrs(gf) or None)
             if pkg:
                 self.b.add_edge(f"package:{pkg}", d.id, "CONTAINS", gf.rel, d.line, EXACT)
 
@@ -892,3 +902,25 @@ class GoPlugin(LanguagePlugin):
             hits = [m for m in mods if pkg == m or pkg.startswith(m + "/")]
             return max(hits, key=len) if hits else pkg
         return mod_of(a) == mod_of(b)
+
+    def _mark_tests(self) -> None:
+        """`TestX(t *testing.T)` in `*_test.go` is a test entry. Helpers in those files stay `attrs.test`."""
+        for d in self.decls.values():
+            gf = self._gf.get(d.file)
+            if gf is None or not gf.test or d.kind not in ("function", "method"):
+                continue
+            if d.name == "TestMain" or not d.name.startswith("Test") or len(d.name) < 5:
+                continue
+            if not d.name[4].isupper():
+                continue
+            if d.kind == "function":
+                if not any(v.lstrip("*") in ("T", "testing.T") for v in d.types.values()):
+                    continue
+            # testify suite methods are `func (s *Suite) TestX()` with no `*testing.T` parameter
+            n = self.b.nodes.get(d.id)
+            if n is None:
+                continue
+            n.entry_kind = "test"
+            n.attrs["test"] = True
+            n.attrs["framework"] = "go test"
+            self.st["test_cases"] = self.st.get("test_cases", 0) + 1
