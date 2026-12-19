@@ -680,6 +680,11 @@ def _main(argv=None):
     p.add_argument("--db", help="graph DB (required for install); stored as an absolute path")
     p.add_argument("--dry-run", action="store_true", help="print the exact changes and write nothing")
     p.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
+    p.add_argument("--with-check", action="store_true",
+                   help="also install an opt-in pre-push hook that runs cg check (off by default)")
+    p.add_argument("--hooks", dest="hook_names",
+                   help="comma-separated hooks to install (default: post-commit,post-checkout,post-merge). "
+                        "Include pre-push to opt in to cg check before a push")
     p = sub.add_parser("refresh", help="re-index ROOT into DB when sources changed; coalesce concurrent runs")
     p.add_argument("root")
     p.add_argument("--db", required=True)
@@ -930,7 +935,8 @@ def _main(argv=None):
                            rules=a.rules)
     if a.cmd == "hooks":
         from . import hooks as HK
-        return HK.run(a.action, root=a.dir, db=a.db, dry_run=a.dry_run, assume_yes=a.yes)
+        return HK.run(a.action, root=a.dir, db=a.db, dry_run=a.dry_run, assume_yes=a.yes,
+                      with_check=a.with_check, hook_names=a.hook_names)
     if a.cmd == "refresh":
         from . import hooks as HK
         return HK.refresh(a.root, a.db, name=a.name, quiet=a.quiet)

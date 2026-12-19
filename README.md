@@ -69,6 +69,7 @@ Go and others: import a SCIP index with `cg index --scip FILE`. Run `cg doctor` 
 - `cg verify --issue 42 --md`: checks the issue's `cg-plan` block against the PR (done / missing / untested / violated per item, tests, scope creep); `--draft` proposes a block.
 - `cg check`: one pre-PR pass/fail gate (exit 0 / 1 / 2) over the overlay and the diff: what changed, which symbols / routes / contracts it affects, and new findings versus `[already on base]`. Default gate fails only on new findings; `--all` includes pre-existing ones. `--json` is structured pass/fail.
 - `cg rules`: write a short `AGENTS.md` / `CLAUDE.md` / `.cursor/rules/code-graph.mdc` snippet so agents start with `cg brief` and finish with `cg check`. Re-runs replace only the marked block.
+- Keep the index fresh: opt-in `cg hooks install --db out/graph.db` refreshes in the background after commit, checkout and merge; `cg hooks install --with-check` also runs `cg check` before push. `cg watch . --db out/graph.db` re-indexes on save. See [CLI](docs/cli.md#hooks).
 - `cg diff-impact origin/main HEAD`: the review scope of a diff from a prebuilt graph: changed symbols, their callers, callees and tests, one `path:line` per hit.
 - `cg stale --older-than 6m`: the oldest code by last real change, labelled likely stable, likely left behind or likely unused ([stale](docs/stale.md)).
 - Across repos: `cg link` matches client HTTP calls (frontends and Laravel / Guzzle backends) to server routes, and checks request keys (Laravel FormRequest, Elysia schemas, Nuxt / TypeScript bodies).

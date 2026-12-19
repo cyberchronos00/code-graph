@@ -13,7 +13,8 @@ BEGIN = hooks.BEGIN
 
 
 def _git(repo, *args, env=None, timeout=20):
-    cmd = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args]
+    cmd = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+           "-c", "commit.gpgsign=false", *args]
     return subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=timeout)
 
 
@@ -350,7 +351,7 @@ def test_pending_request_is_not_lost(tmp_path, monkeypatch):
     pending = Path(str(db) + ".refresh.pending")
     calls = []
 
-    def fake_once(root, db_, name, quiet, out):
+    def fake_once(root, db_, name, quiet, out, **_kw):
         calls.append(1)
         if len(calls) == 1:
             pending.touch()            # what a concurrent `cg refresh` does before it fails the lock
@@ -365,7 +366,7 @@ def test_pending_request_is_not_lost(tmp_path, monkeypatch):
 def test_lock_is_released_after_an_error(tmp_path, monkeypatch):
     db = tmp_path / "graph.db"
 
-    def boom(*a):
+    def boom(*a, **_kw):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(hooks, "_refresh_once", boom)
@@ -492,3 +493,131 @@ def test_outdated_codegraph_no_hooks_block_is_rewritten(tmp_path, monkeypatch):
     assert "CODEGRAPH_NO_HOOKS" not in rewritten
     assert '${CG_NO_HOOKS:-}' in rewritten
     assert hooks.outdated_names(repo) == []
+    assert hooks.BEGIN in rewritten
+    assert hooks.OLD_BEGIN not in rewritten
+
+
+def test_default_install_does_not_write_pre_push(tmp_path):
+    repo = tmp_path / "repo"
+    _init(repo)
+    rc = hooks.run("install", root=str(repo), db=str(tmp_path / "graph.db"), assume_yes=True,
+                   out=lambda *a: None)
+    assert rc == 0
+    hdir = _hooks(repo)
+    assert not (hdir / "pre-push").exists()
+    for name in hooks.HOOKS:
+        text = (hdir / name).read_text(encoding="utf-8")
+        assert hooks.BEGIN in text
+        assert hooks.END in text
+        assert "refresh" in text
+    status = []
+    hooks.run("status", root=str(repo), out=status.append)
+    joined = "\n".join(status)
+    assert "pre-push: not installed" in joined
+
+
+def test_with_check_installs_pre_push_and_uninstall_keeps_user_hook(tmp_path):
+    repo = tmp_path / "repo"
+    _init(repo)
+    hdir = _hooks(repo)
+    orig = b"#!/bin/sh\necho USER-PUSH >> \"$CG_MARK\"\nexit 0\n"
+    hook = hdir / "pre-push"
+    hook.write_bytes(orig)
+    os.chmod(hook, 0o755)
+    db = tmp_path / "graph.db"
+    rc = hooks.run("install", root=str(repo), db=str(db), assume_yes=True, with_check=True,
+                   out=lambda *a: None)
+    assert rc == 0
+    text = hook.read_bytes()
+    assert hooks.BEGIN.encode() in text
+    rest = text.split(hooks.END.encode() + b"\n", 1)[1]
+    assert rest == b"echo USER-PUSH >> \"$CG_MARK\"\nexit 0\n"
+    body = text.decode("utf-8")
+    assert "cg check" in body or "check --db" in body
+    assert "refresh" not in body.split(hooks.END, 1)[0]
+    rc = hooks.run("uninstall", root=str(repo), assume_yes=True, out=lambda *a: None)
+    assert rc == 0
+    assert hook.read_bytes() == orig
+
+
+def test_hooks_pre_push_flag_installs_only_that_hook(tmp_path):
+    repo = tmp_path / "repo"
+    _init(repo)
+    rc = hooks.run("install", root=str(repo), db=str(tmp_path / "graph.db"), assume_yes=True,
+                   hook_names="pre-push", out=lambda *a: None)
+    assert rc == 0
+    hdir = _hooks(repo)
+    assert (hdir / "pre-push").is_file()
+    for name in hooks.HOOKS:
+        assert not (hdir / name).exists()
+
+
+def test_pre_push_check_can_fail_the_hook(tmp_path):
+    repo = tmp_path / "repo"
+    _init(repo)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    cg = bindir / "cg"
+    cg.write_text("#!/bin/sh\necho CHECK-RAN\nexit 1\n", encoding="utf-8")
+    os.chmod(cg, 0o755)
+    py = bindir / "python"
+    py.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    os.chmod(py, 0o755)
+    hooks.run("install", root=str(repo), db=str(tmp_path / "graph.db"), assume_yes=True,
+              with_check=True, interpreter=str(py), out=lambda *a: None)
+    env = os.environ.copy()
+    env["PATH"] = str(bindir) + os.pathsep + "/usr/bin:/bin"
+    env.pop("CG_NO_HOOKS", None)
+    proc = subprocess.run(["sh", str(_hooks(repo) / "pre-push")], capture_output=True, text=True,
+                          env=env, timeout=20, input="")
+    assert proc.returncode != 0
+    assert "CHECK-RAN" in proc.stdout
+
+
+def test_refresh_hooks_never_fail_git_when_cg_errors(tmp_path):
+    repo = tmp_path / "repo"
+    _init(repo)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    cg = bindir / "cg"
+    cg.write_text("#!/bin/sh\necho boom >&2\nexit 1\n", encoding="utf-8")
+    os.chmod(cg, 0o755)
+    py = bindir / "python"
+    py.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    os.chmod(py, 0o755)
+    hooks.run("install", root=str(repo), db=str(tmp_path / "graph.db"), assume_yes=True,
+              interpreter=str(py), out=lambda *a: None)
+    env = os.environ.copy()
+    env["PATH"] = str(bindir) + os.pathsep + os.environ.get("PATH", "")
+    commit = _git(repo, "commit", "--allow-empty", "-m", "empty", env=env)
+    assert commit.returncode == 0, commit.stderr
+    branch = _git(repo, "checkout", "-b", "feature", env=env)
+    assert branch.returncode == 0, branch.stderr
+    (repo / "a.py").write_text("def hello():\n    return 8\n", encoding="utf-8")
+    _git(repo, "add", "a.py", env=env)
+    made = _git(repo, "commit", "-m", "edit", env=env)
+    assert made.returncode == 0, made.stderr
+    _git(repo, "checkout", "main", env=env)
+    merged = _git(repo, "merge", "feature", "-m", "merge", env=env)
+    assert merged.returncode == 0, merged.stderr
+
+
+def test_incremental_refresh_updates_one_changed_file(tmp_path):
+    repo = tmp_path / "repo"
+    _init(repo)
+    db = tmp_path / "graph.db"
+    assert hooks.refresh(str(repo), str(db), quiet=True) == 0
+    (repo / "a.py").write_text("def hello():\n    return 1\n\ndef extra():\n    return 3\n", encoding="utf-8")
+    lines = []
+    assert hooks.refresh(str(repo), str(db), out=lines.append) == 0
+    assert lines and lines[0].startswith("refreshed:")
+    assert "1 file" in lines[0]
+    log = Path(str(db) + ".refresh.log").read_text(encoding="utf-8")
+    assert "incremental 1" in log
+    store = GraphStore(db)
+    try:
+        names = {r["name"] for r in store.db.execute("select name from nodes")}
+    finally:
+        store.db.close()
+    assert "extra" in names
+    assert "world" in names
