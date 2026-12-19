@@ -49,11 +49,12 @@ from .plugins.kotlin.plugin import KotlinPlugin
 from .plugins.java.plugin import JavaPlugin
 from .plugins.swift.plugin import SwiftPlugin
 from .plugins.go.plugin import GoPlugin
+from .plugins.goweb.plugin import GoWebPlugin
 
 LANGUAGE_PLUGINS = [PhpPlugin(), TypeScriptPlugin(), PythonPlugin(), DartPlugin(), RustPlugin(), CFamilyPlugin(),
                     KotlinPlugin(), JavaPlugin(), SwiftPlugin(), GoPlugin(),
                     *SCIP_PLUGINS]
-FRAMEWORK_PLUGINS = [LaravelPlugin(), NuxtPlugin(), DjangoPlugin(), FastAPIPlugin(), FlaskPlugin(), FlutterPlugin(), NestPlugin(), NextPlugin(), ExpressPlugin(), AstroPlugin()]
+FRAMEWORK_PLUGINS = [LaravelPlugin(), NuxtPlugin(), DjangoPlugin(), FastAPIPlugin(), FlaskPlugin(), FlutterPlugin(), NestPlugin(), NextPlugin(), ExpressPlugin(), AstroPlugin(), GoWebPlugin()]
 
 
 def _crash_site(ex: BaseException) -> str | None:
@@ -115,7 +116,11 @@ def setup(project: Project) -> dict:
     fws = [f for f in all_fws if (f in detected or f.name in add) and f.name not in remove]
     found = {f.name: "detected" for f in detected}
     for k in (project.detected.get("frameworks") or {}):        # sub-frameworks with a preset (DRF, django-ninja)
+        raw = k
         k = presets.FRAMEWORK_ALIASES.get(k, k)
+        if raw in ("chi", "gin", "echo", "net/http"):
+            found.setdefault(raw, "detected")
+            continue
         if k in presets.frameworks() and k not in FRAMEWORK_PLUGIN_NAMES:
             found.setdefault(k, "detected")
     names = {k: v for k, v in found.items() if k not in remove}
@@ -127,6 +132,12 @@ def setup(project: Project) -> dict:
         if "express" in names and "express" not in det_fw:
             names.pop("express")
         names.setdefault("elysia", "detected")
+    # Coverage names the Go server (`chi` / `gin` / `echo` / `net/http`); the preset is `goweb`.
+    go_servers = [k for k in ("chi", "gin", "echo", "net/http") if k in det_fw]
+    if go_servers and "goweb" in names:
+        names.pop("goweb")
+        for k in go_servers:
+            names.setdefault(k, "detected")
     applied = presets.select([lp.name for lp in langs], list(names))
     project.options["presets"] = applied
     return {"language_plugins": langs, "framework_plugins": fws, "languages": [lp.name for lp in langs],

@@ -109,6 +109,7 @@ entry tagging. An app a TypeScript test builds for itself (`express()` inside `*
 | Python | pytest `test_*` and `Test*` methods (inherited too); unittest / Django / DRF `test*` methods. Files: `test_*.py`, `*_test.py`, Django `tests.py`, `conftest.py`, `tests/` / `test/`, `testpaths`, `pytest_plugins`. `python_files` / `python_classes` / `python_functions` / `testpaths` come from `pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg` |
 | Swift | Swift Testing `@Test` (one node per declaration, `(parameterized)` when it has arguments); XCTest `test*` instance methods on an `XCTestCase` subclass. Files under `Tests/`, `*Tests/`, `*UITests/`, `*Tests.swift`, or any file that imports `XCTest` or `Testing` |
 | Kotlin | `@Test`, `@ParameterizedTest`, `@RepeatedTest`, `@TestFactory`, `@TestTemplate` in `src/test`, `src/androidTest`, `*Test` source sets, `*Test.kt`. Framework from imports: `junit5`, `junit4`, `kotlin-test`, `testng`, `kotest` |
+| Go | `TestX(t *testing.T)` in `*_test.go`, `t.Run` subtests, testify suite methods. Framework label `go test` |
 
 Swift Testing keeps the display name (`@Test("sums items")`), `.tags`, and the `.disabled` /
 `.enabled` / `.bug` / `.timeLimit` / `.serialized` traits on the node. `@Suite` types, nested

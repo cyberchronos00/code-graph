@@ -59,9 +59,9 @@ dependents: 18 nodes  (code: 6, entry points: 9, other: 3)
 | ![Java](https://img.shields.io/badge/Java-ED8B00?logo=openjdk&logoColor=white) | Spring (routes, guards, beans, tables, clients) | heuristic; exact with scip-java (opt-in) | [Java](https://code-graph.cyberchronos00.workers.dev/docs/java) |
 | ![Swift](https://img.shields.io/badge/Swift-F05138?logo=swift&logoColor=white) | iOS / SwiftPM | heuristic; exact with the Swift index store (opt-in) | [Swift](https://code-graph.cyberchronos00.workers.dev/docs/swift) |
 | ![Rust](https://img.shields.io/badge/Rust-000000?logo=rust&logoColor=white) ![C](https://img.shields.io/badge/C-A8B9CC?logo=c&logoColor=black) ![C++](https://img.shields.io/badge/C++-00599C?logo=cplusplus&logoColor=white) | crates / modules, entry points, FFI, `#[cfg]` / `#if` gates | heuristic; exact with rust-analyzer / scip-clang | [Rust, C and C++](https://code-graph.cyberchronos00.workers.dev/docs/native) |
-| ![Go](https://img.shields.io/badge/Go-00ADD8?logo=go&logoColor=white) | packages / modules, methods, implicit interfaces | heuristic; exact with scip-go | [Go](https://code-graph.cyberchronos00.workers.dev/docs/go) |
+| ![Go](https://img.shields.io/badge/Go-00ADD8?logo=go&logoColor=white) | net/http, Gin, Echo, Chi (routes, guards, GORM / sqlc tables, cobra / cron, httptest) | heuristic; exact with scip-go | [Go](https://code-graph.cyberchronos00.workers.dev/docs/go) |
 
-Other languages: import a SCIP index with `cg index --scip FILE`. Run `cg doctor` to see exact / heuristic per language on your machine.
+Go web facts (net/http, Gin, Echo, Chi) are in [Go](https://code-graph.cyberchronos00.workers.dev/docs/go). Other languages: import a SCIP index with `cg index --scip FILE`. Run `cg doctor` to see exact / heuristic per language on your machine.
 
 ## What you get
 

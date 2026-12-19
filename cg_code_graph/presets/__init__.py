@@ -19,7 +19,7 @@ LANGUAGE_ORDER = ("php", "typescript", "python", "dart", "rust", "c_cpp", "kotli
 # framework spellings accepted in .cg.yaml `frameworks.add/remove` -> framework plugin / preset name
 FRAMEWORK_ALIASES = {"nestjs": "nest", "next": "nextjs", "next.js": "nextjs", "koa": "express", "fastify": "express",
                      "hono": "express", "elysia": "express", "starlette": "fastapi", "drf": "djangorestframework",
-                     "ninja": "django-ninja"}
+                     "ninja": "django-ninja", "chi": "goweb", "gin": "goweb", "echo": "goweb", "net/http": "goweb"}
 
 
 class PresetError(ValueError):

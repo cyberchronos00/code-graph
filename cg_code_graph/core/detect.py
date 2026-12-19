@@ -89,11 +89,68 @@ def detect(root: Path) -> dict:
         langs.setdefault("typescript", ["package.json:typescript"])
     if _spring_build(root):
         fw["spring"] = {}
+    fw.update(_go_frameworks(root))
     _file_languages(root, langs, fw)
     out = {"languages": langs, "frameworks": fw}
     if "swift" in langs:
         out["modes"] = {"swift": _swift_mode(root)}
     return out
+
+
+_GO_FW = (
+    ("github.com/gin-gonic/gin", "gin"),
+    ("github.com/labstack/echo", "echo"),
+    ("github.com/go-chi/chi", "chi"),
+)
+
+
+def _go_frameworks(root: Path) -> dict:
+    """Gin / Echo / Chi from go.mod; otherwise net/http when a Go source imports it.
+
+    The root go.mod and one directory down. A named server wins over the net/http fallback so
+    `cg coverage` on `examples/bookstore-go` reports `frameworks: chi`.
+    """
+    found: dict[str, dict] = {}
+    mods: list[Path] = []
+    if (root / "go.mod").is_file():
+        mods.append(root / "go.mod")
+    try:
+        for child in root.iterdir():
+            if child.is_dir() and (child / "go.mod").is_file():
+                mods.append(child / "go.mod")
+    except OSError:
+        pass
+    blob = ""
+    for p in mods:
+        try:
+            blob += p.read_text(encoding="utf-8", errors="replace") + "\n"
+        except OSError:
+            continue
+    for needle, name in _GO_FW:
+        if needle in blob:
+            found[name] = {}
+    if found or not mods:
+        return found
+    # net/http fallback: a .go file under the root (skip vendor) imports net/http
+    skip = skip_dirs("common") | skip_dirs("go")
+    n = 0
+    for dp, dn, fn in os.walk(root):
+        dn[:] = [d for d in dn if d not in skip and not d.startswith(".")]
+        for name in fn:
+            if not name.endswith(".go"):
+                continue
+            n += 1
+            if n > 400:
+                return found
+            try:
+                text = (Path(dp) / name).read_text(encoding="utf-8", errors="replace")[:8000]
+            except OSError:
+                continue
+            if re.search(r'(?m)^\s*import\s+\(\s*(?:[^)]*\n)*?\s*"net/http"', text) or re.search(
+                    r'(?m)^\s*import\s+"net/http"', text):
+                found["net/http"] = {}
+                return found
+    return found
 
 
 def _spring_build(root: Path) -> bool:

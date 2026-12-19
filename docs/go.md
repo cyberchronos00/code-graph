@@ -2,7 +2,7 @@
 
 What `.go` adds beyond [Install](install.md), [CLI specs](cli.md#query-targets-specs), and [Graph schema](schema.md): the heuristic syntax layer, scip-go exact mode, and the ids those pages do not spell out. Toolchain fit: `cg doctor`. Why a file stayed heuristic: `cg coverage`.
 
-Web frameworks, GORM / sqlc, Go tests, and `examples/bookstore-go` land in a later change.
+Web frameworks (net/http, Gin, Echo, Chi), GORM / sqlc tables, Wire / fx `BOUND_TO`, cobra / cron entry points, HTTP clients, Go tests, and `examples/bookstore-go` are below.
 
 ## Modes
 
@@ -70,3 +70,52 @@ Definitions and references map onto the ids in [What is extracted](#what-is-extr
 | `CG_GO_SCIP_FILE` | a prebuilt scip-go index |
 | `CG_SCIP_GO` | `scip-go` binary when it is not on `PATH` |
 | `CG_GO` | `go` binary when it is not on `PATH` |
+
+## Web frameworks
+
+`cg_code_graph/plugins/goweb/` reads the Go syntax trees after the language plugin. Detection from `go.mod` (project root or one directory down) names `chi`, `gin`, `echo`, or `net/http` when none of those is present. `presets/goweb.yaml` supplies the auth guard list. `cg coverage` reports the server name (`frameworks: chi`) and `presets: common, go, goweb`.
+
+| fact | what is recorded |
+|---|---|
+| Routes | net/http `HandleFunc` / `Handle` on `http` or a `ServeMux`, including Go 1.22 patterns (`"GET /api/books/{id}"`, `{rest...}`) and `http.StripPrefix` mounts. Gin `GET` / `POST` / `PUT` / `PATCH` / `DELETE` / `Any` / `Handle` and `Group`. Echo the same verbs plus `Group`. Chi `Get` and the other verbs, `Route`, `Group`, `With`, `Mount`. `:id` becomes `{id}`; `*path` and `{rest...}` become catch-all `{path*}` / `{rest*}`. Handlers may be functions, method values (`h.GetBook`), closures, or `http.HandlerFunc(...)` |
+| Guards | Middleware on `Use`, `With`, and group arguments. Names on the goweb auth list, or matching the auth pattern, mark the route as guarded. `cg routes` prints `NO AUTH` when none apply |
+| DI | `wire.Build(...)` and `fx.Provide(...)` emit `BOUND_TO` when an interface parameter is filled by a concrete provider |
+| Tables | GORM model structs: table from `TableName()`, else GORM snake_case plural. `Create` / `Save` / `Delete` / `First` / `Find` / `Updates` / `Update` / `Model(&X{})` / `Table("x")` are `READS_TABLE` / `WRITES_TABLE`. sqlc: `sqlc.yaml` plus the query files (`-- name: GetBook :one` and the SQL). Generated `*.sql.go` carries the `Code generated` banner, so table edges come from the SQL |
+| Entry points | `&cobra.Command{Use: ..., RunE: ...}` / `Run:` (`cli_command`). `c.AddFunc(...)` cron jobs |
+| HTTP clients | `http.Get` / `http.Post`, `http.NewRequest` / `http.NewRequestWithContext`, and resty verbs become `http:` nodes for `cg link` |
+| Tests | `TestX(t *testing.T)` in `*_test.go`, `t.Run("...", ...)`, testify suite methods. `httptest.NewRequest` served by a router, and calls against an `httptest.NewServer` URL, emit `TEST_HTTP` to the matching route |
+
+`examples/bookstore-go` is a Chi service on the `bookstore-django` paths (not meant to be built). Heuristic mode (`CG_GO_SCIP=0`):
+
+```
+$ cg routes --db go.db
+GET /api/books  @cmd/api/main.go  NO AUTH
+GET /api/books/{id}  @cmd/api/main.go  NO AUTH
+GET /api/books/{id}/availability  @cmd/api/main.go  NO AUTH
+POST /api/books  @cmd/api/main.go
+    guards: requireAdmin [auth]
+POST /api/orders  @cmd/api/main.go
+    guards: authMiddleware [auth]
+GET /api/orders/{id}  @cmd/api/main.go
+    guards: authMiddleware [auth]
+GET /healthz  @cmd/api/main.go  NO AUTH
+
+$ cg impact table:store_books --db go.db
+callers: handlers.ListBooks / GetBook / CreateBook, orders.Place, store.Queries.ReserveStock (sqlc)
+entry points: GET /api/books, ..., POST /api/orders, command sync
+
+$ cg tests "function:example.com/bookstore/internal/pricing.LineTotal" --db go.db
+DIRECT: TestLineTotal  [go test]
+TRANSITIVE: TestPlaceOrder  [go test]  -TEST_HTTP-> route:POST /api/orders -> orders.Place -> pricing.LineTotal
+
+$ cg coverage --db go.db
+coverage bookstore-go: not fully covered: go 10 heuristic
+  frameworks: chi | presets: common, go, goweb
+```
+
+Gin and Echo forms are covered by fixtures, not by the example.
+
+## Limits
+
+- Fiber, Beego, Buffalo, ent, Bun, and `database/sql` / sqlx raw SQL beyond sqlc are not extracted.
+- gRPC servers and clients wait on Go protocol links. Go subprocess test links (`exec.Command(os.Args[0])`) are not emitted.

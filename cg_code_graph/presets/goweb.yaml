@@ -1,0 +1,18 @@
+name: goweb
+kind: framework
+docs: docs/go.md
+# net/http, Gin, Echo, Chi. Guard names on Use / With / Group.
+auth:
+  guards:
+    - {name: Auth, source: "common Go middleware name"}
+    - {name: AuthMiddleware, source: "common Go middleware name"}
+    - {name: authMiddleware, source: "common Go middleware name"}
+    - {name: JWT, source: "github.com/gin-gonic/gin jwt middleware convention"}
+    - {name: JWTAuth, source: "jwt auth middleware convention"}
+    - {name: RequireAuth, source: "common Go middleware name"}
+    - {name: requireAuth, source: "common Go middleware name"}
+    - {name: requireAdmin, source: "admin middleware; AUTH_PATTERN matches admin"}
+    - {name: BasicAuth, source: "gin.BasicAuth, echo middleware.BasicAuth"}
+    - {name: JWTMiddleware, source: "echo-jwt / chi jwt middleware convention"}
+    - {name: Authenticate, source: "common Go middleware name"}
+    - {name: Authorization, source: "common Go middleware name"}
