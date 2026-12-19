@@ -14,6 +14,7 @@
   python -m cg_code_graph.cli routes --db ... [--writes [TABLE]] [--reaches SPEC...] [--missing NAME] [--unguarded]
   python -m cg_code_graph.cli search <name> --db ... [--kind route] [--compact]
   python -m cg_code_graph.cli brief <task> --db ... [--files F] [--symbols S] [--max-lines N] [--no-snippets] [--json]
+  python -m cg_code_graph.cli check [--db DB] [--base REF] [--head REF] [--scope GLOB] [--new-only|--all] [--json]
   python -m cg_code_graph.cli channels [PATTERN] --db ...   (who can join, which events publish, which client code listens)
   python -m cg_code_graph.cli tests <spec> --db ...          (tests covering a symbol / route / table: direct + transitive)
   python -m cg_code_graph.cli bridges [PATTERN] --db ... [--protocol capacitor] [--unmatched]   (web / native bridge calls)
@@ -643,6 +644,17 @@ def _main(argv=None):
     p.add_argument("--db", help="graph DB (default: out/graph.db, .codegraph/graph.db or graph.db in the checkout)")
     p.add_argument("--root", help="checkout the source is read from (default: the indexed root)")
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("check", help="pre-PR pass/fail gate: overlay + diff-impact findings (new vs already on base); "
+                       "exit 0 clean, 1 blocking findings, 2 missing DB / usage error")
+    p.add_argument("--db", help="graph DB (default: out/graph.db, .codegraph/graph.db or graph.db in the checkout)")
+    p.add_argument("--root", help="checkout to diff (default: the one you are in)")
+    p.add_argument("--base", help="git revision to compare with (default: auto-detected base branch)")
+    p.add_argument("--head", help="git revision of the change (default: the working tree / HEAD)")
+    p.add_argument("--scope", help="glob of files to keep (linked / multi-repo graphs; comma-separated)")
+    p.add_argument("--new-only", action="store_true", help="show only findings that are new in this PR "
+                   "(the default gate already ignores already-on-base findings)")
+    p.add_argument("--all", action="store_true", help="include already-on-base findings in the pass/fail gate")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("agents", help="opt-in: add cg usage guidance (and the cg MCP entry) to AGENTS.md / CLAUDE.md / Cursor rules; previews and asks first")
     p.add_argument("action", choices=["install", "update", "remove", "show"])
     p.add_argument("--dir", default=".", help="project root (default: current directory)")
@@ -876,6 +888,8 @@ def _main(argv=None):
         return 0 if res.get("symbols") else 1
     if a.cmd == "brief":
         return brief_cmd(a)
+    if a.cmd == "check":
+        return check_cmd(a)
     if a.cmd == "agents":
         from . import agents as AG
         return AG.run(a.action, root=a.dir, targets=a.target, all_targets=a.all, mcp=a.mcp,
@@ -1357,6 +1371,22 @@ def stale_cmd(a) -> int:
         return 2
     print(S.to_json(res) if a.json else S.render(res, md=a.md))
     return 0
+
+
+def check_cmd(a) -> int:
+    """`cg check`: exit 0 clean, 1 blocking findings, 2 missing DB / usage error."""
+    from . import check as C
+    if a.new_only and a.all:
+        print("cg check: --new-only and --all cannot be used together", file=sys.stderr)
+        return 2
+    try:
+        res = C.run(a.db, root=a.root, base=a.base, head=a.head, scope=a.scope,
+                    new_only=a.new_only, include_all=a.all)
+    except C.CheckError as ex:
+        print(f"cg check: {ex}", file=sys.stderr)
+        return 2
+    print(C.to_json(res) if a.json else C.render(res))
+    return res["exit_code"]
 
 
 def brief_cmd(a) -> int:

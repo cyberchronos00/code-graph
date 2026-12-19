@@ -263,3 +263,14 @@ def test_mcp_brief_single_and_registry(mcp, tmp_path, monkeypatch):
     assert "brief" in linked_out.lower() or "Starting points" in linked_out
     unknown = mcp.brief(task="place an order", repo="nope")
     assert "unknown repo" in unknown
+
+
+def test_mcp_brief_json_no_match_is_pure_json(mcp, tmp_path):
+    root, db, _st = build_shop(tmp_path / "miss")
+    mcp.configure(single_db=str(db))
+    js = mcp.brief(task="zzqx frobnicate", json=True)
+    assert not js.startswith("brief:")
+    data = json.loads(js)
+    assert data["starting_points"] == []
+    text = mcp.brief(task="zzqx frobnicate")
+    assert text.startswith("brief: nothing matched")

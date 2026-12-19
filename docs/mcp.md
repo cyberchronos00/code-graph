@@ -57,6 +57,7 @@ A registry entry may set `tools` (written by `cg install --migrate` from that ho
 | `how` | which tool answers a plain question, with its arguments (top 1-3) and the CLI command: `how(question="who writes orders.status?")` |
 | `diff_impact` | what a diff of the server's checkout affects: changed symbols, callers, callees, tests, siblings not changed, possible duplicates (`base`, `head`, `siblings`, `siblings_limit`, `overlay`, `duplicates`) |
 | `brief` | start here for a task or issue: budgeted starting points, connections, reuse, tests and snippets (`files`, `symbols`, `max_lines`, `include_snippets`) |
+| `check` | pre-PR pass/fail gate: what the diff changed, what it affects, new findings versus already on base (`base`, `head`, `scope`, `new_only`, `all`, `json`) |
 | `explore` | start here for a broad question: matching symbols' source, entry points, call paths and blast radius, within a token budget |
 | `reaches` | what depends on the targets, grouped by entry classification; `connection` keeps one database connection and an edge on another one shows `conn=<name>` ([connections](cli.md#database-connections)) |
 | `impact` | callers of a method up to entry points; overrides listed apart from callers; a `connections:` line when the method uses a non-default database connection |
@@ -94,7 +95,7 @@ A registry entry may set `tools` (written by `cg install --migrate` from that ho
 | `stats` | node and edge counts |
 | `graphs` | registered graphs: name, roots, languages, indexed commit, freshness |
 
-Argument lists match the CLI (`cg <cmd> -h`). `reaches`, `impact`, `downstream`, `path`, `routes` and `search` take `platform` (`windows`, `linux`, `macos`, `ios`, `android`, `web`). Rust and C / C++ specs: [Rust, C and C++ query specs](native.md#query-specs). On a combined graph, `repo:Class.method` selects one repo ([workspace linking](cli.md#workspace)). `index` with no arguments re-indexes every linked repo (two or more) and rebuilds the one combined link; `repo` or `root` narrows it. A root that matches nothing, an unknown repo, or a result with 0 nodes is refused and the current graph stays. `brief` is the edit-ready pack for a task ([CLI reference](cli.md#brief)). `explore` ends with the fine-grained calls to make next ([CLI reference](cli.md#explore)).
+Argument lists match the CLI (`cg <cmd> -h`). `reaches`, `impact`, `downstream`, `path`, `routes` and `search` take `platform` (`windows`, `linux`, `macos`, `ios`, `android`, `web`). Rust and C / C++ specs: [Rust, C and C++ query specs](native.md#query-specs). On a combined graph, `repo:Class.method` selects one repo ([workspace linking](cli.md#workspace)). `index` with no arguments re-indexes every linked repo (two or more) and rebuilds the one combined link; `repo` or `root` narrows it. A root that matches nothing, an unknown repo, or a result with 0 nodes is refused and the current graph stays. `brief` is the edit-ready pack for a task ([CLI reference](cli.md#brief)). `check` is the pre-PR pass/fail gate ([CLI reference](cli.md#check)). `explore` ends with the fine-grained calls to make next ([CLI reference](cli.md#explore)).
 
 Paths in replies are repo-relative. An empty result says why and suggests the next call.
 
