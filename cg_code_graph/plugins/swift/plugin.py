@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 import time
 from types import SimpleNamespace
 from collections import defaultdict
@@ -54,6 +55,7 @@ KEYPATH_STDLIB = frozenset("""self offset element count isEmpty first last key v
 debugDescription hashValue id startIndex endIndex length name""".split())
 from ...core.paths import rules as path_rules
 from ...core.plugin import GraphBuilder, LanguagePlugin, Project
+from ...core.jobs import map_ordered
 from ..native.ts import TreeSitterMissing
 
 VALUE_SITES = frozenset({"navigation_expression", "call_expression", "simple_identifier", "switch_statement",
@@ -222,6 +224,31 @@ def parser():
         raise TreeSitterMissing(f"tree-sitter grammar for swift not installed ({e}); "
                                 f"pip install tree-sitter tree-sitter-swift") from e
     return Parser(Language(m.language()))
+
+
+_SW_TLS = threading.local()
+
+
+def _thread_parser():
+    p = getattr(_SW_TLS, "parser", None)
+    if p is None:
+        _SW_TLS.parser = p = parser()
+    return p
+
+
+def _parse_swift_file(payload: tuple) -> dict:
+    root, rel = payload
+    try:
+        src = (Path(root) / rel).read_bytes()
+    except OSError:
+        return {"rel": rel, "kind": "failed"}
+    blocks: list = []
+    psrc, what = _preprocess(src, blocks)
+    tree = _thread_parser().parse(psrc)
+    err = tree_spans(tree.root_node) if tree.root_node.has_error else None
+    sf = SFile(rel, src, tree)
+    sf.attr_blocks = blocks
+    return {"rel": rel, "kind": "ok", "src": src, "sf": sf, "what": what, "err": err}
 
 
 def source_files(root: Path, project=None) -> list[str]:
@@ -561,23 +588,21 @@ class SwiftPlugin(LanguagePlugin):
             self.st["swiftpm_targets"] = len(self.spm.targets)
         sfiles, failed = [], []
         errs: dict[str, list] = {}
-        for rel in files:
-            try:
-                src = (project.root / rel).read_bytes()
-            except OSError:
+        t_parse = time.perf_counter()
+        root_s = str(project.root)
+        for rec in map_ordered(_parse_swift_file, [(root_s, rel) for rel in files], processes=False):
+            rel = rec["rel"]
+            if rec["kind"] != "ok":
                 failed.append(rel)
                 continue
-            blocks: list = []
-            psrc, what = _preprocess(src, blocks)
-            for w in what:
+            for w in rec["what"]:
                 self.st[f"files_with_{w}"] += 1
-            tree = p.parse(psrc)
-            if tree.root_node.has_error:
+            if rec["err"] is not None:
                 self.st["files_with_syntax_errors"] += 1
-                errs[rel] = tree_spans(tree.root_node)
-            sfiles.append(SFile(rel, src, tree))
-            sfiles[-1].attr_blocks = blocks
-            self._srcs[rel] = src
+                errs[rel] = rec["err"]
+            sfiles.append(rec["sf"])
+            self._srcs[rel] = rec["src"]
+        parse_s = time.perf_counter() - t_parse
         self._fd: dict[str, list[Decl]] = defaultdict(list)
         self._avail_regions: dict[str, list] = {}
         self.deploy = deployment_targets(project.root)
@@ -631,7 +656,9 @@ class SwiftPlugin(LanguagePlugin):
         st = dict(self.st)
         st.update({"mode": mode, "files": len(sfiles), "declarations": len(self.decls),
                    "source_files": sum(1 for sf in sfiles if not re.match(r"(.*/)?Package(@swift-[\d.]+)?\.swift$", sf.rel)),
-                   "seconds": round(time.time() - t0, 2)})
+                   "seconds": round(time.time() - t0, 2),
+                   "timings": {"parse_extract": round(parse_s, 4),
+                               "resolve": round(time.time() - t0 - parse_s, 4)}})
         return st
 
     def _exact(self, project: Project, files: list[str]) -> str:

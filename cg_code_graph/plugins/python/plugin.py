@@ -22,9 +22,11 @@ Framework plugins (Django) get the `PyProgram` as their context and walk functio
 from __future__ import annotations
 
 import ast
+import gc
 import os
 import re
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -34,13 +36,15 @@ from ... import presets
 from ...core.fsutil import keep_file
 from ...core.paths import rel_dir, rules as path_rules
 from ...core.plugin import FrameworkPlugin, GraphBuilder, LanguagePlugin, Project, gc_paused
+from ...core.jobs import map_ordered, parallel_enabled
 from .roots import RootPlan, import_names
+from .parse_worker import MAX_FILE_BYTES as _MAX_FILE_BYTES, PEP758_EXCEPT, parse_python_file as _parse_python_file, parse_source
 
 # virtualenvs, caches, build output, static/ and media/ (cg_code_graph/presets/python.yaml; .cg.yaml skip_dirs adjusts them)
 SKIP_DIRS = presets.skip_dirs("python")
 # directories that never hold project code when deciding whether a repository has Python at all
 DETECT_SKIP = presets.skip_dirs("python", "skip_dirs", "detect_skip_dirs")
-MAX_FILE_BYTES = 1_500_000
+MAX_FILE_BYTES = _MAX_FILE_BYTES
 # method names too generic for the unique-name fallback
 STOP_METHODS = {"get", "set", "save", "delete", "update", "filter", "all", "items", "keys", "values", "append", "extend",
                 "add", "remove", "pop", "clear", "copy", "run", "call", "send", "close", "open", "read", "write", "start",
@@ -186,31 +190,50 @@ def kwarg(call: ast.Call, name: str):
     return None
 
 
-# PEP 758 (Python 3.14): `except A, B:` without parentheses. Older interpreters reject it; the parenthesized form
-# has the same meaning, so a file that fails only on this is re-parsed with the parentheses added (same line numbers).
-PEP758_EXCEPT = re.compile(r"(?m)^(\s*except\*?\s+)([A-Za-z_][\w.]*(?:\s*,\s*[A-Za-z_][\w.]*)+)(\s*:)")
+def _child_nodes(node):
+    """Faster ``ast.iter_child_nodes``: walk ``_fields`` without ``iter_fields``."""
+    for name in node._fields:
+        v = getattr(node, name, None)
+        if isinstance(v, ast.AST):
+            yield v
+        elif isinstance(v, list):
+            for item in v:
+                if isinstance(item, ast.AST):
+                    yield item
 
 
-def parse_source(src: str, filename: str = "<unknown>") -> ast.Module:
-    try:
-        return ast.parse(src, filename=filename)
-    except SyntaxError:
-        fixed = PEP758_EXCEPT.sub(r"\1(\2)\3", src)
-        if fixed == src:
-            raise
-        return ast.parse(fixed, filename=filename)
-
-
-def walk_body(node) -> Iterator[ast.AST]:
+def walk_body(node) -> tuple[ast.AST, ...]:
     """ast.walk over a def's body including nested defs/lambdas (they collapse into the enclosing def),
-    but not into nested classes (those are their own symbols)."""
-    stack = list(ast.iter_child_nodes(node))
+    but not into nested classes (those are their own symbols). Cached on the node: later passes reuse it."""
+    cached = getattr(node, "_cg_walk_body", None)
+    if cached is not None:
+        return cached
+    out: list[ast.AST] = []
+    stack = list(_child_nodes(node))
     while stack:
         n = stack.pop()
-        yield n
-        if isinstance(n, ast.ClassDef):
+        out.append(n)
+        if type(n) is ast.ClassDef:
             continue
-        stack.extend(ast.iter_child_nodes(n))
+        stack.extend(_child_nodes(n))
+    cached = tuple(out)
+    try:
+        node._cg_walk_body = cached
+    except (AttributeError, TypeError):
+        pass
+    return cached
+
+
+def _import_nodes(tree) -> list:
+    """Import / ImportFrom nodes in ``ast.walk`` (BFS) order."""
+    out = []
+    todo = deque([tree])
+    while todo:
+        n = todo.popleft()
+        if isinstance(n, (ast.Import, ast.ImportFrom)):
+            out.append(n)
+        todo.extend(_child_nodes(n))
+    return out
 
 
 def ann_base(e) -> Any:
@@ -348,28 +371,30 @@ class PyProgram:
         self.file_report = rep = {"seen": files, "parse_failed": [], "skipped_oversize": [], "excluded": [], "unmapped": [],
                                   "syntax_errors": {}}
         parsed: dict[str, tuple] = {}
-        for rel in files:
-            parts = Path(rel).parts
-            if skip_migrations and "migrations" in parts[:-1]:
+        jobs_in = [(str(self.root), rel, skip_migrations) for rel in files]
+        recs = map_ordered(_parse_python_file, jobs_in)
+        if parallel_enabled(len(jobs_in)):
+            gc.collect()
+        for rec in recs:
+            rel = rec["rel"]
+            kind = rec["kind"]
+            if kind == "excluded":
                 n_skipped += 1
                 rep["excluded"].append(rel)
                 continue
-            p = self.root / rel
-            try:
-                if p.stat().st_size > MAX_FILE_BYTES:
-                    n_skipped += 1
-                    rep["skipped_oversize"].append(rel)
-                    continue
-                src = p.read_text(encoding="utf-8", errors="replace")
-                tree = parse_source(src, rel)
-            except (SyntaxError, ValueError, RecursionError, OSError) as ex:
-                self.parse_errors.append({"file": rel, "error": f"{type(ex).__name__}: {getattr(ex, 'msg', str(ex))}",
-                                          "line": getattr(ex, "lineno", None)})
-                rep["parse_failed"].append(rel)
-                ln = getattr(ex, "lineno", None)
-                rep["syntax_errors"][rel] = [[ln, getattr(ex, "end_lineno", None) or ln]] if isinstance(ln, int) and ln > 0 else []
+            if kind == "oversize":
+                n_skipped += 1
+                rep["skipped_oversize"].append(rel)
                 continue
-            parsed[rel] = (tree, [n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))])
+            if kind == "error":
+                self.parse_errors.append({"file": rel, "error": rec["error"], "line": rec.get("line")})
+                rep["parse_failed"].append(rel)
+                ln = rec.get("line")
+                end = rec.get("end_line") or ln
+                rep["syntax_errors"][rel] = [[ln, end]] if isinstance(ln, int) and ln > 0 else []
+                continue
+            tree = rec["tree"]
+            parsed[rel] = (tree, _import_nodes(tree))
         configured, origin = self.configured_roots()
         # every discovered file shapes the layout (a namespace package may only hold files that failed to parse)
         plan = RootPlan(self.root, files, import_names(v[1] for v in parsed.values()), configured, origin,
@@ -1384,7 +1409,15 @@ ENV_FUNCS = {"os.getenv", "os.environ.get", "os.environ.setdefault", "os.environ
 def module_of(path: str | None) -> str | None:
     if not path:
         return None
-    return "/".join(path.split("/")[:-1]) or None
+    cached = _MODULE_OF.get(path)
+    if cached is not None or path in _MODULE_OF:
+        return cached
+    val = "/".join(path.split("/")[:-1]) or None
+    _MODULE_OF[path] = val
+    return val
+
+
+_MODULE_OF: dict[str, str | None] = {}
 
 
 class PythonPlugin(LanguagePlugin):
@@ -1410,7 +1443,10 @@ class PythonPlugin(LanguagePlugin):
         t0 = time.time()
         prog = PyProgram(project)
         self.program = prog
+        t_parse = time.perf_counter()
         st = prog.load(skip_migrations=not project.options.get("python_include_migrations"))
+        parse_s = time.perf_counter() - t_parse
+        t_resolve = time.perf_counter()
         self.file_report = prog.file_report
         from .tests import PyTests
         self.tests = PyTests(prog, builder)
@@ -1540,7 +1576,9 @@ class PythonPlugin(LanguagePlugin):
                       if prog.root_plan.n_collisions else {}),
                    # #78: inference cut short (attribute type cycles, per-expression work budget) -> those types unknown
                    **({"inference_limits": dict(prog.infer_stats)} if any(prog.infer_stats.values()) else {}),
-                   "seconds": round(time.time() - t0, 2)})
+                   "seconds": round(time.time() - t0, 2),
+                   "timings": {"parse_extract": round(parse_s, 4),
+                               "resolve": round(time.perf_counter() - t_resolve, 4)}})
         return st
 
     def link_test_requests(self, b, st: dict) -> None:

@@ -71,3 +71,18 @@ cg protocols --unmatched --db out/check.db
 
 Language pages link the log section for their numbers. A census (decorator count equals route
 count) is not a spot check; the spot check is the hand sample.
+
+## Indexing speed (#123)
+
+Cold `cg index` of this repository and of `examples/bookstore-django`, with a fixed redact salt so node attrs match. Graph equality compares node ids, kinds, attrs, and edge tuples. External clones (netbox, immich, koel, elk, nowinandroid) are not run in CI.
+
+Measured on a 4-core Linux VM, cold cache, `CG_NO_CACHE=1`. Main before this change indexed this repository in 53.88 s. After the change, `CG_JOBS=1` took 45.69 s. Default `CG_JOBS` (4 workers) took 50.12 s: parse stays a small share of this tree, and worker startup plus AST handoff cost more than they save here. Larger parse-heavy trees are the case the pool is for.
+
+| tree | `CG_JOBS=1` wall s | default `CG_JOBS` wall s | graph `CG_JOBS=1` vs `4` | 3 parallel runs |
+|---|---|---|---|---|
+| this repository | 45.69 | 50.12 | identical | identical |
+| `examples/bookstore-django` | 0.40 | 0.47 | identical | identical |
+
+The `examples/bookstore-django` graph from this indexer matches the graph from `main` on the same tree (fixed redact salt).
+
+`stats.timings` records `discover`, `parse_extract`, `resolve`, `framework`, `db_write`, `completeness`, `starters`, `total`, `jobs`, and per-plugin seconds. `cg index --profile` prints that breakdown and a cProfile hotspot list. `tests/test_index_speed.py` checks timings, `--profile`, graph equality, and determinism.

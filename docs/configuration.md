@@ -200,6 +200,7 @@ Starter cards are built in this order: `serve --presets FILE` or `viz.presets`; 
 | `CG_NO_USAGE_LOG=1` | do not append MCP tool calls to the usage log |
 | `CG_CACHE=DIR` | cache root (else `%LOCALAPPDATA%\cg` on Windows, `$XDG_CACHE_HOME/cg`, `~/.cache/cg`). `cg clean` empties it ([clean](cli.md#clean)) |
 | `CG_NODE=PATH` | JavaScript runtime for the TypeScript extractor (Node.js or Bun; a path or a name on PATH); else `node`, then `bun` on PATH ([Installing and updating cg](install.md#javascript-runtime)) |
+| `CG_JOBS=N` | extraction workers for `cg index` (Python parse workers; Kotlin / Swift / Java parse threads; PHP / Dart file shards). Unset: `min(CPU count, 8)`. `1` forces sequential execution. Fewer than 24 files stay sequential. TypeScript stays one program; Rust module discovery stays sequential. Also passed to scip-clang when set ([native](native.md)). The removed `CODEGRAPH_JOBS` name is ignored |
 | `CG_RUST_SCIP=0`, `CG_C_SCIP=0`, `CG_COMPDB`, `CG_CFAMILY`, … | Rust / C / C++ options ([environment variables](native.md#environment-variables)) |
 | `CG_JAVA_SCIP=1` | run scip-java on the Gradle / Maven build (opt-in; it runs the build and can clean build caches). One run per project root, shared with Kotlin ([Java exact mode](java.md#exact-mode)) |
 | `CG_JAVA_SCIP_FILE` | prebuilt scip-java index. Wins over `CG_KOTLIN_SCIP_FILE` when both are set |

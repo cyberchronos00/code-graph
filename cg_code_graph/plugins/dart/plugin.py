@@ -27,6 +27,7 @@ from ...core.paths import rules as path_rules
 from ...core import cache, extractors, fsutil
 from ...core.env import get as cg_env
 from ...core.plugin import FrameworkPlugin, GraphBuilder, LanguagePlugin, Project
+from ...core.jobs import map_shards, parallel_enabled
 from .http import TOKEN, HttpExtractor, Tpl, UrlEval, bind_args, join, load_env_files, min_conf
 from .models import ModelIndex
 from .program import Ctx, DartProgram, DClass, DFunc, root_name, split_type, walk_repr
@@ -184,14 +185,42 @@ class DartPlugin(LanguagePlugin):
         if not dart:
             raise FileNotFoundError("dart SDK not found (set $DART or put dart on PATH)")
         exe = self.ensure_extractor(dart)
-        with tempfile.TemporaryDirectory() as td:
-            out = Path(td) / "facts.json"
-            c = dict(cfg, root=str(project.root), out=str(out))
-            (Path(td) / "cfg.json").write_text(json.dumps(c))
-            r = subprocess.run([exe, "--config", str(Path(td) / "cfg.json")], capture_output=True, text=True)
-            if r.returncode != 0:
-                raise RuntimeError("dart extractor failed: " + r.stderr[-800:])
-            facts = json.loads(out.read_text())
+
+        def run_one(only_files=None) -> dict:
+            with tempfile.TemporaryDirectory() as td:
+                out = Path(td) / "facts.json"
+                c = dict(cfg, root=str(project.root), out=str(out))
+                if only_files is not None:
+                    c["only_files"] = list(only_files)
+                (Path(td) / "cfg.json").write_text(json.dumps(c))
+                r = subprocess.run([exe, "--config", str(Path(td) / "cfg.json")], capture_output=True, text=True)
+                if r.returncode != 0:
+                    raise RuntimeError("dart extractor failed: " + r.stderr[-800:])
+                return json.loads(out.read_text())
+
+        dart_files = []
+        walk_rules = rules
+        for dp, dns, fns in os.walk(project.root):
+            rd = os.path.relpath(dp, project.root).replace(os.sep, "/")
+            rd = "" if rd == "." else rd
+            dns[:] = walk_rules.prune(rd, dns, dot=True) if walk_rules is not None else sorted(
+                d for d in dns if d not in SKIP_DIRS and not d.startswith("."))
+            for fn in sorted(fns):
+                if fn.endswith(".dart"):
+                    rel = f"{rd}/{fn}" if rd else fn
+                    dart_files.append(rel)
+        if parallel_enabled(len(dart_files)):
+            parts = map_shards(lambda shard: run_one(shard), dart_files)
+            files, failures, skipped = [], [], 0
+            for part in parts:
+                files.extend(part.get("files") or [])
+                failures.extend(part.get("failures") or [])
+                skipped += int(part.get("skipped") or 0)
+            files.sort(key=lambda f: f.get("file") or "")
+            failures.sort(key=lambda f: (f.get("file") if isinstance(f, dict) else str(f)) or "")
+            facts = {"files": files, "failures": failures, "skipped": skipped}
+        else:
+            facts = run_one()
         if cache_file:
             cache_file.parent.mkdir(parents=True, exist_ok=True)
             for old in cache_file.parent.glob(cache_file.name.split("-")[0] + "-*.json"):
@@ -295,7 +324,8 @@ class DartPlugin(LanguagePlugin):
         b = builder
         st = {"files": len(prog.files), "parse_error_files": sum(1 for f in prog.files.values() if f.get("errors")),
               "extract_failures": len(facts.get("failures") or []), "skipped_generated": facts.get("skipped"),
-              "packages": sorted(prog.pkgs), "facts_cache": cache, "extract_seconds": round(t_ext, 2)}
+              "packages": sorted(prog.pkgs), "facts_cache": cache, "extract_seconds": round(t_ext, 2),
+              "timings": {"parse_extract": round(t_ext, 4)}}
         # ---- symbols
         for rel, f in prog.files.items():
             b.add_node("module", rel, name=rel, fqn=rel, file=rel, line=1, end_line=f.get("lines"), module=module_of(rel), lang="dart",

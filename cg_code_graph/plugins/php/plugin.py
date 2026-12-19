@@ -28,6 +28,7 @@ from ...core.model import EXACT, HEURISTIC, RESOLVED
 from ...core.fsutil import keep_file
 from ...core.paths import rel_dir, rules as path_rules
 from ...core.plugin import FrameworkPlugin, GraphBuilder, LanguagePlugin, Project
+from ...core.jobs import map_shards
 
 EXTRACTOR = Path(__file__).parent / "extractor" / "extract.php"
 SCALARS = {"int", "string", "bool", "float", "array", "mixed", "void", "null", "callable", "iterable",
@@ -762,17 +763,27 @@ class PhpPlugin(LanguagePlugin):
 
     def extract(self, project: Project) -> list[dict]:
         files = self.list_files(project)
-        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as fl:
-            fl.write("\n".join(files))
         exdir = extractors.ensure("php")
-        res = subprocess.run(["php", str(exdir / EXTRACTOR.name), str(project.root), fl.name], capture_output=True, text=True, check=True)
-        os.unlink(fl.name)
-        return [json.loads(line) for line in res.stdout.splitlines() if line.strip()]
+
+        def run_shard(shard: list[str]) -> list[dict]:
+            with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as fl:
+                fl.write("\n".join(shard))
+                name = fl.name
+            try:
+                res = subprocess.run(["php", str(exdir / EXTRACTOR.name), str(project.root), name],
+                                     capture_output=True, text=True, check=True)
+            finally:
+                os.unlink(name)
+            return [json.loads(line) for line in res.stdout.splitlines() if line.strip()]
+
+        records = [r for part in map_shards(run_shard, files) for r in part]
+        records.sort(key=lambda r: r.get("file") or "")
+        return records
 
     def index(self, project: Project, builder: GraphBuilder, frameworks: list[FrameworkPlugin]) -> dict:
-        t0 = time.time()
+        t0 = time.perf_counter()
         records = self.extract(project)
-        t_extract = time.time() - t0
+        t_extract = time.perf_counter() - t0
         self.file_report = {"seen": [r["file"] for r in records if r.get("file")],
                             "parse_failed": [r["file"] for r in records if r.get("error") and r.get("file")],
                             # `Syntax error, unexpected '}' on line 12`: the line for coverage (#73)
@@ -782,7 +793,7 @@ class PhpPlugin(LanguagePlugin):
         self.program = prog
         for fw in frameworks:
             fw.register_hooks(prog)
-        t1 = time.time()
+        t1 = time.perf_counter()
         prog.run_inference()
         gate_stats = {}
         self.gate_predicates = []
@@ -798,7 +809,8 @@ class PhpPlugin(LanguagePlugin):
         stats = {"files": len(records), "parse_errors": sum(1 for r in records if r.get("error")),
                  "classes": len(prog.classes) - len(prog.test_classes), "functions": len(prog.all_funcs),
                  "test_files": sum(1 for r in records if is_test_path(r["file"])), "test_functions": len(prog.test_funcs),
-                 "extract_seconds": round(t_extract, 2), "resolve_seconds": round(time.time() - t1, 2)}
+                 "extract_seconds": round(t_extract, 2), "resolve_seconds": round(time.perf_counter() - t1, 2),
+                 "timings": {"parse_extract": round(t_extract, 4), "resolve": round(time.perf_counter() - t1, 4)}}
         stats.update(dict(prog.stats))
         if gate_stats:
             stats["gates"] = gate_stats

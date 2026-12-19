@@ -11,7 +11,7 @@ from .model import EDGE_KINDS, Edge, Node, CONFIDENCE_RANK
 # Bump when a restore of an older graph.db would be unsafe (missing tables or columns).
 GRAPH_SCHEMA_VERSION = 1
 
-SCHEMA = """
+SCHEMA_TABLES = """
 PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS nodes(
@@ -30,11 +30,23 @@ CREATE TABLE IF NOT EXISTS node_entry_live(scenario TEXT, node_id TEXT, entry_ki
   PRIMARY KEY(scenario, node_id, entry_kind));
 -- guard predicates found by the evaluator: method -> constant value under a scenario
 CREATE TABLE IF NOT EXISTS gate_predicates(scenario TEXT, method TEXT, value TEXT, how TEXT, PRIMARY KEY(scenario, method));
+"""
+
+SCHEMA_INDEXES = """
 CREATE INDEX IF NOT EXISTS ix_edges_src ON edges(src, kind);
 CREATE INDEX IF NOT EXISTS ix_edges_dst ON edges(dst, kind);
 CREATE INDEX IF NOT EXISTS ix_nodes_kind ON nodes(kind);
 CREATE INDEX IF NOT EXISTS ix_nodes_fqn ON nodes(fqn);
 """
+
+# Full schema including secondary indexes: readers and older callers that expect SCHEMA.
+SCHEMA = SCHEMA_TABLES + SCHEMA_INDEXES
+
+
+def _attrs_json(attrs) -> str | None:
+    if not attrs:
+        return None
+    return json.dumps(attrs, default=str)
 
 
 class GraphStore:
@@ -44,7 +56,7 @@ class GraphStore:
         self.db.row_factory = sqlite3.Row
 
     @classmethod
-    def create(cls, path: str | Path) -> "GraphStore":
+    def create(cls, path: str | Path, *, indexes: bool = True) -> "GraphStore":
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
         for suffix in ("", "-wal", "-shm"):
@@ -52,20 +64,29 @@ class GraphStore:
             if q.exists():
                 q.unlink()
         s = cls(p)
-        s.db.executescript(SCHEMA)
+        # Fresh bulk index: tables only; secondary indexes after the insert (`indexes=False`).
+        s.db.executescript(SCHEMA if indexes else SCHEMA_TABLES)
+        s.db.execute("PRAGMA synchronous=NORMAL")
+        s.db.execute("PRAGMA temp_store=MEMORY")
         s.db.executemany("INSERT INTO edge_kinds VALUES (?,?,?)",
                          [(k, int(v[0]), v[1]) for k, v in EDGE_KINDS.items()])
         return s
 
     def write(self, nodes: Iterable[Node], edges: Iterable[Edge]) -> None:
-        self.db.executemany(
-            "INSERT OR REPLACE INTO nodes VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-            [(n.id, n.kind, n.name, n.fqn, n.file, n.line, n.end_line, n.module, n.doc, n.lang,
-              n.entry_kind, json.dumps(n.attrs, default=str) if n.attrs else None) for n in nodes])
-        self.db.executemany(
-            "INSERT INTO edges(src,dst,kind,file,line,confidence,conf_rank,attrs,gate) VALUES (?,?,?,?,?,?,?,?,?)",
-            [(e.src, e.dst, e.kind, e.file, e.line, e.confidence, CONFIDENCE_RANK[e.confidence],
-              json.dumps(e.attrs, default=str) if e.attrs else None, e.gate) for e in edges])
+        node_rows = [(n.id, n.kind, n.name, n.fqn, n.file, n.line, n.end_line, n.module, n.doc, n.lang,
+                      n.entry_kind, _attrs_json(n.attrs)) for n in nodes]
+        edge_rows = [(e.src, e.dst, e.kind, e.file, e.line, e.confidence, CONFIDENCE_RANK[e.confidence],
+                      _attrs_json(e.attrs), e.gate) for e in edges]
+        with self.db:
+            self.db.executemany(
+                "INSERT INTO nodes VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", node_rows)
+            self.db.executemany(
+                "INSERT INTO edges(src,dst,kind,file,line,confidence,conf_rank,attrs,gate) VALUES (?,?,?,?,?,?,?,?,?)",
+                edge_rows)
+
+    def create_indexes(self) -> None:
+        """Build secondary indexes after a bulk insert. No-op when they already exist."""
+        self.db.executescript(SCHEMA_INDEXES)
         self.db.commit()
 
     def set_meta(self, **kv) -> None:

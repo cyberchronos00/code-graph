@@ -6,7 +6,7 @@
 
 | Command | One line | Detail |
 |---|---|---|
-| `index ROOT --db DB` | Build the graph. Stats JSON on stdout; coverage on stderr. `--name`, `--gates`, `--scip` (repeatable). Missing toolchain skips that language. Invalid `.cg.yaml` exits 2. | [configuration](configuration.md#project-file) |
+| `index ROOT --db DB` | Build the graph. Stats JSON on stdout; coverage on stderr. `--name`, `--gates`, `--scip` (repeatable), `--profile [PATH]`, `--json`. Missing toolchain skips that language. Invalid `.cg.yaml` exits 2. `stats.timings` records per-stage and per-plugin seconds. `CG_JOBS` sets extraction workers. | [configuration](configuration.md#project-file) |
 | `detect ROOT` | Languages and frameworks under ROOT, no index. Swift includes Xcode projects and nested packages; `modes.swift` says when exact calls are unavailable. | [detect](#detect) |
 | `doctor [ROOT]` | Versions, extractors, and exact / heuristic / unavailable per language. ROOT limits this to the project. `--scip FILE` checks an index (repeatable). A module that fails to import exits 1. Says when a newer release is on PyPI (one request with a 2 s timeout, cached for a day; silent offline; off with `CG_NO_UPDATE_CHECK=1` and under CI). `cg --version` repeats that notice from the cache and never connects. | [install](install.md) |
 | `setup [LANG]...` | Install TypeScript / PHP / Dart extractors now (`--quiet`). Default: every language whose toolchain is present. | [install](install.md) |
@@ -84,7 +84,13 @@
 | `--compact` | `search`, `snippet`, `impact` | short agent summary; also `CG_OUTPUT=compact`. Does not change the default text. `--json` stays the full document. A capped search says how many more rows `--limit` would show. The footer names `cg explore --budget` for a token cap |
 | `--budget N` | `explore` | token budget (default 3000, clamped to 500..20000). `search`, `snippet` and `impact` help, and their `--compact` footer, point here |
 
-`node --json` is a list of `{node, out, in}`. `stats --json` is `{project, root, indexed_at, nodes, edges, nodes_by_kind, edges_by_kind, stats}`.
+`node --json` is a list of `{node, out, in}`. `stats --json` is `{project, root, indexed_at, nodes, edges, nodes_by_kind, edges_by_kind, stats}`. Index stats include `timings`: `discover`, `parse_extract`, `resolve`, `framework`, `db_write`, `completeness`, `starters`, `total`, `jobs`, and `plugins` (per language and `language/framework`). Existing keys are unchanged.
+
+## index
+
+`cg index ROOT --db DB` writes the graph and prints the stats JSON (`--json` is accepted and does the same). `--profile` runs `cProfile` over that index, prints the `stats.timings` breakdown and the top hotspots on stderr, and keeps stdout as JSON. `--profile PATH` also writes that report to PATH.
+
+`CG_JOBS` is the worker count for per-file extraction (Python parse in fresh interpreter workers; Kotlin / Swift / Java parse in a thread pool; PHP and Dart extractors on file shards). Unset: `min(CPU count, 8)`. `1` is sequential in-process work. Trees with fewer than 24 files stay sequential. The TypeScript extractor builds one program, so it stays on one worker. Rust module-tree discovery stays sequential because each file names the next modules. Go uses the SCIP stub and has no per-file pool. The removed `CODEGRAPH_JOBS` name is ignored; set `CG_JOBS`. See [environment variables](configuration.md#environment-variables).
 
 ## Workspace
 

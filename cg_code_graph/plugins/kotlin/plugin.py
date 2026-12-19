@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 import time
 import xml.etree.ElementTree as ET
 from collections import defaultdict
@@ -46,6 +47,7 @@ from ...core.fsutil import keep_file
 from ...core.model import EXACT, HEURISTIC, RESOLVED
 from ...core.paths import rules as path_rules
 from ...core.plugin import GraphBuilder, LanguagePlugin, Project
+from ...core.jobs import map_ordered
 from ..native.ts import TreeSitterMissing
 
 EXTS = (".kt", ".kts")
@@ -87,6 +89,43 @@ def parser():
         raise TreeSitterMissing(f"tree-sitter grammar for kotlin not installed ({e}); "
                                 f"pip install tree-sitter tree-sitter-kotlin") from e
     return Parser(Language(m.language()))
+
+
+_KT_TLS = threading.local()
+
+
+def _thread_parser():
+    p = getattr(_KT_TLS, "parser", None)
+    if p is None:
+        _KT_TLS.parser = p = parser()
+    return p
+
+
+def _parse_kotlin_file(payload: tuple) -> dict:
+    """Read, rewrite and parse one Kotlin file. Thread-safe: each thread owns a parser."""
+    root, rel = payload
+    try:
+        src = (Path(root) / rel).read_bytes()
+    except OSError:
+        return {"rel": rel, "kind": "failed"}
+    p = _thread_parser()
+    psrc, n_susp = _suspend_lambdas(src)
+    psrc, n_route = _route_calls(psrc)
+    psrc, n_kw = _keyword_calls(psrc)
+    tree = p.parse(psrc)
+    dropped: list = []
+    reparsed = False
+    if tree.root_node.has_error:
+        nt, dropped, _ = reparse_members(p, psrc, tree)
+        if nt is not None:
+            tree = nt
+            reparsed = True
+    kf = KFile(rel, src, tree)
+    err = None
+    if tree.root_node.has_error or dropped:
+        err = merge(tree_spans(tree.root_node) + [list(x) for x in dropped])
+    return {"rel": rel, "kind": "ok", "src": src, "kf": kf, "n_susp": n_susp, "n_route": n_route,
+            "n_kw": n_kw, "reparsed": reparsed, "dropped": len(dropped), "err": err}
 
 
 def source_files(root: Path, project=None) -> list[str]:
@@ -347,37 +386,30 @@ class KotlinPlugin(LanguagePlugin):
         self.const_str: dict[str, tuple] = {}     # constant id -> (string literal source, KFile, owner Decl) (#67)
         kfiles, failed = [], []
         errs: dict[str, list] = {}
-        for rel in files:
-            try:
-                src = (project.root / rel).read_bytes()
-            except OSError:
+        t_parse = time.perf_counter()
+        root_s = str(project.root)
+        for rec in map_ordered(_parse_kotlin_file, [(root_s, rel) for rel in files], processes=False):
+            rel = rec["rel"]
+            if rec["kind"] != "ok":
                 failed.append(rel)
                 continue
-            psrc, n_susp = _suspend_lambdas(src)
-            if n_susp:
-                self.st["suspend_lambdas_rewritten"] += n_susp
+            if rec["n_susp"]:
+                self.st["suspend_lambdas_rewritten"] += rec["n_susp"]
                 self.st["files_with_suspend_lambdas"] += 1
-            psrc, n_route = _route_calls(psrc)
-            if n_route:
-                self.st["accessor_like_calls_rewritten"] += n_route
-            psrc, n_kw = _keyword_calls(psrc)
-            if n_kw:
-                self.st["keyword_named_calls_rewritten"] += n_kw
-            tree = p.parse(psrc)
-            dropped: list = []
-            if tree.root_node.has_error:
-                # #104: parse member by member; a member that still errors is blanked, the rest keep their nodes
-                nt, dropped, _ = reparse_members(p, psrc, tree)
-                if nt is not None:
-                    tree = nt
-                    self.st["files_reparsed_by_member"] += 1
-                    self.st["members_dropped_by_reparse"] += len(dropped)
-            kf = KFile(rel, src, tree)
-            self._ksrc[rel] = src            # names and text from the original bytes; offsets are unchanged
-            if tree.root_node.has_error or dropped:
+            if rec["n_route"]:
+                self.st["accessor_like_calls_rewritten"] += rec["n_route"]
+            if rec["n_kw"]:
+                self.st["keyword_named_calls_rewritten"] += rec["n_kw"]
+            if rec["reparsed"]:
+                self.st["files_reparsed_by_member"] += 1
+                self.st["members_dropped_by_reparse"] += rec["dropped"]
+            kf = rec["kf"]
+            self._ksrc[rel] = rec["src"]            # names and text from the original bytes; offsets are unchanged
+            if rec["err"] is not None:
                 self.st["files_with_syntax_errors"] += 1
-                errs[rel] = merge(tree_spans(tree.root_node) + [list(x) for x in dropped])
+                errs[rel] = rec["err"]
             kfiles.append(kf)
+        parse_s = time.perf_counter() - t_parse
         self._kf_by_rel = {kf.rel: kf for kf in kfiles}
         for kf in kfiles:            # pass 1: declarations
             self.cur = kf
@@ -406,7 +438,9 @@ class KotlinPlugin(LanguagePlugin):
         st.update({"mode": "heuristic", "files": len(kfiles),
                    "kt_files": sum(1 for kf in kfiles if kf.rel.endswith(".kt")),
                    "declarations": len(self.decls),
-                   "seconds": round(time.time() - t0, 2)})
+                   "seconds": round(time.time() - t0, 2),
+                   "timings": {"parse_extract": round(parse_s, 4),
+                               "resolve": round(time.time() - t0 - parse_s, 4)}})
         self._exported_stats = st
         project.options["kotlin_plugin"] = self
         project.options["kotlin_files"] = files
