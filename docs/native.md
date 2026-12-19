@@ -41,7 +41,7 @@ Exact mode runs when the indexer is installed. `CG_RUST_SCIP=0` or `CG_C_SCIP=0`
 | `CG_RUST_TARGETS` | extra rust-analyzer runs: `auto` (default, up to 3 targets the `cfg`s name), `0`, or a platform / triple list (`windows,macos`). Overrides `.cg.yaml` `rust.targets` |
 | `CG_COMPDB` | `compile_commands.json` or its directory |
 | `CG_CFAMILY=0` / `1` | disable or force the C/C++ plugin |
-| `CG_JOBS` | scip-clang workers |
+| `CG_JOBS` | scip-clang workers when set; also the `cg index` extraction worker count ([configuration](configuration.md#environment-variables)) |
 | `CG_NO_CARGO=1`, `CG_CARGO` | skip `cargo metadata`, or point at the cargo binary |
 | `CG_EXCLUDE_DIRS`, `CG_INCLUDE_DIRS` | C/C++ directory filters (comma-separated names) |
 | `CG_C_MASK_ANNOTATIONS=0` | do not blank annotation macros (`FOO_API`) before parsing |

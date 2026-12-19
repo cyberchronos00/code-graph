@@ -13,6 +13,9 @@ from .core.detect import detect
 from .core.model import ENTRY_KINDS, PROPAGATING
 from .core.plugin import GraphBuilder, Project, gc_paused
 from .core.store import GraphStore
+from .core.astwalk import patched as fast_ast_walk
+from .core.jobs import job_count, shutdown_pools
+from .core.timing import Timings
 from .plugins.laravel.plugin import LaravelPlugin
 from .plugins.php.plugin import PhpPlugin
 from .plugins.stubs.plugins import SCIP_PLUGINS
@@ -168,8 +171,20 @@ def index_project(root: str | Path, db_path: str | Path, name: str | None = None
     and vendored files (cg_code_graph/core/generated.py) stay out of the graph unless include_generated
     (`--include-generated`, .cg.yaml generated.include) indexes them with attrs.generated. Raises
     config.ConfigError for an invalid config file or root."""
+    with fast_ast_walk():
+        try:
+            return _index_project(root, db_path, name, scip, gates, python_roots, include_generated, redact_salt)
+        finally:
+            shutdown_pools()
+
+
+def _index_project(root: str | Path, db_path: str | Path, name: str | None = None, scip: list[str] | None = None,
+                   gates: str | None = None, python_roots: list[str] | None = None, include_generated: bool = False,
+                   redact_salt: str | None = None) -> dict:
     from .config import ConfigError, load as load_config, norm_root, resolve_path
     t0 = time.time()
+    timings = Timings()
+    jobs = job_count()
     project = Project(root=Path(root).resolve(), name=name or Path(root).name)
     project.options["config"] = cfg = load_config(project.root)
     if scip:
@@ -183,6 +198,7 @@ def index_project(root: str | Path, db_path: str | Path, name: str | None = None
             raise ConfigError(f"{cfg['file']}: gates: {cfg['gates']!r} does not exist")
     if gates:
         project.options["gates"] = json.loads(Path(gates).read_text())["scenarios"]
+    t_disc = time.perf_counter()
     project.detected = detect(project.root)
     # one file scan up front: coverage counts + the generated / copied / vendored classification every walk consults
     from .core.generated import Classifier, apply as apply_generated
@@ -207,6 +223,7 @@ def index_project(root: str | Path, db_path: str | Path, name: str | None = None
     if gates_from:
         stats["gates_from"] = gates_from
     plan = setup(project)
+    timings.add("discover", time.perf_counter() - t_disc)
     stats["presets"] = {"applied": plan["presets"], "languages": plan["languages"], "frameworks": plan["frameworks"]}
     if plan["removed"]:
         stats["presets"]["frameworks_removed"] = plan["removed"]
@@ -222,13 +239,23 @@ def index_project(root: str | Path, db_path: str | Path, name: str | None = None
             continue
         n0, e0 = len(builder.nodes), len(builder.edges)
         lp.file_report = None
+        t_lp = time.perf_counter()
         try:
             st = lp.index(project, builder, fws)
         except Exception as ex:  # noqa: BLE001
             stats["plugins"][lp.name] = {"status": "skipped", "reason": f"{type(ex).__name__}: {str(ex)[:300]}",
                                          "partial_nodes": len(builder.nodes) - n0, "partial_edges": len(builder.edges) - e0}
             continue
+        lp_s = time.perf_counter() - t_lp
         stats["plugins"][lp.name] = st
+        plug_t = (st or {}).get("timings") if isinstance(st, dict) else None
+        if isinstance(plug_t, dict) and ("parse_extract" in plug_t or "resolve" in plug_t):
+            pe, rs = float(plug_t.get("parse_extract") or 0), float(plug_t.get("resolve") or 0)
+        else:
+            pe, rs = lp_s, 0.0
+        timings.add("parse_extract", pe)
+        timings.add("resolve", rs)
+        timings.add_plugin(lp.name, parse_extract=pe, resolve=rs, total=lp_s)
         if isinstance(st, dict) and st.get("status") in ("skipped", "error", "stub"):
             continue
         if getattr(lp, "file_report", None) is not None:
@@ -236,15 +263,20 @@ def index_project(root: str | Path, db_path: str | Path, name: str | None = None
             lp.file_report = None
         ctx = getattr(lp, "program", None)
         for fw in fws:
+            t_fw = time.perf_counter()
             try:
                 stats["plugins"][f"{lp.name}/{fw.name}"] = fw.contribute(project, builder, ctx)
             except Exception as ex:  # noqa: BLE001
                 stats["plugins"][f"{lp.name}/{fw.name}"] = {"status": "skipped", "reason": f"{type(ex).__name__}: {str(ex)[:300]}",
                                                             "at": _crash_site(ex)}
+            fw_s = time.perf_counter() - t_fw
+            timings.add("framework", fw_s)
+            timings.add_plugin(f"{lp.name}/{fw.name}", framework=fw_s, total=fw_s)
         if fws and hasattr(lp, "after_frameworks"):
             lp.after_frameworks(builder, st)
         if hasattr(lp, "link_test_requests"):
             lp.link_test_requests(builder, st)
+    t_passes = time.perf_counter()
     for fw in frameworks:
         if f"{fw.language}/{fw.name}" not in stats["plugins"]:
             stats["plugins"][f"{fw.language}/{fw.name}"] = {"status": "detected; language plugin not active"}
@@ -416,9 +448,11 @@ def index_project(root: str | Path, db_path: str | Path, name: str | None = None
             file_reports[lang]["syntax_errors"] = summarize_syntax_errors(
                 lang, project.root, raw, names_by_file, file_reports[lang].get("parse_failed"))
     # completeness: one file scan for coverage + the blind-spot detectors (patterns no plugin models)
+    timings.add("resolve", time.perf_counter() - t_passes)
     from .coverage import compute
     from .blindspots import detect as detect_blind_spots
     t_cov = time.time()
+    t_comp = time.perf_counter()
     progs = {lp.name: lp.program for lp in plan["language_plugins"] if getattr(lp, "program", None) is not None
              and lp.name in stats["plugins"] and "status" not in (stats["plugins"][lp.name] or {})}
     bspots = detect_blind_spots(project.root, scanned.paths, builder, progs)
@@ -433,7 +467,8 @@ def index_project(root: str | Path, db_path: str | Path, name: str | None = None
     from .http_wrappers import apply as apply_http_wrappers
     if (hw := apply_http_wrappers(project, builder)):
         stats["http_wrappers"] = hw
-    store = GraphStore.create(db_path)
+    t_db = time.perf_counter()
+    store = GraphStore.create(db_path, indexes=False)
     with gc_paused():
         store.write(builder.nodes.values(), builder.edges.values())
     store.db.executemany("INSERT INTO node_entry VALUES (?,?,?,?)", rows)
@@ -445,6 +480,8 @@ def index_project(root: str | Path, db_path: str | Path, name: str | None = None
     for lp in plan["language_plugins"]:
         store.db.executemany("INSERT OR REPLACE INTO gate_predicates VALUES (?,?,?,?)", getattr(lp, "gate_predicates", []) or [])
     store.db.commit()
+    store.create_indexes()
+    timings.add("db_write", time.perf_counter() - t_db)
     stats["coverage"] = compute(project.root, {k: v for k, v in stats["plugins"].items() if "/" not in k and not k.startswith("scip:")},
                                 scip_imported=bool(scip), reports=file_reports, scanned=scanned, blind_spots=bspots,
                                 warnings=scip_warnings(stats["plugins"]))
@@ -460,7 +497,7 @@ def index_project(root: str | Path, db_path: str | Path, name: str | None = None
         stats["coverage"]["generated"] = gsum
     # starter queries for the visual view / MCP, derived from this graph (each resolves to existing nodes)
     from .starters import generate as gen_starters
-    t_st = time.time()
+    t_st = time.perf_counter()
     store.set_meta(project=project.name, root=str(project.root), stats=stats, redact_salt=builder.redact_salt)    # presets / config for the route guards
     gst = GraphStore(db_path)
     try:
@@ -472,7 +509,8 @@ def index_project(root: str | Path, db_path: str | Path, name: str | None = None
         stats["starters"], stats["starters_error"] = [], f"{type(ex).__name__}: {str(ex)[:200]}"
     finally:
         gst.db.close()
-    stats["starters_seconds"] = round(time.time() - t_st, 2)
+    stats["starters_seconds"] = round(time.perf_counter() - t_st, 2)
+    timings.add("starters", time.perf_counter() - t_st)
     from .plugins.ts.react_router import reconcile_detection
     reconcile_detection(project, plan, stats)
     stats["coverage"]["setup"] = {"frameworks": sorted(plan["frameworks"]), "presets": plan["presets"],
@@ -489,10 +527,14 @@ def index_project(root: str | Path, db_path: str | Path, name: str | None = None
     if inc:
         stats["incomplete"] = inc       # a supported language was not indexed at all (#239)
     stats["completeness_seconds"] = round(t_tag - t_cov, 2)
+    timings.add("completeness", max(0.0, time.perf_counter() - t_comp
+                                    - timings.stages.get("db_write", 0.0)
+                                    - timings.stages.get("starters", 0.0)))
     stats["scan_seconds"] = scan_seconds
     stats["nodes"] = len(builder.nodes)
     stats["edges"] = len(builder.edges)
     stats["index_seconds"] = round(time.time() - t0, 2)
+    stats["timings"] = timings.as_dict(jobs=jobs)
     head = _git_head(project.root)
     extra = {"commit": head} if head else {}
     store.set_meta(project=project.name, root=str(project.root), stats=stats,

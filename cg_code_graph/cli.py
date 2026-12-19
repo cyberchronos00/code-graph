@@ -347,6 +347,9 @@ def _main(argv=None):
     ap.add_argument("--version", action="version", version=f"cg {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("index", help="detect languages / frameworks under ROOT and build the graph DB (stats JSON on stdout, coverage on stderr)"); p.add_argument("root"); p.add_argument("--db", required=True); p.add_argument("--name"); p.add_argument("--scip", action="append"); p.add_argument("--gates", help="gate scenarios JSON (e.g. examples/bookstore.gates.json)"); p.add_argument("--allow-incomplete", action="store_true", help="exit 0 even when most supported source files could not be indexed (missing PHP / Node / Dart toolchain); the WARNING / ERROR lines still print")
+    p.add_argument("--profile", nargs="?", const="-", metavar="PATH",
+                   help="run cProfile over the index; print stats.timings and top hotspots (write the report to PATH when given)")
+    p.add_argument("--json", action="store_true", help="stats JSON on stdout (the default; accepted for uniformity)")
     p.add_argument("--python-root", action="append", metavar="DIR",
                    help="Python source root, relative to ROOT (repeatable); replaces detection and python.source_roots in .cg.yaml")
     p.add_argument("--no-apps", action="store_true",
@@ -798,8 +801,26 @@ def _main(argv=None):
             cfg = load_config(a.root) if not a.no_apps else {}
             if cfg.get("apps"):        # workspace: index each app into one combined graph
                 from .apps import index_apps, render as render_apps
-                summary = index_apps(a.root, a.db, cfg, a.scip, python_roots=a.python_root,
-                                     include_generated=a.include_generated)
+                if getattr(a, "profile", None) is not None:
+                    import cProfile
+                    from .core.timing import profile_report
+                    pr = cProfile.Profile()
+                    pr.enable()
+                    try:
+                        summary = index_apps(a.root, a.db, cfg, a.scip, python_roots=a.python_root,
+                                             include_generated=a.include_generated)
+                    finally:
+                        pr.disable()
+                    report = profile_report(pr, None)
+                    dest = a.profile
+                    if dest and dest != "-":
+                        from pathlib import Path as _P
+                        _P(dest).write_text(report, encoding="utf-8")
+                        print(f"cg index: profile written to {dest}", file=sys.stderr)
+                    print(report, file=sys.stderr)
+                else:
+                    summary = index_apps(a.root, a.db, cfg, a.scip, python_roots=a.python_root,
+                                         include_generated=a.include_generated)
                 print(json.dumps({k: v for k, v in summary.items()}, indent=2, default=str))
                 print(render_apps(summary), file=sys.stderr)
                 from .coverage import incomplete_lines
@@ -809,8 +830,26 @@ def _main(argv=None):
                         print(ln, file=sys.stderr)
                     fatal = fatal or bool((app.get("incomplete") or {}).get("fatal"))
                 return 3 if fatal and not a.allow_incomplete else None
-            st = index_project(a.root, a.db, a.name, a.scip, gates=a.gates, python_roots=a.python_root,
-                               include_generated=a.include_generated)
+            if getattr(a, "profile", None) is not None:
+                import cProfile
+                from .core.timing import profile_report
+                pr = cProfile.Profile()
+                pr.enable()
+                try:
+                    st = index_project(a.root, a.db, a.name, a.scip, gates=a.gates, python_roots=a.python_root,
+                                       include_generated=a.include_generated)
+                finally:
+                    pr.disable()
+                report = profile_report(pr, st.get("timings"))
+                dest = a.profile
+                if dest and dest != "-":
+                    from pathlib import Path as _P
+                    _P(dest).write_text(report, encoding="utf-8")
+                    print(f"cg index: profile written to {dest}", file=sys.stderr)
+                print(report, file=sys.stderr)
+            else:
+                st = index_project(a.root, a.db, a.name, a.scip, gates=a.gates, python_roots=a.python_root,
+                                   include_generated=a.include_generated)
         except ConfigError as ex:
             print(f"cg index: {ex}", file=sys.stderr)
             return 2

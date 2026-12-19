@@ -680,6 +680,7 @@ void main(List<String> argv) {
   bool onIncludePath(String r) => included(r) || include.any((i) => i.startsWith('$r/'));
   bool skippedName(String name) => skip.contains(name) || (name.startsWith('.') && !keep.contains(name));
   final skipSuffix = (cfg['skip_suffixes'] as List? ?? ['.freezed.dart', '.mocks.dart']).cast<String>();
+  final onlyFiles = cfg['only_files'] == null ? null : {...(cfg['only_files'] as List).cast<String>()};
   final files = <Map<String, dynamic>>[];
   final failures = <Map<String, dynamic>>[];
   var skipped = 0;
@@ -693,8 +694,9 @@ void main(List<String> argv) {
       if (e is Directory) {
         final own = forced || skippedName(name);
         if (onIncludePath(rel) || !own) walk(e, own && !included(rel));
-      } else if (e is File && name.endsWith('.dart')) {
+        } else if (e is File && name.endsWith('.dart')) {
         if (forced && !included(rel)) continue;
+        if (onlyFiles != null && !onlyFiles.contains(rel)) continue;
         if (skipSuffix.any((s) => name.endsWith(s))) {
           skipped++;
           continue;

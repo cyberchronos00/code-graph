@@ -24,6 +24,7 @@ Exact mode (`CG_JAVA_SCIP` / a shared scip-java index) maps compiler symbols ont
 from __future__ import annotations
 
 import os
+import threading
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -33,6 +34,7 @@ from ...core.fsutil import keep_file
 from ...core.model import EXACT, HEURISTIC
 from ...core.paths import rules as path_rules
 from ...core.plugin import GraphBuilder, LanguagePlugin, Project
+from ...core.jobs import map_ordered
 from ...core.syntax_errors import merge, tree_spans
 from ..native.ts import TreeSitterMissing
 
@@ -54,6 +56,31 @@ def parser():
         raise TreeSitterMissing(
             f"tree-sitter grammar for java not installed ({e}); pip install tree-sitter tree-sitter-java") from e
     return Parser(Language(m.language()))
+
+
+_JV_TLS = threading.local()
+
+
+def _thread_parser():
+    p = getattr(_JV_TLS, "parser", None)
+    if p is None:
+        _JV_TLS.parser = p = parser()
+    return p
+
+
+def _parse_java_file(payload: tuple) -> dict:
+    root, rel = payload
+    try:
+        raw = (Path(root) / rel).read_bytes()
+    except OSError:
+        return {"rel": rel, "kind": "failed"}
+    src, utf8 = _as_utf8(raw)
+    try:
+        tree = _thread_parser().parse(src)
+    except Exception:
+        return {"rel": rel, "kind": "failed"}
+    err = merge(tree_spans(tree.root_node)) if tree.root_node.has_error else None
+    return {"rel": rel, "kind": "ok", "src": src, "utf8": utf8, "jf": JFile(rel, src, tree), "err": err}
 
 
 def source_files(root: Path, project=None) -> list[str]:
@@ -136,25 +163,20 @@ class JavaPlugin(LanguagePlugin):
         spring_mod.prepare(self, project.root)
         jfiles, failed = [], []
         errs: dict[str, list] = {}
-        for rel in files:
-            try:
-                raw = (project.root / rel).read_bytes()
-            except OSError:
+        t_parse = time.perf_counter()
+        root_s = str(project.root)
+        for rec in map_ordered(_parse_java_file, [(root_s, rel) for rel in files], processes=False):
+            rel = rec["rel"]
+            if rec["kind"] != "ok":
                 failed.append(rel)
                 continue
-            src, utf8 = _as_utf8(raw)
-            if not utf8:
+            if not rec["utf8"]:
                 self.st["non_utf8_files"] += 1
-            try:
-                tree = p.parse(src)
-            except Exception:
-                failed.append(rel)
-                continue
-            jf = JFile(rel, src, tree)
-            if tree.root_node.has_error:
+            if rec["err"] is not None:
                 self.st["files_with_syntax_errors"] += 1
-                errs[rel] = merge(tree_spans(tree.root_node))
-            jfiles.append(jf)
+                errs[rel] = rec["err"]
+            jfiles.append(rec["jf"])
+        parse_s = time.perf_counter() - t_parse
         self._jf_by_rel = {jf.rel: jf for jf in jfiles}
         for jf in jfiles:
             self.cur = jf
@@ -193,7 +215,9 @@ class JavaPlugin(LanguagePlugin):
             kp._finish_exact(project, project.options.get("kotlin_files") or [], kp._exported_stats)
         st = dict(self.st)
         st.update({"mode": mode, "files": len(jfiles), "declarations": len(self.decls),
-                   "seconds": round(time.time() - t0, 2)})
+                   "seconds": round(time.time() - t0, 2),
+                   "timings": {"parse_extract": round(parse_s, 4),
+                               "resolve": round(time.time() - t0 - parse_s, 4)}})
         return st
 
     def _exact(self, project: Project, files: list[str]) -> str:
