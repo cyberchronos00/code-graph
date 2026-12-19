@@ -2,7 +2,7 @@
 
 Run:  .venv/bin/python -m cg_code_graph.mcp_server --db out/graph.db [--root path/to/project --gates path/to/gates.json] [--plans plans/]
 
-Tools: how, brief, explore, diff_impact, verify, reuse, reaches, impact, callers, siblings, writers, readers, roundtrip, lint_async_state, routes, node, search, stats, starters, index, downstream, path,
+Tools: how, brief, check, explore, diff_impact, verify, reuse, reaches, impact, callers, siblings, writers, readers, roundtrip, lint_async_state, routes, node, search, stats, starters, index, downstream, path,
 api_calls, resolutions, channels, bridges, protocol_links, llm_tools, external_systems, tests_covering, affected, coverage, platforms, platform_divergence, plan_list, plan_load, plan_validate, plan_check, plan_baseline (planned-change layer,
 plans/<name>.yaml).
 Point --db at a combined graph (`cg link`, any number of repos) to query across repos (pages -> routes -> tables).
@@ -195,7 +195,7 @@ _STALE_NOTE = ("index note: files changed since this graph was built; answers ma
 def _stale_note(tool_name: str) -> str:
     """One line when the working tree changed since the DB was built. Cached for 5s. Empty when
     the check does not apply or anything goes wrong (never raises)."""
-    if tool_name in ("index", "doctor", "diff_impact", "how") or cg_env("NO_STALE_CHECK") == "1":
+    if tool_name in ("index", "doctor", "diff_impact", "check", "how") or cg_env("NO_STALE_CHECK") == "1":
         return ""
     try:
         key = (STATE["db"], STATE["root"])
@@ -1506,6 +1506,38 @@ def brief(task: str = "", query: str = "", files: list[str] | str | None = None,
             return B.to_json(res)
         return "brief: nothing matched\n" + B.render(res)
     return B.to_json(res) if json else B.render(res)
+
+
+def _check_root() -> str | None:
+    if STATE.get("root"):
+        return STATE["root"]
+    entry = STATE.get("graph_entry")
+    if entry is not None and getattr(entry, "roots", None):
+        return str(entry.roots[0])
+    return None
+
+
+@tool
+def check(base: str = "", head: str = "", scope: str = "", new_only: bool = False,
+          all: bool = False, json: bool = False) -> str:
+    """Use before opening a PR: one pass/fail gate over the overlay and the diff. Lists what changed, which
+    symbols / routes / contracts it affects, and findings (siblings not changed, possible duplicates) marked
+    new in this PR or already on base. Default gate fails only on new findings so pre-existing base issues
+    do not fail the PR; all=true includes already-on-base findings. new_only=true hides the already-on-base
+    rows. json=true returns pure JSON with status, counts and findings. base defaults to the auto-detected
+    base branch; head defaults to the working tree."""
+    from . import check as C
+    if new_only and all:
+        err = "check: new_only and all cannot be used together"
+        return C.to_json({"ok": False, "status": "error", "exit_code": 2, "error": err}) if json else err
+    try:
+        res = C.run(STATE.get("db"), root=_check_root(), base=base or None, head=head or None,
+                    scope=scope or None, new_only=new_only, include_all=all)
+    except C.CheckError as ex:
+        err = f"check: {ex}"
+        return C.to_json({"ok": False, "status": "error", "exit_code": 2, "error": str(ex)}) if json else err
+    _scope([c["id"] for c in res.get("changed") or [] if c.get("id")])
+    return C.to_json(res) if json else C.render(res)
 
 
 @tool

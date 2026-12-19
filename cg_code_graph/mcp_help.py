@@ -15,6 +15,9 @@ HEADS: dict[str, tuple[str, str]] = {
     "brief": ("Use first for a task or issue: a budgeted starting-scope pack (starting points, connections, reuse, "
               "tests, snippets). explore answers \"how does X work\"; brief is the edit-ready pack.",
               'brief(task="place an order")'),
+    "check": ("Use before opening a PR: one pass/fail gate of what the diff changed, what it affects, and new "
+              "findings versus already on base. verify checks a cg-plan; diff_impact lists review scope.",
+              'check(base="origin/main")'),
     "explore": ("Use first for a broad question (\"how does X work\"): source, entry points, call paths and blast "
                 "radius in one call. For one known symbol use node / impact instead.", 'explore(query="refund flow")'),
     "search": ("Use to find a symbol's id or file when you only know part of its name (instead of grep). For one "
