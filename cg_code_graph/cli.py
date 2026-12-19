@@ -22,7 +22,7 @@
   python -m cg_code_graph.cli channels [PATTERN] --db ...   (who can join, which events publish, which client code listens)
   python -m cg_code_graph.cli tests <spec> --db ...          (tests covering a symbol / route / table: direct + transitive)
   python -m cg_code_graph.cli bridges [PATTERN] --db ... [--protocol capacitor] [--unmatched]   (web / native bridge calls)
-  python -m cg_code_graph.cli external [PATTERN] --db ... [--protocol P] [--source S] [--tls-off]   (databases, caches, brokers, mail ... and who reaches them)
+  python -m cg_code_graph.cli external [PATTERN] --db ... [--protocol P] [--source S] [--tls-off] [--check]   (databases, caches, brokers, mail ... and who reaches them)
   python -m cg_code_graph.cli tools [PATTERN] --db ... [--framework F] [--agent A] [--unmatched]   (LLM / MCP tools: handler, tables, agents, checks)
   python -m cg_code_graph.cli protocols [PATTERN] --db ... [--protocol P] [--side send|receive] [--unmatched] [--listeners]   (every protocol endpoint: senders, receivers, checks; listening sockets)
   python -m cg_code_graph.cli platforms [summary|divergence] --db ... [--target ios]   (platform-specific code, gaps between variants)
@@ -142,10 +142,21 @@ def _print_impact_compact(st, parsed, res) -> None:
     callers, entries = res["callers"], res["entry_points"]
     shown_c = callers[:_COMPACT_CALLERS]
     print(f"callers (transitive): {len(callers)}  showing {len(shown_c)}")
-    labels = _impact_labels(shown_c, lambda c: c.get("fqn") or c["id"], lambda c: c.get("module") or c.get("kind"))
-    for caller, label in zip(shown_c, labels):
-        loc = f"  @ {Q.short_path(caller.get('file'))}:{caller.get('line')}" if caller.get("file") else ""
-        print(f"  d={caller['depth']} [{caller['module'] or caller['kind']}] {label}{loc}{Q.caller_label(caller)}")
+    if res.get("column_callers") is not None:
+        table_rows = (res.get("table_callers") or [])[:_COMPACT_CALLERS]
+        print(f"  table-level: {len(res.get('table_callers') or [])}  showing {len(table_rows)}")
+        labels = _impact_labels(table_rows, lambda c: c.get("fqn") or c["id"], lambda c: c.get("module") or c.get("kind"))
+        for caller, label in zip(table_rows, labels):
+            loc = f"  @ {Q.short_path(caller.get('file'))}:{caller.get('line')}" if caller.get("file") else ""
+            print(f"    d={caller['depth']} [{caller['module'] or caller['kind']}] {label}{loc}{Q.caller_label(caller)}")
+        print(f"  column-only: {res.get('column_only_count') or 0}")
+        for col, rows in (res.get("column_callers") or {}).items():
+            print(f"    {col} ({len(rows)})")
+    else:
+        labels = _impact_labels(shown_c, lambda c: c.get("fqn") or c["id"], lambda c: c.get("module") or c.get("kind"))
+        for caller, label in zip(shown_c, labels):
+            loc = f"  @ {Q.short_path(caller.get('file'))}:{caller.get('line')}" if caller.get("file") else ""
+            print(f"  d={caller['depth']} [{caller['module'] or caller['kind']}] {label}{loc}{Q.caller_label(caller)}")
     if len(callers) > len(shown_c):
         print(f"{len(callers) - len(shown_c)} more callers, drop --compact for the full list")
     shown_e = entries[:_COMPACT_ENTRIES]
@@ -466,6 +477,9 @@ def _main(argv=None):
     p.add_argument("--protocol", help="postgres, mysql, redis, smtp, amqp, mongodb, ldap, ssh, ftp, s3, https, ...")
     p.add_argument("--source", help="address or credential source: literal, env, env-example, compose, config")
     p.add_argument("--tls-off", action="store_true", help="only systems known to be reached without TLS")
+    p.add_argument("--check", action="store_true",
+                   help="flag hard-coded credentials, plaintext protocols on non-internal hosts, and one system "
+                        "used by several repos with different credentials; exit 1 when any finding remains")
     p.add_argument("--max-items", type=int, default=60)
     p = sub.add_parser("surface", help="security views over recorded facts: inbound / outbound attack surface and findings "
                                         "(hardcoded credentials, plaintext protocols, disabled TLS / SSH verification, unverified "
@@ -756,6 +770,8 @@ def _main(argv=None):
         if name == "impact":
             p.add_argument("--plans-dir", help="also list external clients from the snapshot files in this directory (e.g. examples/plans)")
             p.add_argument("--compact", action="store_true", help=_COMPACT_HELP)
+            p.add_argument("--exclude-pk", "--no-pk", dest="exclude_pk", action="store_true",
+                           help="on a table target, omit callers that only read the primary key column")
     a = ap.parse_args(_db_args(ap, args_in))
     if a.cmd in OVERLAY_CMDS:
         _use_overlay(a, a.cmd)
@@ -1066,7 +1082,11 @@ def _main(argv=None):
         print(json.dumps(res, indent=1, default=str) if a.json else render_bridges(res))
         return
     if a.cmd == "external":
-        from .external import external, render_external
+        from .external import check_external, external, render_check, render_external
+        if a.check:
+            res = check_external(st, a.pattern, protocol=a.protocol)
+            print(json.dumps(res, indent=1, default=str) if a.json else render_check(res))
+            return 0 if res["ok"] else 1
         res = external(st, a.pattern, protocol=a.protocol, source=a.source, tls_off=a.tls_off,
                        max_items=max(a.max_items, 200) if a.json else a.max_items)
         print(json.dumps(res, indent=1, default=str) if a.json else render_external(res, max_items=a.max_items))
@@ -1159,7 +1179,8 @@ def _main(argv=None):
     elif a.cmd == "impact":
         if _unknown_route(st, a.spec, a.json):
             return
-        res = Q.impact(st, a.spec, min_conf=a.min_confidence, platform=a.platform)
+        res = Q.impact(st, a.spec, min_conf=a.min_confidence, platform=a.platform,
+                       exclude_pk=bool(getattr(a, "exclude_pk", False)))
         if a.json:
             res["completeness"] = _completeness(st, list(res["targets"]) + [c["id"] for c in res["callers"]])
             print(json.dumps(res, indent=1, default=str)); return
@@ -1192,10 +1213,26 @@ def _main(argv=None):
             return
         nc = res.get("callers_candidate") or 0
         print(f"callers (transitive): {len(res['callers']) - nc}" + (f" (+{nc} candidate)" if nc else ""))
-        caller_names = _impact_labels(res["callers"], lambda c: c.get("fqn") or c["id"], lambda c: c.get("module") or c.get("kind"))
-        for c, nm in zip(res["callers"], caller_names):
-            loc = f"  @ {c['file']}:{c['line']}" if Q.NATIVE_FILE_RE.search(c.get("file") or "") else ""
-            print(f"  d={c['depth']} [{c['module'] or c['kind']}] {nm}{loc}{Q.caller_label(c)}")
+        if res.get("column_callers") is not None:
+            table_rows = res.get("table_callers") or []
+            print(f"  table-level: {len(table_rows)}")
+            caller_names = _impact_labels(table_rows, lambda c: c.get("fqn") or c["id"], lambda c: c.get("module") or c.get("kind"))
+            for c, nm in zip(table_rows, caller_names):
+                loc = f"  @ {c['file']}:{c['line']}" if Q.NATIVE_FILE_RE.search(c.get("file") or "") else ""
+                print(f"    d={c['depth']} [{c['module'] or c['kind']}] {nm}{loc}{Q.caller_label(c)}")
+            col_groups = res.get("column_callers") or {}
+            print(f"  column-only: {res.get('column_only_count') or 0}")
+            for col, rows in col_groups.items():
+                print(f"    {col} ({len(rows)})")
+                names = _impact_labels(rows, lambda c: c.get("fqn") or c["id"], lambda c: c.get("module") or c.get("kind"))
+                for c, nm in zip(rows, names):
+                    loc = f"  @ {c['file']}:{c['line']}" if Q.NATIVE_FILE_RE.search(c.get("file") or "") else ""
+                    print(f"      d={c['depth']} [{c['module'] or c['kind']}] {nm}{loc}{Q.caller_label(c)}")
+        else:
+            caller_names = _impact_labels(res["callers"], lambda c: c.get("fqn") or c["id"], lambda c: c.get("module") or c.get("kind"))
+            for c, nm in zip(res["callers"], caller_names):
+                loc = f"  @ {c['file']}:{c['line']}" if Q.NATIVE_FILE_RE.search(c.get("file") or "") else ""
+                print(f"  d={c['depth']} [{c['module'] or c['kind']}] {nm}{loc}{Q.caller_label(c)}")
         print(f"entry points: {len(res['entry_points'])}")
         entry_names = _impact_labels(res["entry_points"], lambda e: e["name"], lambda e: e.get("entry_kind"))
         for e, nm0 in zip(res["entry_points"], entry_names):

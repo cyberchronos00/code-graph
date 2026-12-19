@@ -8,6 +8,11 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+### Added
+- PHP / Laravel externals (#114): `new PDO` resolves a DSN from a literal, a local variable, `env()` / `getenv()`, or `config()`. `Mail::mailer()`, `Storage::disk()` (including sftp / ftp disks), `Redis::`, and `Cache::store()` / `Cache::` connect to the system named by `config/mail.php`, `config/filesystems.php`, `config/database.php` and `config/cache.php`. Config-script edges stay.
+- `cg external --check` (`--json`) flags hard-coded credentials, plaintext protocols on non-internal hosts, and one external system used by several repos with different credentials. Exit 1 when any finding remains, 0 when clean. Internal hosts: `localhost`, `127.0.0.1`, `::1`, `*.localhost`, `*.local`, and docker-compose / single-label service names.
+- `cg impact table:<name>` groups column-only callers by column in text and `--json`. `--exclude-pk` / `--no-pk` omits callers that only read the primary key.
+
 ## [0.40.0] - 2026-12-19
 
 ### Fixed
