@@ -8,6 +8,12 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+### Added
+- `cg check`: pre-PR pass/fail gate (CLI and MCP `check`) that overlays the graph, lists what the diff changed and which symbols / routes / contracts it affects, and reports findings as new in this PR or already on base. Default gate fails only on new findings; `--all` includes pre-existing ones. Exit 0 / 1 / 2. `--json` is structured pass/fail. Registry mode takes `repo`.
+
+### Fixed
+- MCP `brief` with `json=true` and no matches returns pure JSON (no `brief: nothing matched` prefix).
+
 ## [0.37.0] - 2026-12-19
 
 ### Added

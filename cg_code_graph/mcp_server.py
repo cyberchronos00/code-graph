@@ -1502,8 +1502,9 @@ def brief(task: str = "", query: str = "", files: list[str] | str | None = None,
                   include_snippets=include_snippets, root=STATE.get("root"))
     _scope([s["id"] for s in res.get("starting_points") or [] if s.get("id")])
     if not res.get("starting_points") and text:
-        body = B.to_json(res) if json else B.render(res)
-        return "brief: nothing matched\n" + body
+        if json:
+            return B.to_json(res)
+        return "brief: nothing matched\n" + B.render(res)
     return B.to_json(res) if json else B.render(res)
 
 
