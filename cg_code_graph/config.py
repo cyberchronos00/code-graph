@@ -62,7 +62,7 @@ SCHEMA: dict[str, set | None] = {     # top-level key -> allowed sub-keys (None:
     "plans": {"dir", "text_mention_dirs"}, "viz": {"presets"}, "generated": {"paths", "vendored", "keep", "include"},
     "platforms": {"targets", "paths", "file_suffixes", "path_conventions", "xcode_membership", "cmake_membership",
                   "processes", "compile_commands"}, "include": None, "apps": None,
-    "rust": {"targets"}, "protocols": {"external"}, "lossy": None, "surface": {"ignore"},
+    "rust": {"targets"}, "go": {"scip"}, "protocols": {"external"}, "lossy": None, "surface": {"ignore"},
     "diff_impact": {"deep_paths", "siblings", "siblings_limit", "duplicates"},
     "dbs": None, "default_db": None, "settings": None, "http_wrappers": None, "stale": None,
 }
@@ -313,6 +313,9 @@ def parse(data: Any, fname: str = ".cg.yaml") -> dict:
     rs = _section(data, "rust", fname)
     if rs is not None and rs.get("targets") is not None:
         out["rust"] = {"targets": rust_targets(rs["targets"], f"{fname}: rust.targets")}
+    gs = _section(data, "go", fname)
+    if gs is not None and gs.get("scip") is not None:
+        out["go"] = {"scip": _go_scip(gs["scip"], f"{fname}: go.scip")}
     fw = _section(data, "frameworks", fname)
     if fw is not None:
         out["frameworks"] = {}
@@ -469,6 +472,15 @@ def app_pairs(apps: list[dict]) -> list[tuple[dict, dict]]:
         if a["role"] == "frontend":
             out += [(a, by[n]) for n in a["links"]] if "links" in a else [(a, b) for b in backends]
     return out
+
+
+def _go_scip(v, where: str):
+    """`go.scip`: on (default) or off / false. Off keeps the tree-sitter heuristic layer."""
+    if v is False or (isinstance(v, str) and v.strip().lower() in ("off", "none", "0", "false")):
+        return "off"
+    if v is True or (isinstance(v, str) and v.strip().lower() in ("on", "1", "true", "auto")):
+        return "on"
+    raise ConfigError(f"{where}: expected on or off, got {v!r}")
 
 
 def rust_targets(v, where: str) -> str:

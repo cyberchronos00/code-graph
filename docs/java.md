@@ -51,7 +51,7 @@ One scip-java run per project root is cached (`~/.cache/cg/scip`; `CG_NO_CACHE=1
 
 | source | when it is used |
 |---|---|
-| `--scip FILE` | documents include `.java` (this plugin) or `.kt` / `.kts` (the Kotlin plugin). A mixed index is used by both. Go and other languages still use the generic importer |
+| `--scip FILE` | documents include `.java` (this plugin) or `.kt` / `.kts` (the Kotlin plugin). A mixed index is used by both. Go documents are consumed by the [Go](go.md) plugin. Other languages still use the generic importer |
 | `CG_JAVA_SCIP_FILE` | a prebuilt index. Wins over `CG_KOTLIN_SCIP_FILE` when both are set |
 | `CG_KOTLIN_SCIP_FILE` | the same prebuilt index, when `CG_JAVA_SCIP_FILE` is unset |
 | `CG_JAVA_SCIP=1` or `CG_KOTLIN_SCIP=1` | either name starts the one run. `CG_KOTLIN_SCIP` keeps working for Kotlin-only trees |

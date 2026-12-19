@@ -8,6 +8,9 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+### Added
+- Go language plugin (#166 part 1): tree-sitter-go extracts packages from `go.mod` / `go.work`, structs, interfaces, methods, and heuristic calls. Implicit interfaces emit `IMPLEMENTED_BY`. `func main` and `func init` are entry points. `_linux.go` suffixes and `//go:build` feed platform conditions. Exact mode runs scip-go by default when `go` and `scip-go` are installed (`CG_GO_SCIP=0` turns it off) through the runner cache. `cg coverage`, `cg doctor`, `cg setup go`, and `install.sh --with go` cover the new language. See [Go](docs/go.md).
+
 ## [0.41.0] - 2026-12-19
 
 ### Added

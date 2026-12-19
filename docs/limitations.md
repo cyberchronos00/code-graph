@@ -46,7 +46,7 @@ cg describes the indexed code. It does not model what a process does at run time
 - A database connection chosen at run time from data (`Book::on($tenant->connection)`, a name read from a request or a property set in a constructor from an unknown source) is `?` on the table and column edges; `--connection ?` lists them. A name built from a parameter or a local is `?` too. Read / write replicas (`read` / `write` hosts inside one connection) are one connection.
 - Dangling symlinks are skipped with a per-file warning. The TypeScript walker does not follow symlinked directories.
 - References taken from a SCIP index are attributed to the nearest enclosing definition by source range.
-- Go is a SCIP recipe (`plugins/stubs`), not a language plugin. Without a SCIP index its files are `unsupported`. Java is a language plugin ([Java](java.md)): heuristic by default, exact with scip-java when `CG_JAVA_SCIP=1` (one run shared with Kotlin). Spring facts are extracted with Kotlin from the shared JVM module.
+- Go is a language plugin: heuristic by default when `go` or `scip-go` is missing, exact with scip-go when both are installed (`CG_GO_SCIP=0` turns exact mode off). Web frameworks, GORM / sqlc, and Go tests land in a later change. Java is a language plugin ([Java](java.md)): heuristic by default, exact with scip-java when `CG_JAVA_SCIP=1` (one run shared with Kotlin). Spring facts are extracted with Kotlin from the shared JVM module.
 
 ## Link, payload, and guards
 
@@ -109,6 +109,7 @@ cg describes the indexed code. It does not model what a process does at run time
 | Kotlin | [Kotlin](kotlin.md) |
 | Java | [Java](java.md) |
 | Swift | [Swift](swift.md) |
+| Go | [Go](go.md) |
 | Platforms and variants | [Platforms](platforms.md) |
 | Channels and tests | [Channels and tests](channels-and-tests.md) |
 | Protocols | [Protocol links](protocols.md) |

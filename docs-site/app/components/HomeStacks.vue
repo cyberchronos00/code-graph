@@ -67,6 +67,13 @@ const stacks = [
     ]
   },
   {
+    title: 'Go',
+    detail: 'packages / modules, methods, implicit interfaces',
+    icons: [
+      { name: 'i-simple-icons-go', label: 'Go' }
+    ]
+  },
+  {
     title: 'Rust',
     detail: 'Supported natively',
     icons: [

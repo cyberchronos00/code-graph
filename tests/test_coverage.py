@@ -76,22 +76,21 @@ def test_unsupported_languages_are_counted(tmp_path):
     cov = json.loads(r.stdout)["coverage"]
     assert lang(cov, "php")["status"] == "exact"
     got = {e["language"]: (e["status"], e["files"]) for e in cov["languages"] if e["status"] == "unsupported"}
-    assert got == {"go": ("unsupported", 2),
-                   "ruby": ("unsupported", 1), "csharp": ("unsupported", 1)}
+    assert got == {"ruby": ("unsupported", 1), "csharp": ("unsupported", 1)}
     assert (lang(cov, "java")["status"], lang(cov, "java")["files"]) == ("heuristic", 1)       # Java plugin (#164)
     assert (lang(cov, "kotlin")["status"], lang(cov, "kotlin")["files"]) == ("heuristic", 1)   # Kotlin plugin (#9)
     assert (lang(cov, "swift")["status"], lang(cov, "swift")["files"]) == ("heuristic", 1)     # Swift plugin (#10)
-    assert "scip-go" in lang(cov, "go")["hint"]
+    assert lang(cov, "go")["status"] in ("heuristic", "exact") and lang(cov, "go")["files"] == 2  # Go plugin (#166)
     from cg_code_graph import mcp_server as M
     old = dict(M.STATE)
     try:
         M.STATE["db"] = str(tmp_path / "m.db")
         txt = M.coverage("svc/main.go")
-        assert "go: 2 files (.go 2) unsupported" in txt and "svc/main.go: NOT in the graph" in txt
+        assert "go: 2 files" in txt
         assert "not proof of absence" in txt
         assert "in the graph" in M.coverage("app/Services/StockService.php")
         miss = M.impact("PaymentGateway::charge")
-        assert miss.startswith("no method matches") and "not fully covered here: " in miss and "go (2 files, unsupported)" in miss
+        assert miss.startswith("no method matches") and "not fully covered here: " in miss
         assert "normal search and file reading" in miss
         assert "not fully covered" in M.stats()
     finally:
