@@ -90,7 +90,7 @@
 
 `cg index ROOT --db DB` writes the graph and prints the stats JSON (`--json` is accepted and does the same). `--profile` runs `cProfile` over that index, prints the `stats.timings` breakdown and the top hotspots on stderr, and keeps stdout as JSON. `--profile PATH` also writes that report to PATH.
 
-`CG_JOBS` is the worker count for per-file extraction (Python parse in fresh interpreter workers; Kotlin / Swift / Java parse in a thread pool; PHP and Dart extractors on file shards). Unset: `min(CPU count, 8)`. `1` is sequential in-process work. Trees with fewer than 24 files stay sequential. The TypeScript extractor builds one program, so it stays on one worker. Rust module-tree discovery stays sequential because each file names the next modules. Go uses the SCIP stub and has no per-file pool. The removed `CODEGRAPH_JOBS` name is ignored; set `CG_JOBS`. See [environment variables](configuration.md#environment-variables).
+`CG_JOBS` is the worker count for per-file extraction (Python parse in fresh interpreter workers; Kotlin / Swift / Java / Go parse in a thread pool; PHP and Dart extractors on file shards). Unset: `min(CPU count, 8)`. `1` is sequential in-process work. Trees with fewer than 24 files stay sequential. The TypeScript extractor builds one program, so it stays on one worker. Rust module-tree discovery stays sequential because each file names the next modules. The removed `CODEGRAPH_JOBS` name is ignored; set `CG_JOBS`. See [environment variables](configuration.md#environment-variables).
 
 ## Workspace
 

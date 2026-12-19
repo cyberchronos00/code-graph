@@ -195,7 +195,9 @@ def _file_languages(root: Path, langs: dict, fw: dict) -> None:
         plug = SwiftPlugin()
         if plug.detect(project):
             langs.setdefault("swift", []).append("*.swift")
-    for lang, plug, token in (("kotlin", KotlinPlugin(), "*.kt"), ("java", JavaPlugin(), "*.java")):
+    from ..plugins.go.plugin import GoPlugin
+    for lang, plug, token in (("kotlin", KotlinPlugin(), "*.kt"), ("java", JavaPlugin(), "*.java"),
+                              ("go", GoPlugin(), "*.go")):
         if lang in langs:
             continue
         if plug.detect(project):

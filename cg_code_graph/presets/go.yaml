@@ -1,0 +1,5 @@
+name: go
+kind: language
+docs: docs/go.md
+# Module cache copies, build output. vendor/ is already skipped by the coverage scan.
+skip_dirs: [vendor]

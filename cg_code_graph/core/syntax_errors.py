@@ -37,6 +37,7 @@ DECL = {
                       r"(function|class|interface|trait|enum)\s+&?([A-Za-z_]\w*)", re.M),
     "dart": re.compile(r"^[ \t]*(?:(?:abstract|base|final|sealed|interface|mixin)\s+)*(class|mixin|enum|extension)\s+"
                        r"([A-Za-z_]\w*)", re.M),
+    "go": re.compile(r"^[ \t]*(func)\s+(?:\([^)]*\)\s+)?([A-Za-z_]\w*)|^[ \t]*(type)\s+([A-Za-z_]\w*)", re.M),
 }
 NO_NODE = {"swift": {"deinit"}, "rust": set(), "c_cpp": {"if", "for", "while", "switch", "catch", "return", "sizeof"}}
 

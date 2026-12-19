@@ -28,11 +28,10 @@ class ScipIndexerPlugin(LanguagePlugin):
         return import_scip(Path(project.root) / self.output, builder, self.lang_key)
 
 
-SCIP_PLUGINS = [
-    ScipIndexerPlugin("go", ["go.mod"], ["scip-go"], "go"),
-]
+SCIP_PLUGINS = []
 # Java is plugins/java. A `--scip` file with Java documents is consumed by that plugin's exact layer.
-# Go and the other stub languages still use plugins/scip/importer.py.
+# Go is plugins/go. A `--scip` file with Go documents is consumed by that plugin's exact layer.
+# Other stub languages still use plugins/scip/importer.py.
 
 # TypeScript/Vue/Nuxt moved to plugins/ts (language) and plugins/nuxt (framework); Python to plugins/python
 # (+ plugins/django); Dart to plugins/dart (+ plugins/flutter). `index --scip` still imports a scip-python index.

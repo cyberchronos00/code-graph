@@ -27,17 +27,19 @@ DISTRIBUTION = (
     "Not a Rust crate; cargo install does not apply."
 )
 REPO = "https://github.com/cyberchronos00/code-graph"
-GRAMMARS = {"rust": "tree_sitter_rust", "c_cpp": "tree_sitter_c", "kotlin": "tree_sitter_kotlin", "swift": "tree_sitter_swift"}
+GRAMMARS = {"rust": "tree_sitter_rust", "c_cpp": "tree_sitter_c", "kotlin": "tree_sitter_kotlin", "swift": "tree_sitter_swift",
+            "go": "tree_sitter_go"}
 PIP_NAMES = {"tree_sitter": "tree-sitter", "tree_sitter_rust": "tree-sitter-rust", "tree_sitter_c": "tree-sitter-c",
              "tree_sitter_cpp": "tree-sitter-cpp", "tree_sitter_kotlin": "tree-sitter-kotlin",
-             "tree_sitter_java": "tree-sitter-java", "tree_sitter_swift": "tree-sitter-swift"}
+             "tree_sitter_java": "tree-sitter-java", "tree_sitter_swift": "tree-sitter-swift",
+             "tree_sitter_go": "tree-sitter-go"}
 
 
 # language -> the plugin packages its `cg index` run loads (besides the indexer, which loads all of them)
 PLUGIN_PACKAGES = {"python": ("python", "pyweb", "django"), "typescript": ("ts", "tsweb", "nuxt", "nest", "nextjs", "express"),
                    "php": ("php", "laravel"), "dart": ("dart", "flutter"), "rust": ("rust", "native", "scip"),
                    "c_cpp": ("cfamily", "native", "scip"), "kotlin": ("kotlin", "scip"), "java": ("java",),
-                   "swift": ("swift",)}
+                   "swift": ("swift",), "go": ("go", "native", "scip")}
 
 
 def _script_dirs() -> list[str]:
@@ -140,6 +142,7 @@ def module_imports() -> dict:
 
 def _tools() -> dict:
     from .plugins.dart.plugin import find_dart
+    from .plugins.go.setup_scip import find_go, find_scip_go
     from .plugins.kotlin.exact import find_java
     from .plugins.native.runner import find_tool
     from .plugins.swift.exact import find_swift
@@ -155,8 +158,9 @@ def _tools() -> dict:
         "scip-java": find_tool("CG_SCIP_JAVA", ["scip-java"], [home / "tools", home / ".local" / "bin",
                                                                        home / ".local" / "share" / "coursier" / "bin"]),
         "java": find_java(), "swift": find_swift(), "git": shutil.which("git"),
+        "go": find_go(), "scip-go": find_scip_go(),
     }
-    vargs = {"java": ("-version",), "dart": ("--version",)}
+    vargs = {"java": ("-version",), "dart": ("--version",), "go": ("version",)}
     out = {}
     for k, v in found.items():
         ver, ok = _run(v, vargs.get(k, ("--version",)))
@@ -304,6 +308,23 @@ def _languages(tools: dict, root: Path | None, cfg: dict) -> list[dict]:
             "set CG_SWIFT_INDEX=1 (SwiftPM) or CG_SWIFT_INDEX_STORE to an existing index store")
     else:
         add("swift", "exact", "swift build --enable-index-store")
+    # Go: exact mode is on by default when go and scip-go are installed (same as Rust).
+    if not ts_ok or not _module("tree_sitter_go"):
+        add("go", "unavailable", "tree-sitter grammar missing", _pip("tree_sitter", "tree_sitter_go"))
+    elif env.get("GO_SCIP", "1") == "0":
+        add("go", "heuristic", "CG_GO_SCIP=0")
+    elif env.get("GO_SCIP_FILE"):
+        add("go", "exact", "CG_GO_SCIP_FILE")
+    elif not has("go") or not has("scip-go"):
+        miss = " and ".join(t for t in ("go", "scip-go") if not has(t))
+        add("go", "heuristic", f"{miss} not found: tree-sitter layer with import-alias and receiver-type resolution",
+            "cg setup go  (or install.sh --with go)")
+    elif tools["scip-go"].get("runs") is False:
+        add("go", "heuristic", f"scip-go at {tools['scip-go']['path']} does not run "
+            f"({tools['scip-go']['version'] or 'no output'}): tree-sitter layer",
+            "cg setup go  (or install.sh --with go)")
+    else:
+        add("go", "exact", f"scip-go ({tools['scip-go']['version']}); turn off with CG_GO_SCIP=0")
     return out
 
 
@@ -566,15 +587,20 @@ def _mcp(rootp: Path | None) -> list:
 
 
 def setup(langs: list[str] | None = None, quiet: bool = False) -> int:
-    """`cg setup [typescript php dart java]`: install the extractor dependencies for the languages whose toolchain is
+    """`cg setup [typescript php dart java go]`: install the extractor dependencies for the languages whose toolchain is
     present (typescript, php, dart by default). `java` prints the JDK 17+ hint and reuses the Kotlin scip-java
-    install path; it does not run a build. Returns 1 if an explicitly named one failed."""
+    install path; `go` installs the checksum-verified scip-go binary (or `go install`). Returns 1 if an explicitly
+    named one failed."""
     from .plugins.dart.plugin import DartPlugin, find_dart
     want = langs or list(extractors.SPECS)
     rc = 0
     for lang in want:
         if lang == "java":
             rc = rc or _setup_java(quiet)
+            continue
+        if lang == "go":
+            from .plugins.go.setup_scip import setup_go
+            rc = rc or setup_go(quiet)
             continue
         tool = {"typescript": "npm", "php": "composer", "dart": None}[lang]
         need = {"typescript": "node", "php": "php", "dart": None}[lang]

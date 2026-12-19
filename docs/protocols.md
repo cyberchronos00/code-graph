@@ -215,6 +215,6 @@ them across repos.
   checked there.
 - `schema_mismatch` needs `schema` on both sides.
 - Broker and host nodes are not attached to endpoints yet.
-- Go has no plugin (gRPC, sockets, brokers). Java has a heuristic plugin; RPC shapes still add no
+- Go has a language plugin ([Go](go.md)); gRPC, sockets, and brokers are not modelled yet. Java has a heuristic plugin; RPC shapes still add no
   edges.
 - GraphQL: code-first schemas (TypeGraphQL, Pothos), `@deprecated` and field guards.

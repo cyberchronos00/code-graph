@@ -24,12 +24,13 @@ SUPPORTED = {
     "kotlin": (".kt", ".kts"),
     "java": (".java",),
     "swift": (".swift",),
+    "go": (".go",),
 }
-# source types without a native plugin (go can be imported from a SCIP index). A generic "looks like source" rule:
+# source types without a native plugin. A generic "looks like source" rule:
 # text source extensions of programming / scripting languages, plus a shebang for extensionless scripts (SHEBANGS).
 # Data, markup, config and asset extensions are not listed, so they never count as unsupported source.
 UNSUPPORTED = {
-    ".go": "go", ".rb": "ruby", ".cs": "csharp",
+    ".rb": "ruby", ".cs": "csharp",
     ".scala": "scala", ".ex": "elixir", ".exs": "elixir", ".m": "objective-c", ".mm": "objective-c", ".lua": "lua",
     ".pl": "perl", ".pm": "perl", ".clj": "clojure", ".erl": "erlang", ".hrl": "erlang", ".hs": "haskell", ".fs": "fsharp",
     ".fsx": "fsharp", ".groovy": "groovy", ".r": "r", ".jl": "julia", ".zig": "zig", ".sol": "solidity",
@@ -54,7 +55,7 @@ BUCKET_TEXT = {"parse_failed": "parse failed", "skipped_oversize": "over size li
 BUCKET_SHORT = {"parse_failed": "parse failed", "skipped_oversize": "over size limit", "unmapped": "unmapped",
                 "excluded": "excluded"}
 LANG_LABEL = {"php": "PHP", "typescript": "TypeScript / JavaScript", "python": "Python", "dart": "Dart", "rust": "Rust",
-              "c_cpp": "C / C++", "kotlin": "Kotlin", "java": "Java", "swift": "Swift"}
+              "c_cpp": "C / C++", "kotlin": "Kotlin", "java": "Java", "swift": "Swift", "go": "Go"}
 MAX_PATHS = 500      # file paths stored per bucket in the index (counts are always exact)
 SHOW_PATHS = 5       # shown per bucket by default (`cg coverage --all-files` / coverage(all_files=true) for all)
 HINTS = {
@@ -73,7 +74,9 @@ HINTS = {
              "For compiler-resolved calls set "
              "CG_SWIFT_INDEX=1 (SwiftPM: runs `swift build --enable-index-store`; needs a Swift toolchain) or "
              "CG_SWIFT_INDEX_STORE to an existing index store (docs/swift.md#exact-mode)",
-    "go": "no native plugin: index with scip-go and pass `--scip index.scip`",
+    "go": "heuristic mode (tree-sitter syntax layer, import-alias and receiver-type call resolution){layer}. "
+          "Exact mode runs scip-go when `go` and `scip-go` are installed (turn off with CG_GO_SCIP=0). "
+          "`cg setup go` or `install.sh --with go` installs scip-go",
     "java": "heuristic mode (tree-sitter syntax layer, receiver-type call resolution){layer}. "
             "For compiler-resolved references set CG_JAVA_SCIP=1 (or CG_KOTLIN_SCIP=1; one scip-java run serves both) "
             "or pass `--scip index.scip`. install.sh --with java installs scip-java (JDK 17, 21 or 25). "
@@ -82,7 +85,8 @@ HINTS = {
 # tree-sitter modules of the syntax layer per language: the hint names the ones missing (none: no install hint, #75)
 LAYER_MODULES = {"rust": ("tree_sitter", "tree_sitter_rust"), "c_cpp": ("tree_sitter", "tree_sitter_c", "tree_sitter_cpp"),
                  "kotlin": ("tree_sitter", "tree_sitter_kotlin"), "java": ("tree_sitter", "tree_sitter_java"),
-                 "swift": ("tree_sitter", "tree_sitter_swift")}
+                 "swift": ("tree_sitter", "tree_sitter_swift"),
+                 "go": ("tree_sitter", "tree_sitter_go")}
 
 
 def hint(lang: str) -> str | None:
@@ -298,6 +302,20 @@ def _status(lang: str, st: dict | None) -> tuple[str, str | None]:
         n, k = st.get("scip_files"), st.get("files")
         part = f"; {k - n} of {k} Java files not in the index keep heuristic calls" if n is not None and k and n < k else ""
         return "exact", f"scip-java index ({sc.get('source', 'scip')}){part}"
+    if lang == "go" and mode == "heuristic":
+        sc = st.get("scip") if isinstance(st.get("scip"), dict) else {}
+        why = sc.get("status")
+        if sc.get("error") and not why:
+            last = next((x.strip() for x in reversed(sc.get("stderr_tail") or []) if x.strip()), "")
+            why = (f"exact indexer run failed ({sc['error']}" + (f": {last[:160]}" if last else "")
+                   + "); heuristic layer used")
+        return "heuristic", ("tree-sitter syntax layer with import-alias and receiver-type call resolution; "
+                             "no compiler index" + (f": {why}" if why else ""))
+    if lang == "go" and mode == "scip":
+        sc = st.get("scip") if isinstance(st.get("scip"), dict) else {}
+        n, k = st.get("scip_files"), st.get("files")
+        part = f"; {k - n} of {k} Go files not in the index keep heuristic calls" if n is not None and k and n < k else ""
+        return "exact", f"scip-go index ({sc.get('source', 'scip')}){part}"
     if lang == "typescript" and st.get("program_files") == 0 and not st.get("nodes"):
         return "not_indexed", "the TypeScript plugin ran but found no source files (tsconfig include / source dirs)"
     return "exact", None
@@ -386,14 +404,14 @@ def compute(root: str | Path, plugins: dict, scip_imported: bool = False, report
         o["files"] += n
         o["by_ext"][SHEBANG_EXT] = n
     for lang, st in plugins.items():
-        if lang in ("go", "java") and lang in other:
+        if lang in ("java",) and lang in other:
             if st.get("status") == "stub":
                 other[lang]["reason"] = st.get("reason")
             elif "status" not in st:
                 other[lang]["status"] = "exact"  # a SCIP indexer ran
     for o in other.values():
         if o["status"] == "unsupported":
-            if scip_imported and o["language"] in ("go", "java"):
+            if scip_imported and o["language"] in ("java",):
                 o["status"] = "scip"
             o["hint"] = hint(o["language"]) or "no plugin for this language"
         langs.append(o)

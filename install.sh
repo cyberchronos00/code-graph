@@ -4,7 +4,7 @@
 # Never uses sudo; every step that installs something prints what it does first. Safe to run again.
 #
 #   curl -fsSL https://raw.githubusercontent.com/cyberchronos00/code-graph/main/install.sh | sh
-#   sh install.sh [--update] [--version vX.Y.Z] [--source PATH|URL] [--with rust,c,kotlin,java,swift]
+#   sh install.sh [--update] [--version vX.Y.Z] [--source PATH|URL] [--with rust,c,kotlin,java,swift,go]
 #                 [--no-extractors] [--uninstall] [--dry-run]
 set -eu
 
@@ -31,7 +31,7 @@ while [ $# -gt 0 ]; do
     --version=*) VERSION="${1#*=}" ;;
     --source) [ $# -ge 2 ] || die "--source needs a path or URL"; SOURCE="$2"; shift ;;
     --source=*) SOURCE="${1#*=}" ;;
-    --with) [ $# -ge 2 ] || die "--with needs a list (rust,c,kotlin,java,swift)"; WITH="$2"; shift ;;
+    --with) [ $# -ge 2 ] || die "--with needs a list (rust,c,kotlin,java,swift,go)"; WITH="$2"; shift ;;
     --with=*) WITH="${1#*=}" ;;
     --no-extractors) EXTRACTORS=0 ;;
     --dry-run) DRY=1 ;;
@@ -203,6 +203,55 @@ with_kotlin() {
   say "$label: exact mode runs the project's Gradle / Maven build; opt in per run with CG_KOTLIN_SCIP=1 or CG_JAVA_SCIP=1 (one scip-java run serves both)"
 }
 
+with_go() {
+  SCIP_GO_VERSION="0.2.10"
+  if command -v go >/dev/null 2>&1; then say "go: $(go version 2>/dev/null | head -1)"
+  else say "go: no Go toolchain found. Install Go (https://go.dev/dl/) for exact mode; heuristic indexing does not need it"
+  fi
+  if command -v scip-go >/dev/null 2>&1 || [ -x "$HOME/.local/bin/scip-go" ] || [ -x "$HOME/go/bin/scip-go" ]; then
+    say "go: scip-go already installed"; return
+  fi
+  case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) asset=scip-go-linux-amd64.tar.gz ;;
+    Linux-aarch64|Linux-arm64) asset=scip-go-linux-arm64.tar.gz ;;
+    Darwin-arm64) asset=scip-go-darwin-arm64.tar.gz ;;
+    *) asset="" ;;
+  esac
+  if [ -n "$asset" ] && command -v curl >/dev/null 2>&1; then
+    say "go: downloading scip-go v$SCIP_GO_VERSION ($asset) into $HOME/.local/bin"
+    base="https://github.com/scip-code/scip-go/releases/download/v$SCIP_GO_VERSION/$asset"
+    run mkdir -p "$HOME/.local/bin"
+    tmp="${TMPDIR:-/tmp}/scip-go-$$"
+    run mkdir -p "$tmp"
+    run curl -fsSL -o "$tmp/$asset" "$base"
+    run curl -fsSL -o "$tmp/$asset.sha256" "$base.sha256"
+    if [ "$DRY" != 1 ]; then
+      want=$(cut -d' ' -f1 < "$tmp/$asset.sha256")
+      got=$( (sha256sum "$tmp/$asset" 2>/dev/null || shasum -a 256 "$tmp/$asset") | cut -d' ' -f1)
+      if [ -n "$want" ] && [ "$want" = "$got" ]; then
+        tar -xzf "$tmp/$asset" -C "$tmp"
+        bin=$(find "$tmp" -type f -name scip-go | head -1)
+        if [ -n "$bin" ]; then chmod +x "$bin" && mv "$bin" "$HOME/.local/bin/scip-go"
+        else say "go: $asset has no scip-go binary"; fi
+      else
+        say "go: scip-go checksum mismatch, not installed"
+      fi
+      rm -rf "$tmp"
+    else
+      say "go: exact mode is on by default when go and scip-go are installed; turn it off with CG_GO_SCIP=0"
+      return
+    fi
+    [ -x "$HOME/.local/bin/scip-go" ] && return
+  fi
+  if command -v go >/dev/null 2>&1; then
+    say "go: installing scip-go with go install github.com/scip-code/scip-go/cmd/scip-go@latest"
+    run go install github.com/scip-code/scip-go/cmd/scip-go@latest
+  else
+    say "go: scip-go not installed. Heuristic mode uses tree-sitter-go; exact mode needs go and scip-go"
+  fi
+  say "go: exact mode is on by default when go and scip-go are installed; turn it off with CG_GO_SCIP=0"
+}
+
 with_swift() {
   if command -v swift >/dev/null 2>&1; then say "swift: $(swift --version 2>&1 | head -1)"
   elif [ "$(uname -s)" = Darwin ]; then say "swift: install the Xcode command line tools: xcode-select --install"
@@ -225,7 +274,8 @@ fi
 for w in $(printf '%s' "$WITH" | tr ',' ' '); do
   case "$w" in
     rust) with_rust ;; c|cpp|c_cpp) with_c ;; kotlin) with_kotlin kotlin ;; java) with_kotlin java ;; swift) with_swift ;;
-    "") ;; *) say "--with: unknown '$w' (rust, c, kotlin, java, swift)" ;;
+    go) with_go ;;
+    "") ;; *) say "--with: unknown '$w' (rust, c, kotlin, java, swift, go)" ;;
   esac
 done
 cg_bin_dir="$(dirname "$CG")"; [ "$cg_bin_dir" = . ] && cg_bin_dir="$BIN_DIR"

@@ -48,9 +48,10 @@ from .plugins.astro.plugin import AstroPlugin
 from .plugins.kotlin.plugin import KotlinPlugin
 from .plugins.java.plugin import JavaPlugin
 from .plugins.swift.plugin import SwiftPlugin
+from .plugins.go.plugin import GoPlugin
 
 LANGUAGE_PLUGINS = [PhpPlugin(), TypeScriptPlugin(), PythonPlugin(), DartPlugin(), RustPlugin(), CFamilyPlugin(),
-                    KotlinPlugin(), JavaPlugin(), SwiftPlugin(),
+                    KotlinPlugin(), JavaPlugin(), SwiftPlugin(), GoPlugin(),
                     *SCIP_PLUGINS]
 FRAMEWORK_PLUGINS = [LaravelPlugin(), NuxtPlugin(), DjangoPlugin(), FastAPIPlugin(), FlaskPlugin(), FlutterPlugin(), NestPlugin(), NextPlugin(), ExpressPlugin(), AstroPlugin()]
 
