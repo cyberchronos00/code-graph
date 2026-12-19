@@ -1,7 +1,7 @@
 # Reuse and possible duplicates
 
 `cg reuse` answers "does this already exist?" before an agent writes a new component, composable, service method or
-helper. `diff-impact` and `verify` flag a new symbol that looks like existing code. Both are deterministic: no LLM,
+helper. `cg brief` includes a **Must reuse** section from the same lookup. `diff-impact` and `verify` flag a new symbol that looks like existing code. Both are deterministic: no LLM,
 only the graph and the source it points at.
 
 ## cg reuse
