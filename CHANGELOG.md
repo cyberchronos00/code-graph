@@ -8,6 +8,8 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-19
+
 ### Added
 - Indexing speed (#123): `stats.timings` records per-stage and per-plugin seconds; `cg index --profile [PATH]` writes a cProfile hotspot report and prints the timings breakdown. Per-file extraction uses `CG_JOBS` workers (default `min(CPU count, 8)`, `1` sequential, small trees stay sequential). Fresh graph DBs batch node and edge inserts and build secondary indexes after the bulk write.
 - PHP / Laravel externals (#114): `new PDO` resolves a DSN from a literal, a local variable, `env()` / `getenv()`, or `config()`. `Mail::mailer()`, `Storage::disk()` (including sftp / ftp disks), `Redis::`, and `Cache::store()` / `Cache::` connect to the system named by `config/mail.php`, `config/filesystems.php`, `config/database.php` and `config/cache.php`. Config-script edges stay.
