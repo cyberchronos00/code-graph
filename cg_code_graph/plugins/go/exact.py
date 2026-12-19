@@ -16,6 +16,7 @@ import os
 from collections import defaultdict
 from pathlib import Path
 
+from ... import presets
 from ...core.env import get as cg_env
 from ...core.model import EXACT, HEURISTIC
 from ..native import runner, scipread
@@ -54,7 +55,7 @@ def _consume(project, path: str) -> None:
 
 def fingerprint_files(root: Path) -> list[str]:
     out = []
-    skip = {".git", "vendor", "node_modules", "out"}
+    skip = set(presets.skip_dirs("common", "scan_skip_dirs")) | {"out"}
     if not root.is_dir():
         return out
     for dp, dns, fns in os.walk(root):

@@ -8,6 +8,11 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-19
+
+### Fixed
+- Go exact mode reads its skipped-directory list from the shared presets instead of its own list.
+
 ### Added
 - Go web frameworks (#166 part 2): net/http, Gin, Echo, and Chi routes (`:id` → `{id}`, `{rest...}` catch-all, Chi `Route` / `Group` / `With` / `Mount`, `http.StripPrefix`). Middleware on `Use` / `With` / group arguments uses `presets/goweb.yaml`. Wire `wire.Build` and fx `fx.Provide` emit `BOUND_TO`. GORM models and sqlc query files emit `READS_TABLE` / `WRITES_TABLE`. Cobra commands and `cron.AddFunc` are entry points. `http.Get` / `Post` / `NewRequest` and resty are HTTP clients. `TestX`, `t.Run`, and testify suites are tests; `httptest` requests emit `TEST_HTTP`. `examples/bookstore-go` serves the bookstore-django paths. See [Go](docs/go.md).
 - Go language plugin (#166 part 1): tree-sitter-go extracts packages from `go.mod` / `go.work`, structs, interfaces, methods, and heuristic calls. Implicit interfaces emit `IMPLEMENTED_BY`. `func main` and `func init` are entry points. `_linux.go` suffixes and `//go:build` feed platform conditions. Exact mode runs scip-go by default when `go` and `scip-go` are installed (`CG_GO_SCIP=0` turns it off) through the runner cache. `cg coverage`, `cg doctor`, `cg setup go`, and `install.sh --with go` cover the new language. See [Go](docs/go.md).
