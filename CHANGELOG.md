@@ -8,6 +8,8 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-19
+
 ### Added
 - `cg rules`: write or update a short, idempotent agent snippet in `AGENTS.md` (default), `CLAUDE.md` (`--target claude`) and `.cursor/rules/code-graph.mdc` (`--target cursor`). The block sits between `<!-- code-graph:start -->` and `<!-- code-graph:end -->`; a re-run replaces only that block. The snippet tells agents to start unfamiliar tasks with `cg brief` (or MCP `brief`), use `cg snippet` / `cg affected` for targeted reads, and run `cg check` (or MCP `check`) before opening a PR. Git hooks stay opt-in (`cg hooks`).
 - MCP usage log: each MCP tool call appends one JSONL line (UTC timestamp, tool, repo, duration_ms, result_bytes, ok) under the cache root (`usage.jsonl`). Override with `CG_USAGE_LOG`; turn logging off with `CG_NO_USAGE_LOG=1`. A log write failure never fails the MCP call. `cg stats --session` (`--usage`) summarizes total calls, calls per tool, calls per repo, average latency, total bytes returned and error count; `--since` and `--json` are supported.
