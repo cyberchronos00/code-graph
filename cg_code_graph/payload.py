@@ -64,6 +64,23 @@ def _route_params(uri: str | None) -> set[str]:
 _CASE_MW = re.compile(r"convert[_-]?case|camel[_-]?case|snake[_-]?case", re.I)
 
 
+_CLIENT_KIND = {
+    "string": "str", "str": "str", "number": "number", "numeric": "number", "integer": "int", "int": "int",
+    "boolean": "bool", "bool": "bool", "array": "list", "list": "list", "object": "dict", "dict": "dict",
+    "float": "float", "double": "float",
+}
+
+
+def _client_kind(t: str | None, enums: set[str] | None = None) -> str | None:
+    if not t:
+        return None
+    mapped = _CLIENT_KIND.get(t.strip().rstrip("?").lower())
+    if mapped:
+        return mapped
+    kind, _ = dart_kind(t, enums)
+    return kind
+
+
 def dart_kind(t: str | None, enums: set[str] | None = None) -> tuple[str | None, bool]:
     if not t:
         return None, False
@@ -450,6 +467,15 @@ class Checker:
                         f"client reads `{rk['key']}`{' at ' + rk['path'] if rk.get('path') else ''}; no success response of the route has it "
                         f"(server keys: {sorted(sh)[:12]})", key=rk["key"], client_field=self.at("fe", rk.get("file"), rk.get("line")),
                         server_shape=[self.at("be", s.get("file"), s.get("line")) for s in shapes if s.get("file")][:4])
+            else:
+                v = sh[rk["key"]]
+                ck = _client_kind(rk.get("type") or rk.get("cast"), self.enums)
+                sk = SERVER_KIND.get((v.get("type") or "").lower() or "", None) or SERVER_KIND.get(v.get("type") or "", None)
+                if ck and sk and not compatible(ck, sk, rk.get("cast")):
+                    add("response_type", "medium" if v.get("type") in ("fk", "model") or v.get("type") is None else "high",
+                        f"client reads `{rk['key']}` as {rk.get('type') or rk.get('cast')}, server sends {v.get('type')}",
+                        key=rk["key"], client_field=self.at("fe", rk.get("file"), rk.get("line")),
+                        server_field=self.at("be", v.get("file"), v.get("line")))
         by_model: dict[str, list] = {}
         for rm in call.get("response_models") or []:
             if rm.get("path") not in [x.get("path") for x in by_model.get(rm["model"], [])]:

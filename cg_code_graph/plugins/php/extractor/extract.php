@@ -262,7 +262,12 @@ function walkNode(Node $node, Ctx $c, \PhpParser\NameContext $nc): void {
         $cls = ($node->class instanceof Stmt\Class_) ? null : resolveSpecial(nameStr($node->class), $c);
         addFact($c, ['t' => 'new', 'class' => $cls, 'args' => argsDesc($node->args, $c)], $node);
     } elseif ($node instanceof Expr\PropertyFetch || $node instanceof Expr\NullsafePropertyFetch) {
-        addFact($c, ['t' => 'fetch', 'recv' => desc($node->var, $c), 'prop' => nameStr($node->name), 'write' => false], $node);
+        addFact($c, ['t' => 'fetch', 'recv' => desc($node->var, $c), 'prop' => nameStr($node->name), 'write' => false,
+            'nullsafe' => $node instanceof Expr\NullsafePropertyFetch], $node);
+    } elseif ($node instanceof Expr\ArrayDimFetch) {
+        addFact($c, ['t' => 'dim', 'of' => desc($node->var, $c), 'key' => $node->dim === null ? null : desc($node->dim, $c)], $node);
+    } elseif ($node instanceof Expr\Isset_) {
+        foreach ($node->vars as $v) addFact($c, ['t' => 'isset', 'expr' => desc($v, $c)], $node);
     } elseif ($node instanceof Expr\StaticPropertyFetch) {
         addFact($c, ['t' => 'sfetch', 'class' => resolveSpecial(nameStr($node->class), $c), 'prop' => nameStr($node->name)], $node);
     } elseif ($node instanceof Expr\ClassConstFetch) {

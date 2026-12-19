@@ -862,7 +862,7 @@ class ClientEval:
             return "unknown", None
         return "unknown", None
 
-    def emit_one(self, src, file, line, client, verb, vconf, url, uconf, body, via, bases) -> dict | None:
+    def emit_one(self, src, file, line, client, verb, vconf, url, uconf, body, via, bases, response_keys=None) -> dict | None:
         urls, seen_u = [], set()
         for b in bases or [None]:
             for u in url:
@@ -904,13 +904,16 @@ class ClientEval:
                 attrs["via_helper"] = via
             if body:
                 attrs["body_keys"] = body
+            if response_keys:
+                attrs["response_keys"] = response_keys
             self.b.add_edge(src, nid, "HTTP_CALLS", file=file, line=line, confidence=conf, **attrs)
             made = {"src": src, "method": verb, "path": path, "origin": origin, "origin_kind": okind,
                     "base": self.b.nodes[nid].attrs.get("base"), "file": file, "line": line, "conf": conf,
                     "partial": okind == "unknown" or verb == "ANY"}
         return made
 
-    def materialise(self, rec, bind=None, src=None, file=None, line=None, via=None) -> list[dict]:
+    def materialise(self, rec, bind=None, src=None, file=None, line=None, via=None, caller=None, call_fact=None) -> list[dict]:
+        from .response_reads import response_keys_for
         fn = rec["fn"]
         url_vals = self.strings(rec["url"], fn, bind) if rec["url"] is not None else ["{?}"]
         if rec["verb_expr"] is not None:
@@ -922,10 +925,11 @@ class ClientEval:
         if any(u.startswith("{") and not u.startswith("{env.") and not u.startswith("{config.") and "/" not in u for u in url_vals):
             uconf = HEURISTIC
         body = self.body_keys(rec["body"], fn, bind)
+        rkeys = response_keys_for(self, rec, caller=caller, call_fact=call_fact)
         out = []
         for verb, vconf in verbs:
             made = self.emit_one(src or fn.id, file or fn.file, line if line is not None else rec["line"],
-                                 rec["client"], verb, vconf, url_vals, uconf, body, via, bases)
+                                 rec["client"], verb, vconf, url_vals, uconf, body, via, bases, response_keys=rkeys)
             if made:
                 out.append(made)
         return out
@@ -961,7 +965,8 @@ def emit_http_clients(prog, builder, project) -> dict:
             if not bind:
                 continue
             before = len(emitted)
-            emitted += ev.materialise(rec, bind=bind, src=caller.id, file=caller.file, line=fact.get("line"), via=via)
+            emitted += ev.materialise(rec, bind=bind, src=caller.id, file=caller.file, line=fact.get("line"), via=via,
+                                      caller=caller, call_fact=fact)
             grew = grew or len(emitted) > before
         if grew:
             expanded_ids.add(rec["fn"].id)

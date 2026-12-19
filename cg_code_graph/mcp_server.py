@@ -1806,6 +1806,9 @@ def api_calls(filter: str = "all", max_items: int = 60) -> str:
                 out.append(f"      body keys: {', '.join(bk)}")
             if qk:
                 out.append(f"      query keys: {', '.join(qk)}")
+            rk = Q._response_key_names(c.get("response_keys"))
+            if rk:
+                out.append(f"      response keys: {', '.join(rk)}")
         for g in gaps.get(r["endpoint"], [])[:3]:
             out.append(f"   ! {short(g['caller'])} @ {at(g['call_at'])} passes {', '.join(g['dropped'])}: sent but not forwarded "
                        f"(request sends {', '.join(g['request_keys'])})")

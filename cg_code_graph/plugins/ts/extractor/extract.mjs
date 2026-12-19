@@ -3290,6 +3290,190 @@ function routeLocs(e, depth) {
   }
   return []
 }
+function climbValue(n) {
+  let x = n
+  while (x && x.parent && (ts.isAwaitExpression(x.parent) || ts.isParenthesizedExpression(x.parent)
+      || ts.isAsExpression(x.parent) || ts.isNonNullExpression(x.parent) || ts.isTypeAssertionExpression(x.parent)))
+    x = x.parent
+  return x
+}
+function tsKindOf(type) {
+  if (!type) return null
+  const f = type.flags || 0
+  if (f & ts.TypeFlags.StringLike) return 'string'
+  if (f & ts.TypeFlags.NumberLike) return 'number'
+  if (f & ts.TypeFlags.BooleanLike) return 'boolean'
+  if (checker.isArrayType && checker.isArrayType(type)) return 'array'
+  const s = checker.typeToString(type)
+  if (s === 'string') return 'string'
+  if (s === 'number') return 'number'
+  if (s === 'boolean') return 'boolean'
+  if (/\[\]$/.test(s) || /^Array</.test(s)) return 'array'
+  if (type.getProperties && type.getProperties().length) return 'object'
+  return null
+}
+function membersOfTypeNode(tn) {
+  if (!tn) return []
+  let ty
+  try { ty = checker.getTypeFromTypeNode(tn) } catch { return [] }
+  return membersOfType(ty)
+}
+function membersOfType(ty, prefix, depth) {
+  prefix = prefix || ''
+  depth = depth || 0
+  if (!ty || depth > 3) return []
+  const out = []
+  let props = []
+  try { props = ty.getProperties() || [] } catch { return [] }
+  for (const p of props) {
+    const name = p.getName()
+    if (!name || name.startsWith('__')) continue
+    let pt = null
+    try { pt = checker.getTypeOfSymbolAtLocation(p, p.valueDeclaration || p.declarations && p.declarations[0]) } catch { }
+    const optional = !!(p.flags & ts.SymbolFlags.Optional)
+    const decl = p.valueDeclaration || (p.declarations && p.declarations[0])
+    if (decl && (ts.isMethodDeclaration(decl) || ts.isMethodSignature(decl))) continue
+    out.push({ key: name, path: prefix || null, type: tsKindOf(pt), optional, line: decl ? lineOf(decl, decl.getSourceFile()) : undefined })
+  }
+  return out
+}
+function isAxiosish(client) {
+  return client === 'axios' || client === 'axios-instance'
+}
+function responseReads(callNode, rec, sf, r, encFn) {
+  const keys = []
+  const seen = new Set()
+  const add = (key, path, line, coalesce, type) => {
+    if (!key) return
+    const sig = key + '|' + (path || '') + '|' + (line || '') + '|' + !!coalesce
+    if (seen.has(sig)) return
+    seen.add(sig)
+    const row = { key, path: path || null, line: line || rec.line, file: r, coalesce: !!coalesce }
+    if (type) row.type = type
+    keys.push(row)
+  }
+  if (callNode.typeArguments && callNode.typeArguments[0]) {
+    for (const m of membersOfTypeNode(callNode.typeArguments[0]))
+      add(m.key, m.path, m.line || rec.line, m.optional, m.type)
+  }
+  const axios = isAxiosish(rec.client)
+  const fetchLike = rec.client === 'fetch'
+  const roots = new Map()  // ident -> { axiosData: bool, json: bool }
+  const value = climbValue(callNode)
+  // (await $fetch()).x  /  (await axios.get()).data.x
+  const markChain = (start) => {
+    let n = start
+    let path = []
+    let coalesce = false
+    while (n && n.parent) {
+      const p = n.parent
+      if (ts.isParenthesizedExpression(p) || ts.isAwaitExpression(p) || ts.isNonNullExpression(p) || ts.isAsExpression(p)) { n = p; continue }
+      if (ts.isPropertyAccessExpression(p) || ts.isPropertyAccessChain && ts.isPropertyAccessChain(p)) {
+        if (p.expression !== n && climbValue(p.expression) !== start && p.expression !== start) break
+        if (p.questionDotToken) coalesce = true
+        path.push(p.name.text)
+        n = p
+        continue
+      }
+      if (ts.isElementAccessExpression(p) && p.argumentExpression && ts.isStringLiteralLike(p.argumentExpression)) {
+        path.push(p.argumentExpression.text)
+        n = p
+        continue
+      }
+      break
+    }
+    if (n && n.parent && ts.isBinaryExpression(n.parent) && n.parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)
+      coalesce = true
+    return { path, coalesce, end: n }
+  }
+  const emitPath = (parts, line, coalesce) => {
+    let p = parts.slice()
+    if (axios && p[0] === 'data') p = p.slice(1)
+    if (fetchLike && p[0] === 'json') return
+    if (!p.length) return
+    const key = p[p.length - 1]
+    const path = p.length > 1 ? p.slice(0, -1).join('.') : null
+    add(key, path, line, coalesce, null)
+  }
+  const chained = markChain(value)
+  if (chained.path.length) emitPath(chained.path, rec.line, chained.coalesce)
+
+  // assigned / destructured
+  let host = value.parent
+  if (host && ts.isVariableDeclaration(host) && host.initializer && (host.initializer === value || climbValue(host.initializer) === value || unwrap(host.initializer) === callNode || (ts.isAwaitExpression(unwrap(host.initializer)) && unwrap(host.initializer.expression) === callNode))) {
+    if (ts.isIdentifier(host.name)) roots.set(host.name.text, { data: false, json: false })
+    if (ts.isObjectBindingPattern(host.name)) {
+      for (const el of host.name.elements) {
+        if (!ts.isBindingElement(el) || !el.name) continue
+        const field = el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName.text : (ts.isIdentifier(el.name) ? el.name.text : null)
+        if (!field) continue
+        if (axios && field === 'data' && ts.isObjectBindingPattern(el.name)) {
+          for (const inner of el.name.elements) {
+            const ik = inner.propertyName && ts.isIdentifier(inner.propertyName) ? inner.propertyName.text : (ts.isIdentifier(inner.name) ? inner.name.text : null)
+            if (ik) add(ik, null, lineOf(inner, sf), false, null)
+          }
+        } else if (axios && field === 'data' && ts.isIdentifier(el.name)) {
+          roots.set(el.name.text, { data: true, json: false })
+        } else if (!axios) {
+          add(field, null, lineOf(el, sf), false, null)
+        }
+      }
+    }
+  }
+  if (host && ts.isBinaryExpression(host) && host.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(host.left))
+    roots.set(host.left.text, { data: false, json: false })
+
+  const fn = encFn || ownerFn(callNode)
+  if (fn && roots.size) {
+    const visit = (n) => {
+      if (!n) return
+      if (ts.isVariableDeclaration(n) && n.initializer && ts.isIdentifier(unwrap(n.initializer)) && roots.has(unwrap(n.initializer).text) && ts.isIdentifier(n.name))
+        roots.set(n.name.text, roots.get(unwrap(n.initializer).text))
+      if (ts.isVariableDeclaration(n) && n.initializer) {
+        const init = unwrap(n.initializer)
+        const call = ts.isAwaitExpression(init) ? unwrap(init.expression) : init
+        if (ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === 'json') {
+          const recv = unwrap(call.expression.expression)
+          if (ts.isIdentifier(recv) && roots.has(recv.text) && ts.isIdentifier(n.name))
+            roots.set(n.name.text, { data: true, json: true })
+        }
+      }
+      if (ts.isPropertyAccessExpression(n) || (ts.isPropertyAccessChain && ts.isPropertyAccessChain(n))) {
+        let coalesce = !!n.questionDotToken
+        if (n.parent && ts.isBinaryExpression(n.parent) && n.parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) coalesce = true
+        const parts = []
+        let cur = n
+        while (cur && (ts.isPropertyAccessExpression(cur) || (ts.isPropertyAccessChain && ts.isPropertyAccessChain(cur)))) {
+          if (cur.questionDotToken) coalesce = true
+          parts.unshift(cur.name.text)
+          cur = unwrap(cur.expression)
+          if (cur && ts.isAwaitExpression(cur)) cur = unwrap(cur.expression)
+        }
+        if (cur && ts.isIdentifier(cur) && roots.has(cur.text)) {
+          const info = roots.get(cur.text)
+          let p = parts.slice()
+          if (axios && !info.data && !info.json && p[0] === 'data') p = p.slice(1)
+          if (fetchLike && p[0] === 'json') p = []
+          if (p.length) {
+            const key = p[p.length - 1]
+            const path = p.length > 1 ? p.slice(0, -1).join('.') : null
+            add(key, path, lineOf(n, sf), coalesce, null)
+          }
+        }
+      }
+      if (ts.isElementAccessExpression(n) && n.argumentExpression && ts.isStringLiteralLike(n.argumentExpression)) {
+        const base = unwrap(n.expression)
+        if (ts.isIdentifier(base) && roots.has(base.text))
+          add(n.argumentExpression.text, null, lineOf(n, sf), false, null)
+      }
+      ts.forEachChild(n, visit)
+    }
+    visit(fn)
+    // fix axios member reads: the visit above may double-count; unique() later
+  }
+  // unique by key+path, keep coalesce if any read of that key is coalesce? keep each read; payload iterates all
+  return keys.length ? keys : undefined
+}
 function handleCall(node, cur, sf, r, encFn) {
   const callee = unwrap(node.expression)
   const line = lineOf(node, sf)
@@ -3395,7 +3579,7 @@ function handleCall(node, cur, sf, r, encFn) {
     const rec = { src: cur, file: r, line, client: http.client, method: http.method, template: inTpl || undefined, test: testSf || undefined,
       urls: shapeDedupe(v.vals).map(render), url_conf: v.conf, base: http.base && shapeDedupe(http.base).map(render), base_conf: http.baseConf, base_via: http.baseVia,
       expr: http.exprText || (http.urlExpr ? http.urlExpr.getText().slice(0, 160) : null), query: http.query, body: http.body, stream: http.stream,
-      node_client: http.nodeClient || undefined }
+      node_client: http.nodeClient || undefined, response_keys: responseReads(node, { client: http.client, line }, sf, r, encFn) }
     // URL built from a parameter of the enclosing function: expand at its call sites (1 level)
     const depParams = [...params].filter(p => encFn && encFn.parameters && encFn.parameters.some(x => ts.isIdentifier(x.name) && x.name.text === p))
     if (depParams.length && encFn && http.urlExpr) deferredParamCalls.push({ rec, encFn, urlExpr: http.urlExpr })
@@ -3684,8 +3868,10 @@ for (const d of deferredParamCalls) {
     if (!ts.isCallExpression(s.node)) continue
     const v = evalStr(d.urlExpr, 0, { fn: d.encFn, args: s.node.arguments })
     if (v.vals.every(x => /^\u0001[^\u0002]*\u0002$/.test(x))) continue
+    const expandedReads = responseReads(s.node, { client: d.rec.client, line: s.line }, s.node.getSourceFile(), s.r, s.encFn)
+    const mergedReads = [...(d.rec.response_keys || []), ...(expandedReads || [])]
     apiCalls.push({ ...d.rec, src: s.cur, file: s.r, line: s.line, urls: shapeDedupe(v.vals).map(render), url_conf: 'resolved',
-      via_helper: { fn: fid, at: `${d.rec.file}:${d.rec.line}` } })
+      via_helper: { fn: fid, at: `${d.rec.file}:${d.rec.line}` }, response_keys: mergedReads.length ? mergedReads : undefined })
     expanded++
   }
 }

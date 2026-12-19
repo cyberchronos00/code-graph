@@ -157,6 +157,8 @@ in the same shape the TypeScript extractor writes. `json_encode` is unwrapped on
 through a helper parameter. A variable with no assignment stays opaque. `cg api-calls` prints
 those keys under the call site.
 
+Response keys the client reads are `response_keys` on the same `HTTP_CALLS` edge: `->json('a.b')`, `->json()['a']`, `->object()->a`, and a decoded array returned through a helper and indexed by the caller (one level). A read behind `??`, `isset` or `?.` is `coalesce` (a missing key is then `medium`). `return $res->json()` with no key read records nothing. `cg api-calls` prints `response keys:` under the call site.
+
 ```php
 return $this->http->send($method, rtrim($this->baseUrl, '/') . $path);
 ```
@@ -166,6 +168,10 @@ not an application call.
 
 Symfony HttpClient, `curl_*` and `file_get_contents` are not client endpoints. A host known only at run time is
 kept with `origin_kind` `unknown` and is not matched by host.
+
+## Response shapes
+
+A Laravel route stores `attrs.response.shapes` from the action's returned JSON. `response()->json([...])` and `Response::json([...])` record literal keys, with the status argument (200 when omitted). `new BookResource(...)`, `BookResource::make(...)` and `BookResource::collection(...)` record `toArray()` keys, wrapped under `data` unless `$wrap` is null or false. `::collection` marks `data` as a list. Each key records `type` from the literal (`string`, `integer`, `boolean`), `optional` for `$this->when(...)`, and `nullable` for `null` or `??`. Spreads and `array_merge` of unknown arrays are left out. `cg routes --json` includes the shape.
 
 ## Route paths
 

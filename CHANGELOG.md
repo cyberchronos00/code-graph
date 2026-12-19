@@ -8,6 +8,9 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+### Added
+- Response checks (#190): Elysia `response:` (inline `t.Object`, per-status map, named `.model()` refs) and Laravel `response()->json([...])` / `JsonResource::toArray()` (`::collection`, `data` wrapping) are stored on the route as `attrs.response.shapes`. PHP Http clients record `->json('a.b')`, `->json()['a']`, `->object()->a`, and a decoded helper result indexed by the caller. TypeScript clients record `res.data.x`, `(await $fetch(...)).x`, destructuring, and members of `T` in `$fetch<T>()` / `axios.get<T>()`. Reads behind `??` / `isset` / `?.` are `coalesce`. `cg api-calls` prints `response keys:`, `cg routes --json` includes the response shape, and `cg link --report` lists `response_missing_key` / `response_case_mismatch` / `response_type`.
+
 ## [0.38.0] - 2026-12-19
 
 ### Added
