@@ -801,6 +801,8 @@ class ValueAnalysis:
         self.emit_settings_and_inputs()
         self.emit_resolutions()
         self.attach_route_requests()
+        from .responses import attach_route_responses
+        self.stats["route_response_shapes"] = attach_route_responses(self)
         return dict(self.stats)
 
     def attach_route_requests(self):

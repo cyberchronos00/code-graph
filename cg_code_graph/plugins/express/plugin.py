@@ -541,6 +541,9 @@ class ExpressPlugin(FrameworkPlugin):
                         attrs["body_fields"] = body
                     if query:
                         attrs["query_fields"] = query
+                resp = _typebox_response(opts, c["file"], c["line"], elysia_models.get(k) or {})
+                if resp:
+                    attrs["response"] = resp
             guards = self._elysia_route_mw(k, c["file"], c["line"]) + route_hooks if fw == "elysia" else []
             prefs = self.prefixes(k, at=(c["file"], c["line"]))
             if not prefs:
@@ -967,10 +970,81 @@ def _typebox_type(val):
     if not isinstance(val, dict):
         return None
     call = last_name(val.get("call") or "")
-    if call == "Optional":
+    if call in ("Optional", "Nullable"):
         return _typebox_type((val.get("args") or [None])[0])
     return {"String": "string", "Number": "numeric", "Numeric": "numeric", "Integer": "integer",
             "Boolean": "boolean", "Array": "array"}.get(call)
+
+
+def _typebox_flags(val):
+    optional = nullable = False
+    cur = val
+    while isinstance(cur, dict) and last_name(cur.get("call") or "") in ("Optional", "Nullable"):
+        call = last_name(cur.get("call") or "")
+        optional = optional or call == "Optional"
+        nullable = nullable or call == "Nullable"
+        cur = (cur.get("args") or [None])[0]
+    return optional, nullable, cur
+
+
+def _typebox_shape(schema, file, line, models=None, depth=0):
+    """Django-style shape dict, or None when the schema does not resolve."""
+    models = models or {}
+    schema = _resolve_typebox(schema, models)
+    if not schema or depth > 5:
+        return None
+    args = schema.get("args") or []
+    out = {}
+    for name, val in obj(args[0] if args else None).items():
+        if str(name).startswith("..."):
+            continue
+        optional, nullable, inner = _typebox_flags(val)
+        children = None
+        many = False
+        typ = _typebox_type(inner)
+        call = last_name((inner or {}).get("call") or "") if isinstance(inner, dict) else ""
+        if call == "Object":
+            children = _typebox_shape(inner, file, line, models, depth + 1)
+            typ = typ or "dict"
+        elif call == "Array":
+            many = True
+            typ = "array"
+            item = ((inner.get("args") or [None])[0]) if isinstance(inner, dict) else None
+            _, _, item_inner = _typebox_flags(item)
+            if isinstance(item_inner, dict) and last_name(item_inner.get("call") or "") == "Object":
+                children = _typebox_shape(item_inner, file, line, models, depth + 1)
+        out[name] = {"type": typ, "optional": optional, "nullable": nullable, "many": many,
+                     "children": children, "file": file, "line": line}
+    return out
+
+
+def _typebox_response(opts, file, line, models=None):
+    """`attrs.response` from Elysia `response:`. Unresolved named models are omitted."""
+    models = models or {}
+    raw = opts.get("response") if isinstance(opts, dict) else None
+    if raw is None:
+        return None
+    mapping = obj(raw)
+    shapes = []
+    status_map = bool(mapping) and all(str(k).isdigit() for k in mapping)
+    items = mapping.items() if status_map else [(200, raw)]
+    unknown = False
+    for st, schema in items:
+        keys = _typebox_shape(schema, file, line, models)
+        if keys is None:
+            unknown = True
+            continue
+        try:
+            status = int(st)
+        except (TypeError, ValueError):
+            status = 200
+        shapes.append({"status": status, "keys": keys, "file": file, "line": line})
+    if not shapes:
+        return {"unknown": True} if unknown else None
+    out = {"shapes": shapes}
+    if unknown:
+        out["unknown"] = True
+    return out
 
 
 def _typebox_fields(d):

@@ -534,6 +534,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                      client=a["client"], url=url, base=base, expr=a.get("expr"), origin=info.get("origin"),
                                      query=info.get("query"), via_helper=a.get("via_helper"),
                                      query_keys=a.get("query"), body_keys=a.get("body"),
+                                     response_keys=a.get("response_keys") or None,
                                      helper_template=a.get("expanded_at_callsites"))
                     n_http += 1
         # realtime subscriptions -> channel_sub:<name> client channel nodes

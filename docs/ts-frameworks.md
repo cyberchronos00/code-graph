@@ -89,6 +89,8 @@ backend. A traced `baseURL` is exact. `process.env` and generated clients align 
 the route (`heuristic`); the most specific alignment wins. Method and path only: routes carry
 `body_fields`, calls carry `body_keys`, and nothing compares them yet.
 
+TypeScript clients also record `response_keys` on the `HTTP_CALLS` edge: `res.data.x` (axios `.data` is the body), `(await $fetch(...)).x`, destructuring, and the members of `T` in `$fetch<T>()` / `axios.get<T>()`. A helper that returns `$fetch(path)` is expanded one level, and the caller's reads of the result are kept. A read behind `??` or `?.` is `coalesce`. `cg api-calls` prints `response keys:` under the call site.
+
 ### Elysia
 
 Detect: an `elysia` dependency. `cg coverage` reports `frameworks: elysia` (preset `express`).
@@ -101,6 +103,7 @@ Sample: `examples/bookstore-payments`.
 | mounting | `.use(sub)` across files, including nested `new Elysia({ prefix }).use(new Elysia({ prefix }))`, a factory `function f(prefix) { return new Elysia({ prefix }) }`, the same sub-app mounted twice, and `.group('/x', app => app.get(...))`. A circular `.use()` stops. `.use(import('./x'))` is `heuristic`. A plugin with no routes is not a router |
 | hooks | `.onRequest`, `.onBeforeHandle`, `.guard({ beforeHandle })`, route `{ beforeHandle }` → `attrs.middleware`. `local` affects the instance and descendants mounted after the hook. `scoped` also affects the direct parent. `global` affects ancestors and plugins mounted on them afterwards. `onRequest` is copied onto every ancestor, so it affects every route in that app, including routes registered earlier. Other hooks affect routes registered after them. A hook that sets status 401 or 403, returns `error(401)` / `status(401)`, or throws an auth error is `[auth]` with those status codes, whatever its name. A hook that only sets headers is not auth. The label is the hook function, or the plugin `name` |
 | schemas | `body` / `query` / `params: t.Object({...})` → `attrs.request.keys`, `body_fields`, `query_fields`. `{ body: 'name' }` and `t.Ref('name')` resolve `.model({...})` on that instance or a plugin it `.use()`s, including `.model(importedMap)`. A model-map value that is an identifier (`{ CreateRefundBody: refundBodySchema }`) is followed to its `const` initializer in the same module or through one import or re-export, for `body`, `query`, `params` and `t.Ref`. One hop only: a const that points to another const stays unknown. A name that does not resolve is an unknown schema, not an empty one |
+| response | `response: t.Object({...})`, `response: { 200: t.Object(...), 422: ... }` and `response: 'name'` → `attrs.response.shapes` (status, keys with `type` / `optional` / `nullable`). Named models use the same `.model()` resolution as request bodies. An unresolved name is omitted, not an empty shape. `cg routes --json` includes the shape |
 | paths | `:id` → `{id}`, `:id?` → `{id?}`, `*` → `{wildcard*?}`. Extra slashes in a prefix or a path are collapsed |
 
 ```ts

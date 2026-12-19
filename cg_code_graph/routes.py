@@ -437,6 +437,7 @@ def routes_report(st: GraphStore, writes: str | None = None, reaches: list[str] 
         it = {"route": rid, "name": n["name"], "at": _route_loc(n, a), "framework": a.get("framework"), "guards": g,
               "has_auth": any(x["auth"] for x in g), "secret_checked": any(x.get("secret") for x in g),
               "inline_guards": igs, "inline_auth": any(not x.get("conditional") for x in igs), **extra,
+              **({"response": a["response"]} if a.get("response") else {}),
               **({"webhook": a["webhook"]} if a.get("webhook") else {}),
               **({"unrolled_from": a["unrolled_from"]} if isinstance(a.get("unrolled_from"), dict) else {}),
               "reaches": sorted(reached.get(rid, []), key=lambda x: x["what"]),

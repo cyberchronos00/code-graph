@@ -2712,7 +2712,8 @@ def api_calls(st: GraphStore, flt: str = "all") -> list[dict]:
         a = json.loads(e["attrs"] or "{}")
         calls[e["dst"]].append({"caller": e["src"], "at": f"{e['file']}:{e['line']}", "confidence": e["confidence"],
                                 "url": a.get("url"), "via_helper": a.get("via_helper"), "body_keys": a.get("body_keys"),
-                                "query_keys": a.get("query_keys"), "tls_verify": a.get("tls_verify"),
+                                "query_keys": a.get("query_keys"), "response_keys": a.get("response_keys"),
+                                "tls_verify": a.get("tls_verify"),
                                 "url_from_input": a.get("url_from_input")})
     live_kinds = defaultdict(list)
     for r in st.q("SELECT node_id, entry_kind FROM node_entry WHERE entry_kind != 'test'"):
@@ -2857,6 +2858,9 @@ def render_api_calls(rows: list[dict], max_calls=4) -> str:
                 out.append(f"      body keys: {', '.join(bk)}")
             if qk:
                 out.append(f"      query keys: {', '.join(qk)}")
+            rk = _response_key_names(c.get("response_keys"))
+            if rk:
+                out.append(f"      response keys: {', '.join(rk)}")
         if len(r["calls"]) > max_calls:
             out.append(f"   <- ... {len(r['calls']) - max_calls} more")
     return "\n".join(out)
@@ -2875,6 +2879,23 @@ def _key_names(raw) -> list[str]:
     out = [n for n in names if isinstance(n, str) and n]
     have = set(out)
     out += [c + "?" for c in cond if isinstance(c, str) and c and c not in have]
+    return out
+
+
+def _response_key_names(raw) -> list[str]:
+    """Response keys in first-seen order. A coalesce read ends with `?`."""
+    out, have = [], set()
+    rows = raw if isinstance(raw, list) else (raw.get("keys") if isinstance(raw, dict) else None) or []
+    for x in rows:
+        if isinstance(x, str) and x and x not in have:
+            out.append(x)
+            have.add(x)
+        elif isinstance(x, dict) and x.get("key"):
+            name = (x["path"] + "." if x.get("path") else "") + x["key"]
+            label = name + ("?" if x.get("coalesce") else "")
+            if name not in have:
+                out.append(label)
+                have.add(name)
     return out
 
 
