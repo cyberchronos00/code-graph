@@ -16,6 +16,8 @@
   python -m cg_code_graph.cli brief <task> --db ... [--files F] [--symbols S] [--max-lines N] [--no-snippets] [--json]
   python -m cg_code_graph.cli check [--db DB] [--base REF] [--head REF] [--scope GLOB] [--new-only|--all] [--json]
   python -m cg_code_graph.cli rules [--dir ROOT] [--target agents|claude|cursor] [--all] [--dry-run]
+  python -m cg_code_graph.cli pack --db out/graph.db [-o code-graph.tar.gz]
+  python -m cg_code_graph.cli fetch [SOURCE] [--db out/graph.db] [--refresh] [--fallback-index]
   python -m cg_code_graph.cli stats --session [--since TS] [--json]
   python -m cg_code_graph.cli channels [PATTERN] --db ...   (who can join, which events publish, which client code listens)
   python -m cg_code_graph.cli tests <spec> --db ...          (tests covering a symbol / route / table: direct + transitive)
@@ -690,6 +692,25 @@ def _main(argv=None):
     p.add_argument("--db", required=True)
     p.add_argument("--name", help="project name when DB does not exist yet")
     p.add_argument("--quiet", action="store_true", help="print nothing on success, skip, or lock")
+    p = sub.add_parser("pack", help="package a graph DB into a tar.gz bundle with a SHA-256 checksum")
+    p.add_argument("--db", default="out/graph.db", help="graph file (default: out/graph.db)")
+    p.add_argument("-o", "--out", help="bundle path (default: code-graph.tar.gz)")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("fetch", help="restore a prebuilt graph from a path, URL, or GitHub artifact / release")
+    p.add_argument("source", nargs="?", help="local file or directory, file:// path, or http(s) URL")
+    p.add_argument("--db", default="out/graph.db", help="graph file to replace (default: out/graph.db)")
+    p.add_argument("--from", dest="from_", help="same as SOURCE")
+    p.add_argument("--auth-env", help="environment variable whose value is sent as Authorization: Bearer")
+    p.add_argument("--gh-repo", help="GitHub owner/repo for an Actions artifact or release asset")
+    p.add_argument("--artifact", default="code-graph", help="Actions artifact name (default: code-graph)")
+    p.add_argument("--release-tag", help="GitHub Release tag; downloads that release instead of an artifact")
+    p.add_argument("--release-asset", help="release asset name (default: code-graph.tar.gz)")
+    p.add_argument("--refresh", action="store_true", help="run cg refresh after restore so the graph matches HEAD")
+    p.add_argument("--fallback-index", action="store_true",
+                   help="if no prebuilt graph is available, run cg index on --root")
+    p.add_argument("--root", default=".", help="project root for --refresh and --fallback-index (default: .)")
+    p.add_argument("--name", help="project name when --fallback-index builds a new database")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("watch", help="re-index ROOT into DB when files change; Ctrl-C stops")
     p.add_argument("root")
     p.add_argument("--db", required=True)
@@ -940,6 +961,16 @@ def _main(argv=None):
     if a.cmd == "refresh":
         from . import hooks as HK
         return HK.refresh(a.root, a.db, name=a.name, quiet=a.quiet)
+    if a.cmd == "pack":
+        from .prebuilt import pack_cmd
+        return pack_cmd(a.db, a.out, a.json)
+    if a.cmd == "fetch":
+        from .prebuilt import fetch_cmd
+        source = a.source or a.from_
+        return fetch_cmd(db=a.db, source=source, gh_repo=a.gh_repo, artifact=a.artifact,
+                         release_tag=a.release_tag, release_asset=a.release_asset, auth_env=a.auth_env,
+                         refresh=a.refresh, fallback_index=a.fallback_index, root=a.root, name=a.name,
+                         as_json=a.json)
     if a.cmd == "watch":
         from . import watch as W
         return W.watch(a.root, a.db, name=a.name, debounce=max(0.0, a.debounce), interval=max(0.2, a.interval),

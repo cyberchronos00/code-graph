@@ -8,6 +8,9 @@ from typing import Iterable
 
 from .model import EDGE_KINDS, Edge, Node, CONFIDENCE_RANK
 
+# Bump when a restore of an older graph.db would be unsafe (missing tables or columns).
+GRAPH_SCHEMA_VERSION = 1
+
 SCHEMA = """
 PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);

@@ -31,6 +31,53 @@ python -m cg_code_graph doctor
 
 `python -m cg_code_graph` raises `ModuleNotFoundError` on a different interpreter than the one that ran pip. Use that interpreter, or the PATH line `cg doctor` printed.
 
+## Prebuilt graph
+
+A fresh runner can restore a graph that CI packed on `main`, then catch up with `cg refresh`, instead of a cold `cg index`.
+
+On each push to `main`, pack and upload the artifact:
+
+```yaml
+name: code-graph
+on:
+  push:
+    branches: [main]
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install cg-code-graph
+      - run: cg index . --db out/graph.db
+      - run: cg pack --db out/graph.db -o code-graph.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: code-graph
+          path: |
+            code-graph.tar.gz
+            code-graph.tar.gz.sha256
+```
+
+A cloud agent environment restores it in one command. `--refresh` applies `cg refresh` so the graph matches `HEAD`. `--fallback-index` runs `cg index` when no artifact is available (first run, or `gh` missing):
+
+```console
+cg fetch --gh-repo owner/repo --artifact code-graph --db out/graph.db --refresh --fallback-index --root .
+```
+
+The same restore works from a shared cache directory or an HTTPS URL. `--auth-env NAME` reads a bearer token from that environment variable:
+
+```console
+cg fetch /mnt/cache --db out/graph.db --refresh --root .
+cg fetch https://example.test/code-graph.tar.gz --auth-env CG_GRAPH_TOKEN --db out/graph.db --refresh --fallback-index
+```
+
+Details: [CLI pack and fetch](cli.md#pack-and-fetch).
+
 ## Freshness
 
 ```console
@@ -94,4 +141,4 @@ cg install --yes --project
 
 The CLI works without `cg install`. Query with `cg` and `--db` when the MCP server is not registered.
 
-More install options: [Install](install.md). First queries: [Quick start](quickstart.md).
+More install options: [Install](install.md). First queries: [Quick start](quickstart.md). Pack and restore flags: [CLI](cli.md#pack-and-fetch).

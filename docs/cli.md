@@ -57,6 +57,8 @@
 | `install` / `uninstall` | Register or remove the cg MCP server (key `cg`) in a host config. `--host`, `--global`, `--dry-run`. | [install](#install) |
 | `hooks install\|uninstall\|status` | Opt-in git hooks that refresh the index after commit, checkout and merge. `--with-check` also installs `pre-push` `cg check`. Nothing is installed by default. | [hooks](#hooks) |
 | `refresh ROOT --db DB` | Re-index when sources changed. Incremental when the change set is small. `--name`, `--quiet`. Hooks run this in the background. | [hooks](#hooks) |
+| `pack --db DB` | Package a graph DB into `code-graph.tar.gz` with commit, schema version, `cg` version and a SHA-256 sidecar. | [pack and fetch](#pack-and-fetch) |
+| `fetch [SOURCE]` | Restore a prebuilt graph from a path, `file://` / `http(s)` URL, or GitHub artifact / release. `--refresh`, `--fallback-index`. | [pack and fetch](#pack-and-fetch) |
 | `watch ROOT --db DB` | Incrementally re-index on save, debounced (`watchfiles` if installed, else polling). Ctrl-C or SIGTERM stops. | [watch](#watch) |
 | `clean [ROOT]` | Cache entries for one project, `--stale` ones, or `--all`. | [clean](#clean) |
 
@@ -426,6 +428,16 @@ The refresh block never calls `exit`. It backgrounds the refresh, discards its o
 | `--name` | `refresh` only: project name when the database is new |
 
 The database file and its sidecars (`<db>`, `<db>.*` and `<db>-*`, including `-wal` and `.refresh.*`) are left out of the fingerprint, so a database that lives inside ROOT and is not gitignored still reports `up to date` on the next run.
+
+## pack and fetch
+
+`cg pack --db DB [-o BUNDLE]` writes a gzip tar with `manifest.json` (commit SHA, schema version, `cg` version, node count, SHA-256 of `graph.db`), the checkpointed database, and the `.cg-head` stamp when one exists. It also writes `BUNDLE.sha256`. A 0-node database is refused.
+
+`cg fetch [SOURCE] --db DB` restores that bundle. `--db` defaults to `out/graph.db`. `SOURCE` is a local file or directory, a `file://` path, or an `http(s)` URL (`--from` is the same). `--auth-env NAME` sends `Authorization: Bearer` from that environment variable; the token is never a flag. `--gh-repo owner/repo` downloads the latest successful Actions artifact named `--artifact` (default `code-graph`) with the `gh` CLI, or a GitHub Release asset when `--release-tag` is set. If `gh` is missing or the artifact is absent, fetch exits 2 unless `--fallback-index` is set.
+
+Restore checks the sidecar checksum when present, the manifest checksum, schema compatibility, and a non-zero node count. The destination is replaced with an atomic rename only after those checks pass. A failed restore leaves an existing `--db` unchanged.
+
+`--refresh` runs `cg refresh` on `--root` (default `.`) after restore so the graph matches `HEAD`. `--fallback-index` runs `cg index` on `--root` when no prebuilt bundle is available, which is the one-command setup for a cloud agent. See [Cloud agent bootstrap](cloud-agents.md#prebuilt-graph).
 
 ## watch
 
