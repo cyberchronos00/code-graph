@@ -13,6 +13,7 @@
   python -m cg_code_graph.cli plan list|load|validate|check|baseline [<name>] --db out/combined.db [--verify] [--summary] [--json]
   python -m cg_code_graph.cli routes --db ... [--writes [TABLE]] [--reaches SPEC...] [--missing NAME] [--unguarded]
   python -m cg_code_graph.cli search <name> --db ... [--kind route] [--compact]
+  python -m cg_code_graph.cli brief <task> --db ... [--files F] [--symbols S] [--max-lines N] [--no-snippets] [--json]
   python -m cg_code_graph.cli channels [PATTERN] --db ...   (who can join, which events publish, which client code listens)
   python -m cg_code_graph.cli tests <spec> --db ...          (tests covering a symbol / route / table: direct + transitive)
   python -m cg_code_graph.cli bridges [PATTERN] --db ... [--protocol capacitor] [--unmatched]   (web / native bridge calls)
@@ -626,6 +627,22 @@ def _main(argv=None):
                         "search, snippet and impact name this flag from --help and from --compact")
     p.add_argument("--max-symbols", type=int, default=4, help="how many symbols to expand (default 4)")
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("brief", help="task / issue → budgeted starting-scope pack: starting points, connections, "
+                       "reuse, tests and snippets")
+    p.add_argument("task", help="free-text issue, task description or keywords")
+    p.add_argument("--files", action="append", default=[],
+                   help="seed files or globs (repeatable, or comma-separated)")
+    p.add_argument("--symbols", action="append", default=[],
+                   help="seed symbol names, exact or partial (repeatable, or comma-separated)")
+    p.add_argument("--max-lines", type=int, default=200,
+                   help="total output line budget (default 200, clamped to 20..2000)")
+    p.add_argument("--snippets", dest="snippets", action="store_true", default=True,
+                   help="include source snippets (default)")
+    p.add_argument("--no-snippets", dest="snippets", action="store_false",
+                   help="map-only pack: omit source snippets")
+    p.add_argument("--db", help="graph DB (default: out/graph.db, .codegraph/graph.db or graph.db in the checkout)")
+    p.add_argument("--root", help="checkout the source is read from (default: the indexed root)")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("agents", help="opt-in: add cg usage guidance (and the cg MCP entry) to AGENTS.md / CLAUDE.md / Cursor rules; previews and asks first")
     p.add_argument("action", choices=["install", "update", "remove", "show"])
     p.add_argument("--dir", default=".", help="project root (default: current directory)")
@@ -857,6 +874,8 @@ def _main(argv=None):
         res = EX.explore(GraphStore(a.db), a.query, budget_tokens=a.budget, max_symbols=a.max_symbols)
         print(json.dumps(res, indent=1, default=str) if a.json else EX.render_explore(res))
         return 0 if res.get("symbols") else 1
+    if a.cmd == "brief":
+        return brief_cmd(a)
     if a.cmd == "agents":
         from . import agents as AG
         return AG.run(a.action, root=a.dir, targets=a.target, all_targets=a.all, mcp=a.mcp,
@@ -1337,6 +1356,29 @@ def stale_cmd(a) -> int:
         print(f"cg stale: {ex}", file=sys.stderr)
         return 2
     print(S.to_json(res) if a.json else S.render(res, md=a.md))
+    return 0
+
+
+def brief_cmd(a) -> int:
+    """`cg brief`: exit 0 (also with no match), 2 for bad input."""
+    from . import brief as B
+    from .verify import find_db
+    db = a.db or find_db(a.root)
+    if not db or not os.path.isfile(db):
+        print("cg brief: no graph found: give --db", file=sys.stderr)
+        return 2
+    task = (a.task or "").strip()
+    if not task and not a.files and not a.symbols:
+        print("cg brief: give a task description (cg brief \"place an order\") or --files / --symbols", file=sys.stderr)
+        return 2
+    st = GraphStore(db)
+    try:
+        res = B.brief(st, task, files=a.files, symbols=a.symbols, max_lines=a.max_lines,
+                      include_snippets=a.snippets, root=a.root)
+    except ValueError as ex:
+        print(f"cg brief: {ex}", file=sys.stderr)
+        return 2
+    print(B.to_json(res) if a.json else B.render(res))
     return 0
 
 

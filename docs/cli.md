@@ -23,6 +23,7 @@
 | `search NAME` | Nodes by name or FQN substring, plus middleware / guard / auth names. `--kind`, `--limit`. `--compact` (or `CG_OUTPUT=compact`) prints at most 8 nodes with short paths unless `--limit` is set; the default listing is unchanged. | `cg search -h` |
 | `snippet SPEC` | Source from the index: `path:start-end`, then numbered lines. `--context`, `--max-lines` (default 200). `--compact` (or `CG_OUTPUT=compact`) caps the body at 40 lines unless `--max-lines` is set and shortens the path. Ambiguous name lists candidates and exits nonzero; that reply and a miss end with a `cg search <name>` hint (the MCP `snippet` tool says the same). | [specs](#query-targets-specs) |
 | `explore QUERY` | Question or spec → source, entry points, call paths, blast radius in one answer. `--budget`, `--json`. | [explore](#explore) |
+| `brief TASK` | Task or issue → budgeted starting-scope pack: starting points, connections, reuse, tests, snippets. `--files`, `--symbols`, `--max-lines`, `--no-snippets`, `--json`. | [brief](#brief) |
 | `node SPEC` | Location, fqn, platforms, attrs, and edges (one site, with a count). | `cg node -h` |
 | `stats` | Project, languages, coverage line, node and edge counts. | `cg stats -h` |
 | `writers SPEC` | Writers of a table, a column, or a stored property (`WRITES_TABLE`, `WRITES_COLUMN`, `WRITES_PROP`). `SPEC` is `table`, `table:X`, `table.column`, `column:table.column`, `Type.prop` or `Class::$prop`. A column lists its column writers, then "table-level writes (columns not recorded)". `--json` rows carry `target_kind` (`table`, `column`, `property`) and `connection`. `--connection NAME` keeps one database connection. | [spec forms](#readers-and-writers-specs) |
@@ -265,6 +266,23 @@ Both are labelled `heuristic` in text and in JSON (`confidence`). Neither adds e
   is an `await` / `.await()` / `withContext` / `delay` marker or, in Kotlin, a call of a project `suspend` function
   (`val hits = repo.find(q)` inside `launch { }`). `incomplete-cache-key` counts a Swift / Kotlin field used without
   `self.` / `this.` as an input, unless the function calls methods on it (`client.get(…)`, a dependency).
+
+## brief
+
+`cg brief` turns a task or issue into a starting-scope pack so you can edit on the first step. The same answer is the MCP tool `brief` ([MCP server](mcp.md)). It reuses explore ranking, graph search, impact / downstream, reuse, tests and snippet reading.
+
+Inputs: required `TASK` (free text), optional `--files` / `--symbols` seeds (comma-separated or repeatable), `--max-lines` (default 200), `--no-snippets` for a map-only pack, `--db`, `--root`, `--json`.
+
+Sections, trimmed to the line budget:
+
+- **Starting points** — ranked symbols, files, routes and concepts, each with `file:line`, kind and why it matched.
+- **Connections & impact** — immediate callers and callees, routes, tables / columns, settings, jobs / events, and cross-repo edges on a linked graph.
+- **Must reuse** — existing helpers in the same area that should be extended rather than duplicated.
+- **Related tests** — tests covering the starting points or seed files.
+- **Snippets** — tight excerpts for the top starting points, only when the source is readable on disk.
+- **Truncation** — omitted counts and the follow-up `cg` command to expand them.
+
+`--json` prints the same structure the Markdown is rendered from.
 
 ## explore
 

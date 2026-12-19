@@ -2,7 +2,7 @@
 
 Run:  .venv/bin/python -m cg_code_graph.mcp_server --db out/graph.db [--root path/to/project --gates path/to/gates.json] [--plans plans/]
 
-Tools: how, explore, diff_impact, verify, reuse, reaches, impact, callers, siblings, writers, readers, roundtrip, lint_async_state, routes, node, search, stats, starters, index, downstream, path,
+Tools: how, brief, explore, diff_impact, verify, reuse, reaches, impact, callers, siblings, writers, readers, roundtrip, lint_async_state, routes, node, search, stats, starters, index, downstream, path,
 api_calls, resolutions, channels, bridges, protocol_links, llm_tools, external_systems, tests_covering, affected, coverage, platforms, platform_divergence, plan_list, plan_load, plan_validate, plan_check, plan_baseline (planned-change layer,
 plans/<name>.yaml).
 Point --db at a combined graph (`cg link`, any number of repos) to query across repos (pages -> routes -> tables).
@@ -67,6 +67,7 @@ _MCP_ROOTS: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("c
 GUIDE = (
         "Code graph of a project: classes, functions, routes, commands, jobs, pages, DB tables/columns, connections, "
         "config/env keys, each edge with file:line evidence and a confidence (exact / resolved / heuristic). Stacks: "
+        "For a task or issue, start with `brief`: a budgeted pack of starting points, connections, reuse, tests and snippets. "
         "For a broad question ('how does X work') start with `explore`: source, entry points, call paths and blast radius in one call. "
         "Laravel, Django (django-ninja, DRF), FastAPI/Starlette, Flask, NestJS, Next.js, Express/Fastify/Koa/Hono/Elysia, Nuxt/Vue, React Router / Remix, Flutter/Dart, Rust, C, C++. "
         "Check the blast radius before editing: `reaches` lists everything that depends on a symbol/column/connection "
@@ -125,7 +126,7 @@ INSTRUCTIONS = (
     "Use cg before grep or opening files for questions about where code is, what calls what, or what a change "
     "affects. `search` finds a symbol; before editing, `impact` (callers up to entry points) or `reaches` (every "
     "dependent) shows what the change affects; `snippet` reads one symbol instead of a whole file; `explore` answers "
-    "a broad 'how does X work' in one call. Unsure which tool? `how`. Which graph? `graphs`. Fall back to normal search only for "
+    "how X works; `brief` packs a task start. Unsure which tool? `how`. Which graph? `graphs`. Fall back to normal search only for "
     "what cg reports as not covered (`coverage`, a `coverage note:` line). Spec forms and stack notes: resource "
     "cg://guide.")
 
@@ -174,7 +175,7 @@ EMPTY_MARKERS = ("no method matches", "no symbol matches", "not found:", "no nod
                  "nothing depends", "no writers recorded", "no readers recorded", "no dependents recorded", "no table ", "no path", "no forward path",
                  "has no recorded callers", "no callers found in indexed code", "no direct callers", "no siblings found", "no routes, tables", "no indexed test reaches",
                  "nothing matched the spec", "no channel matches", "no broadcast channels", "no bridge endpoint matches",
-                 "no web / native bridge calls", "explore: nothing matched")
+                 "no web / native bridge calls", "explore: nothing matched", "brief: nothing matched")
 
 
 def _coverage_note() -> str:
@@ -1484,6 +1485,29 @@ def explore(query: str, budget_tokens: int = 3000, max_symbols: int = 4) -> str:
 
 
 @tool
+def brief(task: str = "", query: str = "", files: list[str] | str | None = None,
+          symbols: list[str] | str | None = None, max_lines: int = 200,
+          include_snippets: bool = True, json: bool = False) -> str:
+    """Start here for a task or issue: ranked starting points, immediate connections, reusable helpers,
+    related tests and tight snippets in one budgeted pack. Prefer this over separate search / impact /
+    tests / reuse / snippet calls until you know where to edit. `query` is accepted as an alias of `task`.
+    files / symbols seed the pack when you already know them. max_lines caps the Markdown reply
+    (default 200). include_snippets=false returns a map-only pack. json=true returns the same data as JSON."""
+    from . import brief as B
+    text = (task or query or "").strip()
+    if not text and not files and not symbols:
+        return 'brief: give task (or query), e.g. brief(task="place an order"), or files / symbols'
+    st = _st()
+    res = B.brief(st, text, files=files, symbols=symbols, max_lines=max_lines,
+                  include_snippets=include_snippets, root=STATE.get("root"))
+    _scope([s["id"] for s in res.get("starting_points") or [] if s.get("id")])
+    if not res.get("starting_points") and text:
+        body = B.to_json(res) if json else B.render(res)
+        return "brief: nothing matched\n" + body
+    return B.to_json(res) if json else B.render(res)
+
+
+@tool
 def routes(writes: str | None = None, reaches: list[str] | None = None, missing: str | None = None,
            unguarded: bool = False, strict: bool = False, auth_pattern: str | None = None, max_items: int = 40, paths: bool = True,
            min_confidence: str = "heuristic", platform: str | None = None) -> str:
@@ -2132,7 +2156,7 @@ def _aliases() -> dict:
         return {}
 
 
-_CORE_TOOLS = ("explore", "search", "node", "snippet", "impact", "reaches", "callers", "routes",
+_CORE_TOOLS = ("brief", "explore", "search", "node", "snippet", "impact", "reaches", "callers", "routes",
                 "downstream", "path", "coverage", "index", "graphs", "how")
 
 

@@ -12,6 +12,9 @@ HEADS: dict[str, tuple[str, str]] = {
                "(graph commit vs checkout HEAD, and age). Pass `repo` to other tools to choose one.", 'repos()'),
     "how": ("Use when you do not know which cg tool fits a question: maps a plain question to the exact tool and "
             "arguments (top 1-3).", 'how(question="who writes orders.status?")'),
+    "brief": ("Use first for a task or issue: a budgeted starting-scope pack (starting points, connections, reuse, "
+              "tests, snippets). explore answers \"how does X work\"; brief is the edit-ready pack.",
+              'brief(task="place an order")'),
     "explore": ("Use first for a broad question (\"how does X work\"): source, entry points, call paths and blast "
                 "radius in one call. For one known symbol use node / impact instead.", 'explore(query="refund flow")'),
     "search": ("Use to find a symbol's id or file when you only know part of its name (instead of grep). For one "
@@ -95,7 +98,7 @@ HEADS: dict[str, tuple[str, str]] = {
 }
 
 # argument names agents guess for the same thing
-SUBJECT = ("symbol", "method", "name", "target", "id", "id_or_symbol", "spec", "query", "prop", "table", "column",
+SUBJECT = ("symbol", "method", "name", "target", "id", "id_or_symbol", "spec", "query", "task", "prop", "table", "column",
            "text", "concept", "question")
 FILEISH = ("file", "path", "files", "paths")
 

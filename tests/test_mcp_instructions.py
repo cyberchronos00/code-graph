@@ -30,6 +30,7 @@ def test_initialize_instructions_and_guide(tmp_path):
     for word in ("before grep", "`search`", "`impact`", "`snippet`", "`graphs`", "not covered", "cg://guide"):
         assert word in instructions, word
     assert "Specs:" in guide and "COVERAGE" in guide
-    assert len(tools) == 14
+    assert len(tools) == 15
+    assert "brief" in tools
     for name, desc in tools.items():
         assert desc.startswith(("Use ", "Start here")), (name, desc[:60])

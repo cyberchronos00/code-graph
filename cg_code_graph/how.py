@@ -58,6 +58,9 @@ INTENTS = [
      'resolutions(concept="{s}")', 'cg resolutions {s} --db DB', "every place a concept is resolved"),
     ("explore", [r"\bhow does\b(?!.*\breach\b)", r"\bexplain\b", r"\boverview\b", r"\bwhat is\b", r"\bhow .* works?\b"],
      'explore(query="{q}")', 'cg explore "{q}" --db DB', "a broad first look"),
+    ("brief", [r"\bbrief\b", r"\bstarting (scope|points?|pack)\b", r"\bwhere (do|should) i start\b",
+               r"\bwhat (files|code) (do i|should i) (edit|change|touch)\b", r"\bscope pack\b"],
+     'brief(task="{q}")', 'cg brief "{q}" --db DB', "a budgeted starting-scope pack for a task"),
 ]
 
 _STOP = {"who", "what", "which", "where", "does", "do", "the", "a", "an", "is", "are", "in", "to", "of", "for", "me",
