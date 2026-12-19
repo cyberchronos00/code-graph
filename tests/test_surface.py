@@ -246,9 +246,12 @@ def test_php_credential_in_dsn_and_config_default(tmp_path, capsys):
     db = tmp_path / "pdo.db"
     index_project(ROOT / "tests" / "external_fixture" / "shop-php-pdo", db, "pdo")
     _, res = run_json(capsys, db)
-    (f,) = [f for f in res["findings"] if f["finding"] == "hardcoded"]
-    assert f["node"] == "external:postgres:pg.internal:5432" and "inline in the postgres connection URL" in f["detail"]
-    assert f["file"] == ".env.example" and f["line"] == 1
+    hard = [f for f in res["findings"] if f["finding"] == "hardcoded"]
+    dsn = next(f for f in hard if f["node"] == "external:postgres:pg.internal:5432")
+    assert "inline in the postgres connection URL" in dsn["detail"]
+    assert dsn["file"] == ".env.example" and dsn["line"] == 1
+    ctor = next(f for f in hard if f["node"] == "external:mysql:reports.internal:3306")
+    assert "literal" in ctor["detail"] and ctor["file"] == "db.php"
 
 
 def test_other_systems_show_up_without_code_changes(tmp_path):

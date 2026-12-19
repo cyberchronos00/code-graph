@@ -1611,15 +1611,17 @@ def _dispatch_only(st: GraphStore, depth: dict[str, int], paths: dict[str, list[
     return {n for n in cand if n not in calls}
 
 
-def impact(st: GraphStore, spec: str, min_conf="heuristic", platform: str | None = None) -> dict:
+def impact(st: GraphStore, spec: str, min_conf="heuristic", platform: str | None = None,
+           exclude_pk: bool = False) -> dict:
     """Callers up to entry points. The override relation is kept apart from the callers: a base method is listed
     under `overrides`, not as a caller of its override (its callers are, `via_base`), and the callers of a base
     method include the callers of its overrides (`via_override`): calls through a collection or a base-typed value
-    land on the concrete overrides."""
+    land on the concrete overrides. On a `table:` target, column-only callers are also grouped by column;
+    `exclude_pk` leaves out callers that only read the primary key."""
     inh = inherited_targets(st, spec)
     ob = override_bases(st, spec)
     with narrowed(st, inh + ob):
-        out = _impact(st, spec, min_conf, platform)
+        out = _impact(st, spec, min_conf, platform, exclude_pk=exclude_pk)
     if _narrowed_bases(ob):
         out["override_narrowed"] = _narrowed_bases(ob)
     if inh:
@@ -1685,6 +1687,58 @@ def _table_columns(st: GraphStore, targets: list) -> list:
     return [c for c in dict.fromkeys(out) if c not in targets]
 
 
+def _pk_columns(st: GraphStore, cols: list) -> set[str]:
+    """Primary-key column ids: attrs.primary_key, else a column named `id`."""
+    out = set()
+    for i in range(0, len(cols), 500):
+        chunk = cols[i:i + 500]
+        for r in st.q(f"SELECT id, name, attrs FROM nodes WHERE id IN ({','.join('?' * len(chunk))})", chunk):
+            a = json.loads(r["attrs"] or "{}")
+            if a.get("primary_key") or (r["name"] or r["id"].rsplit(".", 1)[-1]) == "id":
+                out.add(r["id"])
+    return out
+
+
+def _table_impact_groups(st: GraphStore, targets: list, callers: list, paths: dict, kinds: list,
+                         min_conf: str, seed_inst, platform: str | None) -> dict | None:
+    """Split table impact into table-level callers and column-only callers grouped by column."""
+    tables = [t for t in targets if t.startswith("table:")]
+    if not tables:
+        return None
+    table_reach = reverse_closure(st, tables, kinds=kinds, min_conf=min_conf, seed_inst=seed_inst, platform=platform)
+    table_ids = {c["id"] for c in callers if c["id"] in table_reach}
+    grouped: dict[str, list] = {}
+    column_only = []
+    for c in callers:
+        if c["id"] in table_ids:
+            continue
+        cols = set()
+        for hop in paths.get(c["id"]) or []:
+            to = hop.get("to") or ""
+            if to.startswith("column:"):
+                tbl = "table:" + to[len("column:"):].rsplit(".", 1)[0]
+                if tbl in tables:
+                    cols.add(to[len("column:"):])
+        if not cols:
+            # direct column edge without a recorded path hop
+            for e in st.q("SELECT dst FROM edges WHERE src=? AND kind IN ('READS_COLUMN','WRITES_COLUMN')", (c["id"],)):
+                to = e["dst"]
+                tbl = "table:" + to[len("column:"):].rsplit(".", 1)[0]
+                if tbl in tables:
+                    cols.add(to[len("column:"):])
+        if not cols:
+            table_ids.add(c["id"])
+            continue
+        column_only.append(c)
+        for col in cols:
+            grouped.setdefault(col, []).append(c)
+    for col in grouped:
+        grouped[col] = sorted(grouped[col], key=lambda x: (x["depth"], x.get("fqn") or x["id"]))
+    return {"table_callers": [c for c in callers if c["id"] in table_ids],
+            "column_callers": dict(sorted(grouped.items())),
+            "column_only_count": len(column_only)}
+
+
 def _default_arguments(st: GraphStore, targets: list[str]) -> list[dict]:
     """CALLS recorded from a default-argument expression. They are not walked as callers (#208)."""
     if not targets:
@@ -1700,7 +1754,7 @@ def _default_arguments(st: GraphStore, targets: list[str]) -> list[dict]:
     return out
 
 
-def _impact(st: GraphStore, spec: str, min_conf: str, platform: str | None) -> dict:
+def _impact(st: GraphStore, spec: str, min_conf: str, platform: str | None, exclude_pk: bool = False) -> dict:
     targets = resolve_targets(st, spec)
     not_built: list[str] = []
     if platform:
@@ -1716,6 +1770,8 @@ def _impact(st: GraphStore, spec: str, min_conf: str, platform: str | None) -> d
     rel = override_relations(st, targets, min_conf)
     below = override_seeds(st, spec, targets, min_conf)
     cols = _table_columns(st, targets) if any(t.startswith(DATA_TARGET) for t in targets) else []
+    if exclude_pk and cols:
+        cols = [c for c in cols if c not in _pk_columns(st, cols)]
     seeds = targets + cols + below
     depth = reverse_closure(st, seeds, kinds=kinds, min_conf=min_conf, seed_inst=si, platform=platform)
     own = reverse_closure(st, targets + cols, kinds=kinds, min_conf=min_conf, seed_inst=si, platform=platform) if below else depth
@@ -1776,6 +1832,11 @@ def _impact(st: GraphStore, spec: str, min_conf: str, platform: str | None) -> d
     conns = impact_connections(st, targets)
     if conns:
         out["connections"] = conns
+    groups = _table_impact_groups(st, targets, out["callers"], paths, kinds, min_conf, si, platform)
+    if groups:
+        out.update(groups)
+        if exclude_pk:
+            out["exclude_pk"] = True
     if platform:
         from .platforms import filter_info
         out["platform"] = filter_info(st, platform)

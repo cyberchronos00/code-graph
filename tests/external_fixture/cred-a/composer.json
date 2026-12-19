@@ -1,0 +1,1 @@
+{ "name": "fixture/cred-a", "require": { "php": ">=8.2" } }

@@ -511,6 +511,25 @@ def attach(builder, root: Path) -> dict:
                         r[1].update(credential_source="literal", credential_at=f"{f['file']}:{f['line']}")
                 elif f.get("host_only") and f["protocol"]:
                     r = resolve(f["protocol"], host_val=u[1], src_hint=("literal", f"{f['file']}:{f['line']}"))
+            elif u[0] == "config":
+                cn = builder.nodes.get(f"config:{u[1]}")
+                ca = (cn.attrs or {}) if cn else {}
+                ek = (ca.get("env") or [None])[0]
+                lit = ca.get("value") if isinstance(ca.get("value"), str) else None
+                if ek:
+                    r = resolve(f["protocol"] or "sql", url_key=ek)
+                    if r is None:
+                        r = (f"env:{ek}", {"address_source": "env", "address_at": f"config:{u[1]}"}, "heuristic",
+                             f["protocol"] or "sql")
+                elif lit:
+                    d = parse_dsn(lit)
+                    if d and not (f.get("client") and (d["host"] or "").lower() in LOOPBACK):
+                        r = (target_of(d["host"], d["port"]),
+                             {"address_source": "config", "address_at": f"config:{u[1]}",
+                              **{k: d[k] for k in ("scheme", "resource", "user", "tls") if d.get(k) is not None}},
+                             "resolved", d["protocol"])
+                        if d.get("has_password"):
+                            r[1].update(credential_source="literal", credential_at=f"config:{u[1]}")
             else:
                 code_default(u[1], u[2], f)
                 r = resolve(f["protocol"], url_key=u[1]) if not f.get("host_only") else resolve(f["protocol"], host_key=u[1])
@@ -530,6 +549,15 @@ def attach(builder, root: Path) -> dict:
             elif h[0] == "env":
                 code_default(h[1], h[2], f)
                 r = resolve(proto, host_key=h[1], port_val=pv)
+            elif h[0] == "config":
+                cn = builder.nodes.get(f"config:{h[1]}")
+                ca = (cn.attrs or {}) if cn else {}
+                ek = (ca.get("env") or [None])[0]
+                lit = ca.get("value") if isinstance(ca.get("value"), str) else None
+                if ek:
+                    r = resolve(proto, host_key=ek, port_val=pv)
+                elif lit:
+                    r = resolve(proto, host_val=lit, port_val=pv, src_hint=("config", f"config:{h[1]}"))
         if r is None:
             continue
         target, attrs, conf, proto = r
@@ -574,6 +602,16 @@ def attach(builder, root: Path) -> dict:
             builder.nodes[nid].attrs.setdefault("credential_source", "env")
             builder.nodes[nid].attrs.setdefault("credential_at", f"env:{pw[1]}")
             used_keys.add(pw[1])
+        elif pw and pw[0] == "config":
+            cn = builder.nodes.get(f"config:{pw[1]}")
+            ca = (cn.attrs or {}) if cn else {}
+            ek = (ca.get("env") or [None])[0]
+            if ek:
+                cred(nid, [ek])
+                builder.nodes[nid].attrs.setdefault("credential_source", "env")
+                builder.nodes[nid].attrs.setdefault("credential_at", f"env:{ek}")
+            elif ca.get("value"):
+                builder.nodes[nid].attrs.update(credential_source="literal", credential_at=f"config:{pw[1]}")
         elif pw:
             builder.nodes[nid].attrs.update(credential_source="literal", credential_at=pw[1])
 
@@ -719,6 +757,8 @@ def attach(builder, root: Path) -> dict:
     _attach_http_hosts(builder, node, st)
     from .sdk_systems import attach_sdk
     attach_sdk(builder, root, node, cred, st)
+    from .laravel_clients import attach_laravel_clients
+    attach_laravel_clients(builder, root, st)
 
     # Brokers declared only in compose: a node with no CONNECTS_TO (#158). Skip a service a client fact
     # already turned into the same protocol + host / deployment name.
@@ -1136,3 +1176,149 @@ def attach_redis_es_resources(builder, root: Path, st: dict) -> None:
             if not n.attrs.get("resource") and len(cur) == 1:
                 n.attrs["resource"] = cur[0]
         st["es_indices"] = len(found["indices"])
+
+
+# ------------------------------------------------------------------ cg external --check (#114)
+# Plaintext is flagged on a non-internal host. Internal means:
+#   loopback: localhost, 127.0.0.1, ::1, and names ending in .localhost
+#   *.local
+#   a docker-compose service name recorded on the node (attrs.deployment_name), or a
+#   single-label hostname with no dot (typical compose / cluster DNS: `db`, `redis`)
+CHECK_LOOPBACK = {"localhost", "127.0.0.1", "::1", "[::1]", "ip6-localhost"}
+PLAINTEXT_PROTOCOLS = {"http", "ftp", "ldap", "smtp", "redis", "amqp", "ws", "mysql", "postgres",
+                       "mongodb", "memcached", "mqtt", "imap", "pop3", "nats", "kafka"}
+TLS_OK_PROTOCOLS = {"https", "ssh", "s3", "gcs", "azure-blob", "saas", "aws", "gcp", "azure",
+                    "k8s", "llm"}
+
+
+def is_internal_host(host: str | None, attrs: dict | None = None) -> bool:
+    """True when a plaintext connection is treated as local / in-cluster, not a remote hop."""
+    if not host:
+        return True
+    h = host.lower().rstrip(".")
+    if h in CHECK_LOOPBACK or h.startswith("127.") or h.endswith(".localhost") or h.endswith(".local"):
+        return True
+    dep = ((attrs or {}).get("deployment_name") or "").lower()
+    if dep and h == dep:
+        return True
+    if "." not in h and h not in ("",):
+        return True
+    return False
+
+
+def _host_of_external(nid: str, attrs: dict) -> str | None:
+    if attrs.get("host"):
+        return str(attrs["host"]).lower()
+    target = str(attrs.get("target") or "")
+    if target.startswith(("env:", "config:")) or not target:
+        return None
+    return target.rsplit(":", 1)[0].lower() if ":" in target else target.lower()
+
+
+def _cred_fingerprint(attrs: dict, cred_keys: list[str]) -> tuple:
+    src = attrs.get("credential_source") or ""
+    at = attrs.get("credential_at") or ""
+    keys = tuple(sorted(cred_keys))
+    return (src, at, keys, bool(attrs.get("credential_in_url")), bool(attrs.get("credential_literal")))
+
+
+def check_external(st, pattern: str | None = None, protocol: str | None = None) -> dict:
+    """Flag hard-coded credentials, plaintext protocols on non-internal hosts, and one system
+    used by several repos with different credentials. Never reports a secret value."""
+    listed = external(st, pattern, protocol=protocol, max_items=10_000)
+    findings = []
+    meta = st.meta() or {}
+    sources = meta.get("sources") or {}
+    repos = list(meta.get("repos") or [])
+
+    def add(kind, system, detail, **extra):
+        findings.append({"kind": kind, "system": system, "detail": detail, **extra})
+
+    per_repo_creds: dict[str, dict[str, tuple]] = {}
+    if sources:
+        from .core.store import GraphStore
+        for repo, path in sources.items():
+            try:
+                rst = GraphStore(path)
+            except Exception:
+                continue
+            try:
+                for r in rst.q("SELECT id, attrs FROM nodes WHERE kind='external'"):
+                    a = json.loads(r["attrs"] or "{}")
+                    keys = [x["dst"] for x in rst.q(
+                        "SELECT dst FROM edges WHERE src=? AND kind='CREDENTIAL_FROM'", (r["id"],))]
+                    per_repo_creds.setdefault(r["id"], {})[repo] = _cred_fingerprint(a, keys)
+            finally:
+                rst.db.close()
+
+    for s in listed["systems"]:
+        a, nid = s["attrs"], s["id"]
+        proto = a.get("protocol") or s.get("protocol")
+        host = _host_of_external(nid, a)
+        cred_keys = list(s.get("credential_from") or [])
+
+        literal = a.get("credential_source") == "literal" or a.get("credential_literal")
+        if literal or a.get("credential_in_url"):
+            why = "password inline in the connection URL" if a.get("credential_in_url") and not literal \
+                else "hard-coded credential"
+            add("hardcoded", nid, f"{why} (value not shown)",
+                protocol=proto, at=a.get("credential_at") or a.get("address_at"),
+                host=host)
+
+        tls = a.get("tls")
+        scheme = (a.get("scheme") or proto or "").lower()
+        plaintext = tls is False or (tls is None and (proto in PLAINTEXT_PROTOCOLS or scheme in PLAINTEXT_PROTOCOLS)
+                                     and proto not in TLS_OK_PROTOCOLS)
+        if proto in TLS_OK_PROTOCOLS and tls is not False:
+            plaintext = False
+        if plaintext and host and not is_internal_host(host, a):
+            add("plaintext", nid, f"{scheme or proto} without TLS on {host}",
+                protocol=proto, host=host, port=a.get("port"))
+
+        repo_map = per_repo_creds.get(nid) or {}
+        if len(repo_map) >= 2:
+            prints = {repo: fp for repo, fp in repo_map.items()}
+            uniq = {fp for fp in prints.values()}
+            if len(uniq) > 1:
+                add("mixed_credentials", nid,
+                    "same system used by several repos with different credentials",
+                    protocol=proto, repos=sorted(prints),
+                    credentials={repo: {"source": fp[0] or None, "at": fp[1] or None,
+                                        "keys": list(fp[2])} for repo, fp in prints.items()})
+        elif len(repos) >= 2:
+            # linked graph whose source DBs are gone: several CREDENTIAL_FROM keys is the remaining signal
+            keys = sorted({k for k in cred_keys})
+            if len(keys) > 1:
+                add("mixed_credentials", nid,
+                    "same system has more than one credential key on a linked graph",
+                    protocol=proto, keys=keys)
+
+    # config literals whose key names a secret (password written in config/*.php)
+    for r in st.q("SELECT id, name, file, line, attrs FROM nodes WHERE kind='config'"):
+        a = json.loads(r["attrs"] or "{}")
+        key = r["name"] or r["id"][len("config:"):]
+        last = key.split(".")[-1].lower()
+        if last in ("password", "secret", "token", "pass", "passwd") and a.get("value") not in (None, "", []):
+            add("hardcoded", r["id"], f"hard-coded credential in config key {key} (value not shown)",
+                protocol="config", at=f"{r['file']}:{r['line']}" if r["file"] else None)
+
+    findings.sort(key=lambda x: (x["kind"], x["system"]))
+    return {"ok": not findings, "findings": findings, "checked": listed["selected"],
+            "filters": {"pattern": pattern, "protocol": protocol}}
+
+
+def render_check(res: dict) -> str:
+    if res["ok"]:
+        return f"external check: clean ({res['checked']} systems)"
+    L = [f"external check: {len(res['findings'])} findings ({res['checked']} systems)", ""]
+    for f in res["findings"]:
+        L.append(f"{f['kind']:20} {f['system']}")
+        L.append(f"    {f['detail']}")
+        if f.get("repos"):
+            L.append("    repos " + ", ".join(f["repos"]))
+        if f.get("at"):
+            L.append(f"    at {f['at']}")
+    L.append("")
+    L.append("internal hosts (plaintext allowed): localhost, 127.0.0.1, ::1, *.localhost, *.local, "
+             "and docker-compose / single-label service names")
+    return "\n".join(L)

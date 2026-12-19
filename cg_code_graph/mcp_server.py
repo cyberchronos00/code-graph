@@ -880,18 +880,19 @@ def reaches(targets: list[str], min_confidence: str = "heuristic", group_by: str
 
 @tool
 def impact(method: str, min_confidence: str = "heuristic", max_items: int = 60, platform: str | None = None,
-           paths: bool = True, compact: bool = False) -> str:
+           paths: bool = True, compact: bool = False, exclude_pk: bool = False) -> str:
     """Use before editing a function: what a change to it affects. Reverse callers of a method (Class::method, short or FQN) up to entry points, with the shortest call path
     from each entry point. `symbol` is accepted for `method`; a constant (`Class::NAME`) lists its readers. compact: no paths, at most 20 rows.
     platform: only code built for that target (windows, linux, macos, ios, android, web): code under a platform
     condition that is false there (#[cfg], #if, Platform.OS / Platform.isX, kIsWeb, .ios.ts / .android.ts files,
     Dart conditional imports) is left out; the reply's first line names the filter and how many conditions could not
-    be evaluated (those stay in)."""
+    be evaluated (those stay in). On a table target, column-only callers are grouped by column; exclude_pk omits
+    callers that only read the primary key."""
     st = _st()
     if compact:          # counts and entry points only: no call paths, fewer rows
         paths, max_items = False, min(max_items, 20)
     pf, pline = _platform(st, platform)
-    r = Q.impact(st, method, min_conf=min_confidence, platform=pf)
+    r = Q.impact(st, method, min_conf=min_confidence, platform=pf, exclude_pk=exclude_pk)
     if not r["targets"]:
         dropped = (r.get("platform") or {}).get("targets_not_built") or []
         if pf and dropped:
@@ -954,6 +955,9 @@ def impact(method: str, min_confidence: str = "heuristic", max_items: int = 60, 
             mods[Q.caller_group(c)] += 1
     if mods:
         out.append("\ncallers by module: " + ", ".join(f"{m}×{c}" for m, c in sorted(mods.items(), key=lambda x: -x[1])))
+    if r.get("column_callers"):
+        bits = [f"{col}×{len(rows)}" for col, rows in r["column_callers"].items()]
+        out.append("column-only callers: " + ", ".join(bits[:12]) + (f"; …+{len(bits) - 12}" if len(bits) > 12 else ""))
     gen = [c for c in r["callers"] if c.get("generated")]
     if gen:    # indexed with --include-generated: callers in files a generator writes
         out.append(f"in generated / copied files ({len(gen)}): " + ", ".join(f"{short(c['id'])} [{c['generated']}]" for c in gen[:8])

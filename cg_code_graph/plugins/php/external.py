@@ -1,6 +1,7 @@
-"""PHP client constructors as external facts (#41 step 3): `new PDO($dsn)`, Doctrine DBAL
+"""PHP client constructors as external facts (#41 step 3, #114): `new PDO($dsn)`, Doctrine DBAL
 `DriverManager::getConnection([...])` / `EntityManager::create([...])`. DSN / url from a string
-literal or an env/config key; passwords only as the env key or the literal's location."""
+literal, a local variable, `env()` / `getenv()`, or `config()`. Passwords only as the env key or
+the literal's location."""
 from __future__ import annotations
 
 import re
@@ -20,6 +21,9 @@ ENV_GET = re.compile(
     r"""|(?:\$_(?:ENV|SERVER))\s*\[\s*['\"](\w+)['\"]"""
     r"""|config\s*\(\s*['\"][^'\"]*['\"]\s*\)"""
 )
+CONFIG_CALL = re.compile(r"""\bconfig\s*\(\s*['\"]([^'\"]+)['\"]""")
+VAR_ONLY = re.compile(r"""^\$(\w+)$""")
+ASSIGN = re.compile(r"""\$(\w+)\s*=\s*([^;]+);""")
 
 
 def _php_files(root: Path):
@@ -46,13 +50,37 @@ def _env_key(expr: str):
     return m.group(1) if m else None
 
 
-def _first_arg(src: str, start: int):
-    """Argument text of a call starting at `start` (index of '('), stopping at top-level comma or ')'. """
+def _config_key(expr: str):
+    m = CONFIG_CALL.search(expr or "")
+    return m.group(1) if m else None
+
+
+def _assigned(txt: str, var: str, before: int) -> str | None:
+    """Last `$var = …;` assignment before `before` in the same file."""
+    last = None
+    for m in ASSIGN.finditer(txt[:before]):
+        if m.group(1) == var:
+            last = m.group(2).strip()
+    return last
+
+
+def _resolve_expr(expr: str, txt: str, at: int) -> str:
+    """Follow a bare `$var` to its last assignment; leave other expressions unchanged."""
+    expr = (expr or "").strip()
+    m = VAR_ONLY.fullmatch(expr)
+    if not m:
+        return expr
+    got = _assigned(txt, m.group(1), at)
+    return got if got is not None else expr
+
+
+def _call_args(src: str, start: int) -> list[str]:
+    """Top-level arguments of a call starting at `start` (index of '(')."""
     i = src.find("(", start)
     if i < 0:
-        return None, start
+        return []
     i += 1
-    depth, in_str, q, beg = 0, False, "", i
+    args, depth, in_str, q, beg = [], 0, False, "", i
     while i < len(src):
         c = src[i]
         if in_str:
@@ -71,15 +99,44 @@ def _first_arg(src: str, start: int):
             depth += 1
         elif c == ")":
             if depth == 0:
-                return src[beg:i].strip(), i
+                tail = src[beg:i].strip()
+                if tail:
+                    args.append(tail)
+                return args
             depth -= 1
         elif c == "," and depth == 0:
-            return src[beg:i].strip(), i
+            args.append(src[beg:i].strip())
+            beg = i + 1
         i += 1
-    return None, start
+    return args
 
 
-def _url_fact(expr: str, proto_hint: str | None, f: str, line: int, src_id: str, client: str):
+def _first_arg(src: str, start: int):
+    """Argument text of a call starting at `start` (index of '('), stopping at top-level comma or ')'. """
+    args = _call_args(src, start)
+    if not args:
+        return None, start
+    return args[0], start
+
+
+def _password_fact(expr: str, txt: str, at: int, file: str, line: int):
+    """PDO / Doctrine password argument: env key, or the location of a non-empty literal. Never the value."""
+    expr = _resolve_expr(expr, txt, at)
+    ek = _env_key(expr)
+    if ek:
+        return ("env", ek)
+    ck = _config_key(expr)
+    if ck:
+        return ("config", ck)
+    lit = _str(expr)
+    if lit:
+        return ("lit", f"{file}:{line}")
+    return None
+
+
+def _url_fact(expr: str, proto_hint: str | None, f: str, line: int, src_id: str, client: str,
+              txt: str = "", at: int = 0):
+    expr = _resolve_expr(expr, txt, at) if txt else (expr or "").strip()
     lit = _str(expr)
     if lit is not None:
         if "://" not in lit and not lit.lower().startswith(("mysql:", "pgsql:", "sqlite:", "sqlsrv:")):
@@ -102,19 +159,29 @@ def _url_fact(expr: str, proto_hint: str | None, f: str, line: int, src_id: str,
             if not d or (d["host"] or "").lower() in ("localhost", "127.0.0.1", "::1"):
                 # still record as config-local when host is loopback with explicit non-default?
                 pass
-            return {"url": ("lit", url), "protocol": d["protocol"] if d else scheme, "src": src_id,
+            fact = {"url": ("lit", url), "protocol": d["protocol"] if d else scheme, "src": src_id,
                     "file": f, "line": line, "var": client, "client": client, "module": f,
                     "host_only": False}
+            if parts.get("password"):
+                fact["password"] = ("lit", f"{f}:{line}")
+            return fact
         d = parse_dsn(lit)
         if not d:
             return None
         if d["protocol"] == "sqlite":
             return None
-        return {"url": ("lit", lit), "protocol": d["protocol"], "src": src_id, "file": f, "line": line,
+        fact = {"url": ("lit", lit), "protocol": d["protocol"], "src": src_id, "file": f, "line": line,
                 "var": client, "client": client, "module": f}
+        if d.get("has_password"):
+            fact["password"] = ("lit", f"{f}:{line}")
+        return fact
     ek = _env_key(expr)
     if ek:
         return {"url": ("env", ek, None), "protocol": proto_hint, "src": src_id,
+                "file": f, "line": line, "var": client, "client": client, "module": f}
+    ck = _config_key(expr)
+    if ck:
+        return {"url": ("config", ck), "protocol": proto_hint, "src": src_id,
                 "file": f, "line": line, "var": client, "client": client, "module": f}
     return None
 
@@ -146,15 +213,21 @@ def contribute(project: Project, b: GraphBuilder, ctx=None) -> dict:
         rel = str(path.relative_to(root))
         for rx, client, proto in ((PDO_NEW, "pdo", None), (DOCTRINE, "doctrine", None)):
             for m in rx.finditer(txt):
-                arg, _ = _first_arg(txt, m.end() - 1)
+                args = _call_args(txt, m.end() - 1)
+                arg = args[0] if args else None
                 if not arg:
                     continue
                 line = txt[:m.start()].count("\n") + 1
+                src_id = fn_at(rel, line)
                 # Doctrine often takes an array: ['url' => ..., 'dbname' => ..., 'host' => ...]
                 if client == "doctrine" and ("=>" in arg or "[" in arg):
                     um = re.search(r"""['\"]url['\"]\s*=>\s*([^,\\]]+)""", arg)
+                    pw = None
+                    pm = re.search(r"""['\"]password['\"]\s*=>\s*([^,\\]]+)""", arg)
+                    if pm:
+                        pw = _password_fact(pm.group(1).strip(), txt, m.start(), rel, line)
                     if um:
-                        fact = _url_fact(um.group(1).strip(), "sql", rel, line, fn_at(rel, line), client)
+                        fact = _url_fact(um.group(1).strip(), "sql", rel, line, src_id, client, txt, m.start())
                     else:
                         hm = re.search(r"""['\"]host['\"]\s*=>\s*([^,\\]]+)""", arg)
                         dm = re.search(r"""['\"](?:dbname|database)['\"]\s*=>\s*([^,\\]]+)""", arg)
@@ -168,23 +241,33 @@ def contribute(project: Project, b: GraphBuilder, ctx=None) -> dict:
                                      "postgresql": "postgres"}.get(drv.group(1).lower())
                         if proto is None:
                             continue
-                        lit = _str(hm.group(1).strip())
-                        ek = _env_key(hm.group(1).strip())
-                        fact = {"protocol": proto, "src": fn_at(rel, line), "file": rel, "line": line,
+                        host_expr = _resolve_expr(hm.group(1).strip(), txt, m.start())
+                        lit = _str(host_expr)
+                        ek = _env_key(host_expr)
+                        ck = _config_key(host_expr)
+                        fact = {"protocol": proto, "src": src_id, "file": rel, "line": line,
                                 "var": client, "client": client, "module": rel}
                         if lit:
                             fact["host"] = ("lit", lit)
                         elif ek:
                             fact["host"] = ("env", ek, None)
+                        elif ck:
+                            fact["host"] = ("config", ck)
                         else:
                             continue
-                        if dm and _str(dm.group(1).strip()):
-                            fact["resource"] = _str(dm.group(1).strip())
+                        if dm and _str(_resolve_expr(dm.group(1).strip(), txt, m.start())):
+                            fact["resource"] = _str(_resolve_expr(dm.group(1).strip(), txt, m.start()))
                     if fact:
+                        if pw:
+                            fact["password"] = pw
                         facts.append(fact)
                     continue
-                fact = _url_fact(arg, proto, rel, line, fn_at(rel, line), client)
+                fact = _url_fact(arg, proto, rel, line, src_id, client, txt, m.start())
                 if fact:
+                    if client == "pdo" and len(args) >= 3:
+                        pw = _password_fact(args[2], txt, m.start(), rel, line)
+                        if pw:
+                            fact["password"] = pw
                     facts.append(fact)
     if facts:
         b.external_facts = getattr(b, "external_facts", []) + facts

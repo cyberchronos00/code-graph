@@ -328,8 +328,11 @@ class LaravelPlugin(FrameworkPlugin):
                 cols = []
                 if m in COLUMN_METHODS and a0 and a0.get("k") == "str":
                     cols = [a0["v"]]
+                    if m in ("increments", "bigincrements", "tinyincrements", "smallincrements", "mediumincrements"):
+                        t.setdefault("pk", set()).update(cols)
                 elif m == "id":
                     cols = [a0["v"]] if a0 and a0.get("k") == "str" else ["id"]
+                    t.setdefault("pk", set()).update(cols)
                 elif m in ("timestamps", "nullabletimestamps", "timestampstz"):
                     cols = ["created_at", "updated_at"]
                 elif m in ("softdeletes", "softdeletestz"):
@@ -353,9 +356,13 @@ class LaravelPlugin(FrameworkPlugin):
         for tn, t in self.tables.items():
             tid = b.add_node("table", tn, file=t["file"], line=t["line"], module="database/migrations", lang="sql",
                              attrs={"migrations": sorted(t["files"])})
+            pk = set(t.get("pk") or ())
+            if not pk and "id" in t["columns"]:
+                pk.add("id")
             for col, (cf, cl) in t["columns"].items():
                 cid = b.add_node("column", f"{tn}.{col}", name=col, fqn=f"{tn}.{col}", file=cf, line=cl,
-                                 module="database/migrations", lang="sql")
+                                 module="database/migrations", lang="sql",
+                                 attrs={"primary_key": True} if col in pk else None)
                 b.add_edge(tid, cid, "CONTAINS", cf, cl, EXACT)
                 col_tables[col].add(tn)
         self.col_tables = col_tables
