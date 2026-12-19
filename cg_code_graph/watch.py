@@ -2,7 +2,12 @@
 
 Uses `watchfiles` when it is installed (`pip install "cg-code-graph[watch]"`), otherwise polls
 `hooks._fingerprint` (git only). Both backends refresh only when that fingerprint changes, so
-`.gitignore` applies, and both call `hooks.refresh` (the same lock as the git hooks).
+`.gitignore` applies, and both call `hooks.refresh` (the same lock as the git hooks). Changed
+files are re-indexed incrementally when that is safe.
+
+`.git`, `node_modules`, `vendor` and build directories are ignored. During a branch switch
+(`index.lock`, `HEAD.lock`, or a HEAD change) the watcher pauses and then runs one refresh.
+SIGINT and SIGTERM stop the loop cleanly.
 """
 from __future__ import annotations
 
@@ -21,8 +26,8 @@ def _emit(out, msg: str) -> None:
     out(msg)
 
 
-def _index_lock(root: Path) -> Path | None:
-    proc = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-path", "index.lock"],
+def _git_path(root: Path, name: str) -> Path | None:
+    proc = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-path", name],
                           capture_output=True, text=True)
     if proc.returncode != 0:
         return None
@@ -33,22 +38,51 @@ def _index_lock(root: Path) -> Path | None:
     return path if path.is_absolute() else root / path
 
 
+def _index_lock(root: Path) -> Path | None:
+    return _git_path(root, "index.lock")
+
+
+def _head_id(root: Path) -> str | None:
+    proc = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"],
+                          capture_output=True, text=True)
+    if proc.returncode != 0:
+        return None
+    return (proc.stdout or "").strip() or None
+
+
+def _git_busy(root: Path) -> bool:
+    """True while git is rewriting the index or HEAD (checkout, merge, rebase)."""
+    for name in ("index.lock", "HEAD.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REBASE_HEAD"):
+        path = _git_path(root, name)
+        if path is not None and path.exists():
+            return True
+    return False
+
+
 def _wait_index_lock(root: Path, stop) -> bool:
-    """Wait while git holds `index.lock` (a checkout). False when `stop` is set."""
+    """Wait while git holds a checkout lock or HEAD is moving. False when `stop` is set."""
     deadline = time.monotonic() + 60.0
+    last_head = _head_id(root)
+    stable_since = time.monotonic()
     while True:
         if stop is not None and stop.is_set():
             return False
-        path = _index_lock(root)
-        if path is None or not path.exists():
+        busy = _git_busy(root)
+        head = _head_id(root)
+        if head != last_head:
+            last_head = head
+            stable_since = time.monotonic()
+            busy = True
+        settled = (not busy) and (time.monotonic() - stable_since) >= 0.15
+        if settled:
             return True
         if time.monotonic() >= deadline:
             return True
         if stop is not None:
-            if stop.wait(0.2):
+            if stop.wait(0.1):
                 return False
         else:
-            time.sleep(0.2)
+            time.sleep(0.1)
 
 
 def _stopped(stop) -> bool:
@@ -138,8 +172,7 @@ def _watchfiles(root, db, name, quiet, out, stop, debounce: float, last) -> None
 
     rootp = Path(root)
     db_abs = str(Path(db).resolve())
-    ignore_dirs = tuple(DefaultFilter.ignore_dirs) + (
-        "vendor", "build", "dist", "target", "out", ".next", ".nuxt", ".dart_tool")
+    ignore_dirs = tuple(DefaultFilter.ignore_dirs) + tuple(hooks.IGNORE_DIR_NAMES)
     filt = DefaultFilter(ignore_dirs=ignore_dirs, ignore_paths=(db_abs,))
     kw = {"watch_filter": filt, "debounce": int(debounce * 1000), "stop_event": stop}
     if "raise_interrupt" in inspect.signature(watchfiles.watch).parameters:
@@ -193,20 +226,34 @@ def watch(root, db, name=None, debounce=1.0, interval=2.0, backend="auto", quiet
               f'(pip install "cg-code-graph[watch]") or use git')
         return 2
     mode = "watchfiles" if chosen == "watchfiles" else f"polling every {interval:g}s"
+    own_stop = stop is None
+    if own_stop:
+        stop = threading.Event()
+    prev_term = prev_int = None
+
+    def _halt(signum, frame):
+        stop.set()
+
     try:
         if threading.current_thread() is threading.main_thread():
-            signal.signal(signal.SIGINT, signal.default_int_handler)
+            prev_int = signal.signal(signal.SIGINT, signal.default_int_handler)
+            prev_term = signal.signal(signal.SIGTERM, _halt)
         _emit(out, f"watching {root} ({mode}); Ctrl-C stops")
         start = hooks._fingerprint(rootp, db)
         ok, last = _refresh_for(root, db, name, quiet, out, stop, start, debounce)
         if not ok:
+            if _stopped(stop) and own_stop:
+                _emit(out, "watch stopped")
             return 0
         if chosen == "watchfiles":
             _watchfiles(root, db, name, quiet, out, stop, debounce, last)
         else:
             _poll(root, db, name, quiet, out, stop, interval, debounce, last)
+        if _stopped(stop) and own_stop:
+            _emit(out, "watch stopped")
         return 0
     except KeyboardInterrupt:
+        stop.set()
         _emit(out, "watch stopped")
         # A SIGINT delivered during a native call or interpreter shutdown can still
         # terminate the process after this handler runs. Exit immediately on the
@@ -219,3 +266,15 @@ def watch(root, db, name=None, debounce=1.0, interval=2.0, backend="auto", quiet
                     pass
             os._exit(0)
         return 0
+    finally:
+        if threading.current_thread() is threading.main_thread():
+            if prev_term is not None:
+                try:
+                    signal.signal(signal.SIGTERM, prev_term)
+                except Exception:  # noqa: BLE001
+                    pass
+            if prev_int is not None:
+                try:
+                    signal.signal(signal.SIGINT, prev_int)
+                except Exception:  # noqa: BLE001
+                    pass

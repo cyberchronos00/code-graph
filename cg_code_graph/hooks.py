@@ -5,14 +5,21 @@ and `post-merge`, found with `git rev-parse --git-path hooks` (so `core.hooksPat
 apply). Nothing is installed by default. Bytes outside the block stay; uninstall restores them.
 A file cg created that is only the shebang afterwards is deleted.
 
+The block sits between `# code-graph:start` and `# code-graph:end`. Older installs used
+`# >>> cg hooks ... >>>` / `# <<< cg hooks <<<`; install rewrites those, uninstall removes either.
+
+An explicitly opt-in `pre-push` hook (`--with-check` or `--hooks pre-push`) runs `cg check` and
+may fail the push. The refresh hooks never install it.
+
 `cg refresh` is what the hooks run, detached. It never indexes onto the live database: the new
 graph is built at `<db>.refresh.tmp` (distinct from the MCP server's `<db>.tmp`) and moved into
-place with `os.replace` after a non-empty result. A workspace `.cg.yaml` `apps:` list is indexed
-on that same temporary path; per-app databases (derived from the db path) are moved beside the
-real db. Concurrent refreshes share `<db>.refresh.lock` (non-blocking `flock` on POSIX,
-`msvcrt.locking` on Windows; both are released when the process dies). Every run touches
-`<db>.refresh.pending` before it tries the lock; the loser exits 0, and the holder keeps running
-passes while that flag is set (at most three passes per run), so no request is lost.
+place with `os.replace` after a non-empty result. When the change set is small, refresh re-indexes
+only the changed files. A workspace `.cg.yaml` `apps:` list is indexed on that same temporary path;
+per-app databases (derived from the db path) are moved beside the real db. Concurrent refreshes
+share `<db>.refresh.lock` (non-blocking `flock` on POSIX, `msvcrt.locking` on Windows; both are
+released when the process dies). Every run writes `<db>.refresh.pending` before it tries the lock;
+the loser exits 0, and the holder keeps running passes while that flag is set (at most three
+passes per run), so no request is lost.
 """
 from __future__ import annotations
 
@@ -35,19 +42,59 @@ try:
 except ImportError:          # POSIX
     msvcrt = None
 
-HOOKS = ("post-commit", "post-checkout", "post-merge")
-BEGIN = "# >>> cg hooks (managed by cg hooks; edit with cg, not here) >>>"
-END = "# <<< cg hooks <<<"
-_BLOCK = re.compile(re.escape(BEGIN) + r".*?" + re.escape(END) + r"\n?", re.S)
+REFRESH_HOOKS = ("post-commit", "post-checkout", "post-merge")
+CHECK_HOOK = "pre-push"
+HOOKS = REFRESH_HOOKS
+ALL_HOOKS = REFRESH_HOOKS + (CHECK_HOOK,)
+BEGIN = "# code-graph:start"
+END = "# code-graph:end"
+OLD_BEGIN = "# >>> cg hooks (managed by cg hooks; edit with cg, not here) >>>"
+OLD_END = "# <<< cg hooks <<<"
+_BLOCK = re.compile(
+    r"(?:" + re.escape(BEGIN) + r".*?" + re.escape(END)
+    + r"|" + re.escape(OLD_BEGIN) + r".*?" + re.escape(OLD_END)
+    + r")\n?",
+    re.S,
+)
 _SHELLS = {"sh", "bash", "dash", "ksh", "zsh", "ash"}
 _SHEBANG_ONLY = "#!/bin/sh"
 _OLD_CLI = "-m " + "codegraph" + ".cli"
 _OLD_NO_HOOKS = "CODEGRAPH_NO_HOOKS"
+IGNORE_DIR_NAMES = frozenset({
+    ".git", "node_modules", "vendor", "build", "dist", "target", "out",
+    ".next", ".nuxt", ".dart_tool", "__pycache__", ".venv", "venv",
+})
 
 
 def _block_outdated(block: str) -> bool:
-    """A 0.17/0.18 block that still checks CODEGRAPH_NO_HOOKS, or the pre-0.17 CLI."""
-    return _OLD_CLI in block or _OLD_NO_HOOKS in block
+    """A 0.17/0.18 block that still checks CODEGRAPH_NO_HOOKS, the pre-0.17 CLI, or the old markers."""
+    return _OLD_CLI in block or _OLD_NO_HOOKS in block or OLD_BEGIN in block
+
+
+def ignored_rel(rel: str) -> bool:
+    """True when any path segment is a directory refresh and watch skip."""
+    return any(part in IGNORE_DIR_NAMES for part in Path(rel).parts)
+
+
+def parse_hook_names(spec: str | None, with_check: bool = False) -> tuple[str, ...]:
+    """Hook names to install. Default is the three refresh hooks. `pre-push` is opt-in."""
+    if spec:
+        names = []
+        for raw in spec.split(","):
+            name = raw.strip()
+            if not name:
+                continue
+            if name not in ALL_HOOKS:
+                raise ValueError(f"unknown hook {name!r}; choose from {', '.join(ALL_HOOKS)}")
+            if name not in names:
+                names.append(name)
+        if with_check and CHECK_HOOK not in names:
+            names.append(CHECK_HOOK)
+        return tuple(names)
+    names = list(REFRESH_HOOKS)
+    if with_check:
+        names.append(CHECK_HOOK)
+    return tuple(names)
 
 
 def _sh_quote(text: str) -> str:
@@ -82,18 +129,11 @@ def _shell_hook(text: str) -> bool:
     return interp in _SHELLS
 
 
-def _block_text(hook: str, root: str, db: str, py: str) -> str:
-    """POSIX sh. Never calls `exit`. The last command inside the guard is `true`, so a user's
-    `set -e` hook (and git) keeps going. Output of the refresh is discarded and the process is
-    backgrounded."""
-    qroot, qdb, qpy = _sh_quote(root), _sh_quote(db), _sh_quote(py)
-    cg_name = "cg.exe" if os.name == "nt" else "cg"
-    qcg = _sh_quote(str(Path(py).parent / cg_name))
-    ind = "    " if hook == "post-checkout" else "  "
+def _refresh_body(qcg: str, qpy: str, qroot: str, qdb: str, ind: str) -> list[str]:
     # The `cg` next to the Python that ran `cg hooks install` first, then that Python, then `cg` on PATH.
     # A different (older) `cg` earlier on PATH, e.g. a global tool install next to a project venv, may not
     # have `refresh` at all.
-    body = [
+    return [
         f"{ind}if [ -f {qcg} ]; then",
         f"{ind}  ( {qcg} refresh {qroot} --db {qdb} --quiet </dev/null >/dev/null 2>&1 & ) >/dev/null 2>&1",
         f"{ind}elif [ -f {qpy} ]; then",
@@ -102,6 +142,32 @@ def _block_text(hook: str, root: str, db: str, py: str) -> str:
         f"{ind}  ( cg refresh {qroot} --db {qdb} --quiet </dev/null >/dev/null 2>&1 & ) >/dev/null 2>&1",
         f"{ind}fi",
     ]
+
+
+def _check_body(qcg: str, qpy: str, qroot: str, qdb: str) -> list[str]:
+    """pre-push: run `cg check` in the foreground. A failing check fails the push. stdin is left
+    unread so a chained user hook still sees git's ref list."""
+    return [
+        f"  if [ -f {qcg} ]; then",
+        f"    {qcg} check --db {qdb} --root {qroot} || exit 1",
+        f"  elif [ -f {qpy} ]; then",
+        f"    {qpy} -m cg_code_graph.cli check --db {qdb} --root {qroot} || exit 1",
+        f"  elif command -v cg >/dev/null 2>&1; then",
+        f"    cg check --db {qdb} --root {qroot} || exit 1",
+        "  else",
+        '    echo "cg check: cg is not installed" >&2',
+        "    exit 1",
+        "  fi",
+    ]
+
+
+def _block_text(hook: str, root: str, db: str, py: str) -> str:
+    """POSIX sh. Refresh hooks never call `exit`. The last command inside the guard is `true`, so a
+    user's `set -e` hook (and git) keeps going. Output of the refresh is discarded and the process
+    is backgrounded. The opt-in pre-push hook runs `cg check` and may exit 1."""
+    qroot, qdb, qpy = _sh_quote(root), _sh_quote(db), _sh_quote(py)
+    cg_name = "cg.exe" if os.name == "nt" else "cg"
+    qcg = _sh_quote(str(Path(py).parent / cg_name))
     lines = [
         BEGIN,
         f"# cg-root: {root}",
@@ -109,6 +175,12 @@ def _block_text(hook: str, root: str, db: str, py: str) -> str:
         f"# cg-hook: {hook}",
         'if [ "${CG_NO_HOOKS:-}" != 1 ]; then',
     ]
+    if hook == CHECK_HOOK:
+        lines.extend(_check_body(qcg, qpy, qroot, qdb))
+        lines.extend(["fi", END])
+        return "\n".join(lines) + "\n"
+    ind = "    " if hook == "post-checkout" else "  "
+    body = _refresh_body(qcg, qpy, qroot, qdb, ind)
     if hook == "post-checkout":
         lines.append('  if [ "$1" != "$2" ]; then')
         lines.extend(body)
@@ -229,20 +301,27 @@ def _status_line(path: Path, hook: str) -> str:
 
 
 def run(action: str, root: str = ".", db: str | None = None, dry_run: bool = False,
-        assume_yes: bool = False, interpreter: str | None = None, input_fn=input, out=print) -> int:
+        assume_yes: bool = False, interpreter: str | None = None, input_fn=input, out=print,
+        with_check: bool = False, hook_names: str | None = None) -> int:
     """`install`, `uninstall` or `status`. Returns a process exit code.
-    `interpreter` is the Python recorded in the block (default: this interpreter)."""
+    `interpreter` is the Python recorded in the block (default: this interpreter).
+    `with_check` / `hook_names` select the opt-in `pre-push` `cg check` hook."""
     rootp = Path(root).resolve()
     hooks = _hooks_dir(rootp)
     if hooks is None:
         out(f"cg hooks: {rootp} is not a git repository")
         return 2
     if action == "status":
-        for hook in HOOKS:
+        for hook in ALL_HOOKS:
             out(_status_line(hooks / hook, hook))
         return 0
     if action == "install" and not db:
         out("cg hooks install: --db is required")
+        return 2
+    try:
+        selected = parse_hook_names(hook_names, with_check=with_check) if action == "install" else ALL_HOOKS
+    except ValueError as ex:
+        out(f"cg hooks install: {ex}")
         return 2
     db_abs = str(Path(db).resolve()) if db else None
     py = interpreter or sys.executable
@@ -253,7 +332,7 @@ def run(action: str, root: str = ".", db: str | None = None, dry_run: bool = Fal
     if not remove and _shared_hooks_dir(rootp, hooks):
         out(f"note: {hooks} is outside this repository's git directory (core.hooksPath); other "
             f"repositories using it will also run this block")
-    plans = [plan_hook(hooks / hook, hook, remove, str(rootp), db_abs, py) for hook in HOOKS]
+    plans = [plan_hook(hooks / hook, hook, remove, str(rootp), db_abs, py) for hook in selected]
     for plan in plans:
         out(_preview(plan))
     changing = [p for p in plans if p["action"] in ("insert", "update", "remove")]
@@ -293,7 +372,7 @@ def outdated_names(root: str | Path) -> list[str]:
     if hooks is None:
         return []
     out = []
-    for hook in HOOKS:
+    for hook in ALL_HOOKS:
         found = _BLOCK.search(_read(hooks / hook))
         if found and _block_outdated(found.group(0)):
             out.append(hook)
@@ -315,7 +394,9 @@ def _listed_files(root: Path) -> list[str] | None:
     out = []
     for part in proc.stdout.split(b"\0"):
         if part:
-            out.append(part.decode("utf-8", "surrogateescape"))
+            rel = part.decode("utf-8", "surrogateescape")
+            if not ignored_rel(rel):
+                out.append(rel)
     return out
 
 
@@ -491,6 +572,15 @@ def _node_count(result: dict, apps: bool) -> int:
 
 def _cleanup_tmp(tmp: str, apps: list[dict] | None) -> None:
     _rm(Path(tmp))
+    incr = Path(str(tmp) + ".incr")
+    if incr.exists():
+        import shutil
+        shutil.rmtree(incr, ignore_errors=True)
+    try:
+        from .mcp_graphs import discard_cg_head
+        discard_cg_head(tmp)
+    except Exception:  # noqa: BLE001
+        pass
     if not apps:
         return
     from .apps import app_dbs
@@ -539,7 +629,20 @@ def _rm_sidecars(db: Path) -> None:
                 pass
 
 
-def _refresh_once(root: Path, db: str, name: str | None, quiet: bool, out) -> int:
+def _try_incremental(index_root: Path, db: str, tmp: str, meta: dict, max_files: int) -> dict | None:
+    """Incrementally rebuild `tmp` from `db`. None means fall back to a full index."""
+    from .incremental import IncrementalError, apply, changed_paths
+    files = changed_paths(index_root, db)
+    if files is None or not files or len(files) > max_files:
+        return None
+    try:
+        return apply(db, tmp, index_root, files, meta)
+    except IncrementalError:
+        return None
+
+
+def _refresh_once(root: Path, db: str, name: str | None, quiet: bool, out,
+                  incremental_only: bool = False, max_files: int | None = None) -> int:
     started = time.time()
     stamp = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(started))
     state_path = Path(db + ".refresh.state")
@@ -587,16 +690,29 @@ def _refresh_once(root: Path, db: str, name: str | None, quiet: bool, out) -> in
         include_generated = bool(stats.get("include_generated_flag"))
         tmp = db + ".refresh.tmp"
         _cleanup_tmp(tmp, apps)
+        incr_info = None
         try:
-            if apps:
-                from .apps import index_apps
-                result = index_apps(index_root, tmp, cfg, python_roots=py_roots,
-                                    include_generated=include_generated)
+            if (db_exists and same_tree and not apps
+                    and not py_roots and not include_generated):
+                from .incremental import MAX_FILES
+                incr_info = _try_incremental(index_root, db, tmp, meta, max_files or MAX_FILES)
+            if incr_info is None:
+                if incremental_only:
+                    _log(db, [f"start {stamp}", "status skipped", "incremental only"])
+                    if not quiet:
+                        out("refresh skipped: incremental update is not safe")
+                    return 1
+                if apps:
+                    from .apps import index_apps
+                    result = index_apps(index_root, tmp, cfg, python_roots=py_roots,
+                                        include_generated=include_generated)
+                else:
+                    result = index_project(index_root, tmp, index_name, python_roots=py_roots,
+                                           include_generated=include_generated,
+                                           redact_salt=meta.get("redact_salt") if db_exists and same_tree else None)
+                nodes = _node_count(result, bool(apps))
             else:
-                result = index_project(index_root, tmp, index_name, python_roots=py_roots,
-                                       include_generated=include_generated,
-                                       redact_salt=meta.get("redact_salt") if db_exists and same_tree else None)
-            nodes = _node_count(result, bool(apps))
+                nodes = int(incr_info.get("nodes") or 0)
             if not nodes:
                 _log(db, [f"start {stamp}", f"end {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())}",
                           "status refused", "nodes 0"])
@@ -607,12 +723,18 @@ def _refresh_once(root: Path, db: str, name: str | None, quiet: bool, out) -> in
         finally:
             _cleanup_tmp(tmp, apps)
         elapsed = round(time.time() - started, 2)
+        extra = ""
+        log_extra = "status ok"
+        if incr_info is not None:
+            nfiles = len(incr_info.get("files") or [])
+            extra = f" ({nfiles} file{'s' if nfiles != 1 else ''})"
+            log_extra = f"status ok incremental {nfiles}"
         _log(db, [f"start {stamp}", f"end {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())}",
-                  f"nodes {nodes}", f"seconds {elapsed}", "status ok"])
+                  f"nodes {nodes}", f"seconds {elapsed}", log_extra])
         state = {"files": snapshot, "db_mtime_ns": os.stat(db).st_mtime_ns}
         state_path.write_text(json.dumps(state), encoding="utf-8")
         if not quiet:
-            out(f"refreshed: {nodes} nodes in {elapsed}s")
+            out(f"refreshed: {nodes} nodes in {elapsed}s{extra}")
         return 0
     except Exception as ex:  # noqa: BLE001  (hooks must see a nonzero exit, not a traceback)
         _log(db, [f"start {stamp}", f"end {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())}",
@@ -629,11 +751,13 @@ _GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_D
 _MAX_PASSES = 3
 
 
-def refresh(root: str, db: str, name: str | None = None, quiet: bool = False, out=print) -> int:
+def refresh(root: str, db: str, name: str | None = None, quiet: bool = False, out=print,
+            incremental_only: bool = False, max_files: int | None = None) -> int:
     """Re-index `root` into `db` when sources changed. Exit 0 when skipped or another refresh holds the lock.
 
     The pending flag is touched before the lock is tried, and the holder clears it before each pass and
-    checks it again after releasing the lock, so a request that loses the race is never dropped."""
+    checks it again after releasing the lock, so a request that loses the race is never dropped.
+    `incremental_only` refuses a full rebuild (MCP uses this so a query never starts a long index)."""
     for key in _GIT_LOCATION_ENV:
         os.environ.pop(key, None)
     rootp = Path(root).resolve()
@@ -655,7 +779,8 @@ def refresh(root: str, db: str, name: str | None = None, quiet: bool = False, ou
                     pending.unlink()
                 except OSError:
                     pass
-                rc = _refresh_once(rootp, db_abs, name, quiet, out)
+                rc = _refresh_once(rootp, db_abs, name, quiet, out,
+                                   incremental_only=incremental_only, max_files=max_files)
                 passes += 1
         if not pending.exists():
             break

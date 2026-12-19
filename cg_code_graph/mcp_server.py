@@ -188,13 +188,85 @@ def _coverage_note() -> str:
 
 _STALE = {"key": None, "at": 0.0, "note": ""}
 _STALE_TTL = 5.0
-_STALE_NOTE = ("index note: files changed since this graph was built; answers may be stale "
+_STALE_NOTE = ("index note: files changed since this graph was built; this answer is possibly stale "
                "(run the index tool, or cg refresh ROOT --db DB).")
+
+
+def _git_busy(root: str) -> bool:
+    from .watch import _git_busy as busy
+    try:
+        return busy(Path(root))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _try_auto_refresh(root: str, db: str) -> bool:
+    """Incrementally refresh a small change set. False when a refresh is not safe or did not finish."""
+    if cg_env("NO_AUTO_REFRESH") == "1":
+        return False
+    if _git_busy(root):
+        return False
+    from .hooks import refresh, staleness
+    from .incremental import MCP_MAX_FILES, changed_paths
+    files = changed_paths(root, db)
+    if files is None or len(files) > MCP_MAX_FILES:
+        return False
+    if not files and not staleness(root, db):
+        return True
+    rc = refresh(root, db, quiet=True, incremental_only=True, max_files=MCP_MAX_FILES)
+    return rc == 0
+
+
+def _graph_root_db():
+    db = STATE["db"]
+    if not (os.path.isfile(db) and os.path.getsize(db) > 0):
+        return None, None, None
+    store = GraphStore(db)
+    try:
+        meta = store.meta()
+    finally:
+        store.db.close()
+    root = STATE["root"] or meta.get("root")
+    return db, root, meta
+
+
+def _tree_changed(root: str, db: str) -> bool:
+    """True when git status or mtimes say the graph is behind the checkout.
+    A matching `<db>.refresh.state` fingerprint means the last refresh already indexed this tree."""
+    from .hooks import staleness
+    from .incremental import changed_paths
+    state = Path(str(db) + ".refresh.state")
+    if state.is_file():
+        flag = staleness(root, db)
+        if flag is False:
+            return False
+        if flag is True:
+            return True
+    files = changed_paths(root, db)
+    if files:
+        return True
+    return bool(staleness(root, db))
+
+
+def _ensure_fresh(tool_name: str) -> None:
+    """Before answering, incrementally refresh a small stale change set when that is safe."""
+    if tool_name in ("index", "doctor", "diff_impact", "check", "how") or cg_env("NO_STALE_CHECK") == "1":
+        return
+    try:
+        db, root, meta = _graph_root_db()
+        if not db or not root or (meta or {}).get("repos"):
+            return
+        if _tree_changed(root, db):
+            if _try_auto_refresh(root, db):
+                _STALE["key"] = None
+    except Exception:  # noqa: BLE001
+        return
 
 
 def _stale_note(tool_name: str) -> str:
     """One line when the working tree changed since the DB was built. Cached for 5s. Empty when
-    the check does not apply or anything goes wrong (never raises)."""
+    the check does not apply or anything goes wrong (never raises). Marks the answer possibly
+    stale when a refresh could not run safely."""
     if tool_name in ("index", "doctor", "diff_impact", "check", "how") or cg_env("NO_STALE_CHECK") == "1":
         return ""
     try:
@@ -203,18 +275,10 @@ def _stale_note(tool_name: str) -> str:
         if _STALE["key"] == key and (now - _STALE["at"]) < _STALE_TTL:
             return _STALE["note"]      # cache hit: no DB open, no git call
         note = ""
-        db = STATE["db"]
-        if os.path.isfile(db) and os.path.getsize(db) > 0:
-            store = GraphStore(db)
-            try:
-                meta = store.meta()
-            finally:
-                store.db.close()
-            root = STATE["root"] or meta.get("root")
-            if root and not meta.get("repos"):
-                from .hooks import staleness
-                if staleness(root, db):
-                    note = _STALE_NOTE
+        db, root, meta = _graph_root_db()
+        if db and root and not (meta or {}).get("repos"):
+            if _tree_changed(root, db):
+                note = _STALE_NOTE
         _STALE["key"] = key
         _STALE["at"] = now
         _STALE["note"] = note
@@ -348,6 +412,8 @@ def _run_call(fn, args, kwargs) -> tuple[str, dict]:
     ov_extra = None
     if fn.__name__ in OVERLAY_TOOLS and not STATE.get("multi") and (want_overlay or (want_overlay is None and cg_env("OVERLAY") == "1")):
         ov_extra = _use_overlay()
+    if ov_extra is None:
+        _ensure_fresh(fn.__name__)
     token, ptoken, xtoken = _SCOPE.set(None), _PF.set(None), _EXTRA.set(None)
     try:
         try:

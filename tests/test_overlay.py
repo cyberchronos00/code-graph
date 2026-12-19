@@ -156,18 +156,29 @@ def test_deleted_file_drops_its_caller(repo):
     assert "run" in {c["name"] for c in res["callers"]}
 
 
-def test_mcp_marks_and_freshness(repo):
+def test_mcp_marks_and_freshness(repo, monkeypatch):
     r, db = repo
     from cg_code_graph import mcp_server as M
     old = dict(M.STATE)
     try:
         M.STATE.update(db=str(db), root=str(r), multi=False, registry=None)
+        M._STALE["key"] = None
         out = M.search("Calc")
-        calc = [ln for ln in out.splitlines() if "app/calc.py" in ln]
+        assert "double" in out
+        assert "stale: re-read" not in out
+        assert "index note:" not in out
+        monkeypatch.setenv("CG_NO_AUTO_REFRESH", "1")
+        (r / "app/calc.py").write_text(B_CALC.replace("x - 2", "x - 3"))
+        from cg_code_graph import fresh as F
+        F._CACHE.clear()
+        M._STALE["key"] = None
+        marked = M.search("Calc")
+        calc = [ln for ln in marked.splitlines() if "app/calc.py" in ln]
         assert calc and all(ln.endswith("stale: re-read") for ln in calc)
-        assert not any("stale: re-read" in ln for ln in out.splitlines() if "app/svc.py" in ln)
+        assert not any("stale: re-read" in ln for ln in marked.splitlines() if "app/svc.py" in ln)
         fr = M.search.structured("Calc").get("freshness")
         assert fr and fr["status"] == "behind" and fr["stale_files"] == 1
     finally:
         M.STATE.clear()
         M.STATE.update(old)
+        M._STALE["key"] = None

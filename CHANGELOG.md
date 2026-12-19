@@ -8,6 +8,11 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+### Added
+- Keep indexes fresh (#145): opt-in `cg hooks` writes a marked block (`# code-graph:start` / `# code-graph:end`) into `post-commit`, `post-checkout` and `post-merge`. Those hooks identify changed files and start an incremental background refresh; they never block git and never fail a commit, checkout or merge. An explicitly opt-in `pre-push` hook (`--with-check` or `--hooks pre-push`, off by default) runs `cg check` and may fail the push. Install and uninstall chain with existing hooks and remove only the cg-owned block.
+- `cg watch` incrementally re-indexes changed files, debounces save bursts, ignores `.git`, `node_modules`, `vendor` and build directories, pauses during branch switches (`index.lock` / `HEAD.lock` / HEAD transitions), and stops cleanly on SIGINT or SIGTERM.
+- MCP answers compare the working tree with the index and incrementally refresh a small change set when that is safe. When a refresh cannot run (git busy, too many files, `CG_NO_AUTO_REFRESH=1`), the reply is marked possibly stale.
+
 ## [0.39.0] - 2026-12-19
 
 ### Added

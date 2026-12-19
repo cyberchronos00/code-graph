@@ -14,7 +14,8 @@ from cg_code_graph.indexer import index_project
 
 
 def _git(repo, *args):
-    cmd = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args]
+    cmd = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+           "-c", "commit.gpgsign=false", *args]
     return subprocess.run(cmd, capture_output=True, text=True)
 
 
@@ -108,10 +109,43 @@ def test_ignored_and_db_sidecars_do_not_refresh(tmp_path, monkeypatch):
         nm = repo / "node_modules"
         nm.mkdir()
         (nm / "x.js").write_text("var x = 1\n", encoding="utf-8")
+        vendor = repo / "vendor"
+        vendor.mkdir()
+        (vendor / "lib.py").write_text("X = 1\n", encoding="utf-8")
+        build = repo / "build"
+        build.mkdir()
+        (build / "out.py").write_text("Y = 1\n", encoding="utf-8")
+        gitdir = repo / ".git" / "cg-watch-probe"
+        gitdir.write_text("probe\n", encoding="utf-8")
         db.write_text("x", encoding="utf-8")
         (repo / "graph.db.refresh.log").write_text("log\n", encoding="utf-8")
         time.sleep(0.8)
         assert len(calls) == base
+    finally:
+        _join(evt, th)
+
+
+def test_head_lock_pauses_then_one_refresh(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    _init(repo)
+    db = tmp_path / "graph.db"
+    calls, evt, th, _box = _run_watch(repo, db, monkeypatch)
+    try:
+        assert _wait_until(lambda: len(calls) >= 1)
+        base = len(calls)
+        proc = subprocess.run(["git", "-C", str(repo), "rev-parse", "--git-path", "HEAD.lock"],
+                              check=True, capture_output=True, text=True)
+        lock = Path(proc.stdout.strip())
+        if not lock.is_absolute():
+            lock = repo / lock
+        lock.write_text("locked", encoding="utf-8")
+        (repo / "a.py").write_text("def hello():\n    return 9\n", encoding="utf-8")
+        time.sleep(0.8)
+        assert len(calls) == base
+        lock.unlink()
+        assert _wait_until(lambda: len(calls) == base + 1, timeout=3)
+        time.sleep(0.5)
+        assert len(calls) == base + 1
     finally:
         _join(evt, th)
 
@@ -194,6 +228,39 @@ def test_ctrl_c_stops_cleanly(tmp_path):
     assert not Path(str(db) + ".refresh.tmp").exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM")
+def test_sigterm_stops_cleanly(tmp_path):
+    repo = tmp_path / "repo"
+    _init(repo)
+    db = tmp_path / "graph.db"
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "cg_code_graph.cli", "watch", str(repo), "--db", str(db), "--poll", "--interval", "0.2"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, start_new_session=True)
+    lines = []
+
+    def reader():
+        for line in proc.stdout:
+            lines.append(line)
+
+    th = threading.Thread(target=reader)
+    th.start()
+    try:
+        assert _wait_until(lambda: any("watching" in line for line in lines), timeout=8)
+        proc.send_signal(signal.SIGTERM)
+        rc = proc.wait(timeout=8)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=3)
+        th.join(timeout=2)
+    text = "".join(lines)
+    assert rc == 0, text
+    assert "watch stopped" in text
+    assert not Path(str(db) + ".refresh.tmp").exists()
+
+
 def test_poll_non_git_returns_2(tmp_path):
     from cg_code_graph import watch as W
     root = tmp_path / "plain"
@@ -217,10 +284,19 @@ def test_mcp_staleness_note_cache_and_index(tmp_path, monkeypatch):
         M._STALE["key"] = None
         assert "index note:" not in M.stats()
         src = repo / "a.py"
+        src.write_text("def hello():\n    return 1\n\ndef extra():\n    return 4\n", encoding="utf-8")
+        M._STALE["key"] = None
+        text = M.search("extra")
+        assert "extra" in text
+        assert "index note:" not in text
+        monkeypatch.setenv("CG_NO_AUTO_REFRESH", "1")
+        src.write_text("def hello():\n    return 1\n\ndef extra():\n    return 5\n", encoding="utf-8")
         future = time.time() + 3600
         os.utime(src, (future, future))
         M._STALE["key"] = None
-        assert "index note:" in M.stats()
+        stale = M.stats()
+        assert "index note:" in stale
+        assert "possibly stale" in stale
         assert M.stats.structured()["stale"] is True
         calls = {"n": 0}
         real = hooks.staleness
@@ -231,12 +307,50 @@ def test_mcp_staleness_note_cache_and_index(tmp_path, monkeypatch):
 
         monkeypatch.setattr(hooks, "staleness", wrapped)
         M._STALE["key"] = None
-        M.stats()
-        M.stats()
-        assert calls["n"] == 1
+        note = M._stale_note("stats")
+        assert "possibly stale" in note
+        first = calls["n"]
+        assert first >= 1
+        again = M._stale_note("stats")
+        assert again == note
+        assert calls["n"] == first
         os.utime(src, (1, 1))
+        src.write_text("def hello():\n    return 1\n", encoding="utf-8")
+        monkeypatch.delenv("CG_NO_AUTO_REFRESH", raising=False)
         assert "index note:" not in M.index()
+        M._STALE["key"] = None
         assert "index note:" not in M.stats()
+    finally:
+        M.STATE.clear()
+        M.STATE.update(old)
+        M._STALE["key"] = None
+
+
+def test_mcp_marks_possibly_stale_when_refresh_is_unsafe(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    _init(repo)
+    db = tmp_path / "graph.db"
+    assert hooks.refresh(str(repo), str(db), quiet=True) == 0
+    from cg_code_graph import mcp_server as M
+    old = dict(M.STATE)
+    try:
+        M.STATE["db"] = str(db)
+        M.STATE["root"] = str(repo)
+        (repo / "a.py").write_text("def hello():\n    return 7\n", encoding="utf-8")
+        proc = subprocess.run(["git", "-C", str(repo), "rev-parse", "--git-path", "index.lock"],
+                              check=True, capture_output=True, text=True)
+        lock = Path(proc.stdout.strip())
+        if not lock.is_absolute():
+            lock = repo / lock
+        lock.write_text("locked", encoding="utf-8")
+        M._STALE["key"] = None
+        text = M.stats()
+        assert "index note:" in text
+        assert "possibly stale" in text
+        lock.unlink()
+        M._STALE["key"] = None
+        refreshed = M.search("hello")
+        assert "index note:" not in refreshed
     finally:
         M.STATE.clear()
         M.STATE.update(old)
