@@ -1,0 +1,5 @@
+{
+  "name": "code-graph",
+  "user": "ubuntu",
+  "install": "[ ! -d '/agent/repos/code-graph' ] || cd '/agent/repos/code-graph' || exit $?\nbash .cursor/install.sh"
+}
