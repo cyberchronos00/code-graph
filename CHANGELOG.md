@@ -8,6 +8,13 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+### Added
+- State tracking leftovers (#235): Swift `@AppStorage` / `@SceneStorage` keys are read from `wrappedValue:` / `key:` / `store:` argument lists, not only from a leading string. Fields that share a wrapper and key stay linked with `SHARES_STORAGE` across structs, classes and files; `cg readers`, `cg writers`, `cg roundtrip` and `cg impact Type.prop` list the partner. Compose local state is a `readers` / `writers` target (`Home.count`). See [Swift](docs/swift.md), [Kotlin](docs/kotlin.md).
+
+### Changed
+- Kotlin `$count`, `${count}`, `${items.size}` and `${cart.total}` inside a string, including a multiline literal, record `READS_PROP`. An extension receiver binds bare and `this.` reads and writes (`fun Cart.reset() { count = 0 }`). A second `RENDERS` / `CALLS` / `INSTANTIATES` branch on the same line keeps its own edge.
+- `cg lint async-state`: `incomplete-cache-key` counts Compose local state as an input. `echo-suppression` flags an async write of guarded Compose state even when the setter shares the composable as `src`. Hermetic positive and negative samples cover the three rules, including Compose. See [CLI](docs/cli.md#heuristics).
+
 ## [0.44.0] - 2026-12-22
 
 ### Added

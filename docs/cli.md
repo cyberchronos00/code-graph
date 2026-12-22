@@ -168,7 +168,7 @@ An id that exists in two repos is stored as `repo:` plus the original id (`order
 |---|---|---|
 | `books`, `table:books` | `WRITES_TABLE` and `WRITES_COLUMN` of every column | `READS_TABLE`, then `READS_COLUMN` per column, then `MENTIONS_COLUMN` |
 | `books.title`, `column:books.title` | `WRITES_COLUMN` into the column, then `table-level writes of books (columns not recorded)`: `WRITES_TABLE` edges from functions that record no column write to that table | `READS_COLUMN`, then `MENTIONS_COLUMN` (heuristic string-literal matches, labelled) |
-| `Cart.total`, `Cart::$total`, `field:Cart.total` | `WRITES_PROP` | `READS_PROP` |
+| `Cart.total`, `Cart::$total`, `field:Cart.total` | `WRITES_PROP`. Swift `@AppStorage` / `@SceneStorage` partners print as `shares storage:` | `READS_PROP`. Same `shares storage:` line for a shared persistence key |
 | `setting:checkout.fast`, `setting:KEY` | `WRITES_SETTING` | `READS_SETTING` (see [settings and feature flags](php.md#settings-and-feature-flags-181)) |
 | `StockBatch::KIND_OPENING`, `App\Models\StockBatch::KIND_OPENING`, `KIND_OPENING`, `Status::Paid`, `GLOBAL_LIMIT`, `constant:<id>` | nothing: a constant is never written (the answer says so) | `READS_CONST` (PHP); `USES_VALUE` for constants of other languages (`Kind.Opening`, `MAX`) |
 
@@ -269,13 +269,15 @@ PUT /api/v1/admin/books/{id}  @bookstore-api/routes/api.php:24  NO AUTH
 
 Both are labelled `heuristic` in text and in JSON (`confidence`). Neither adds edges.
 
-- `roundtrip` pairs a write of a stored property through a lossy transform with a read that seeds UI state (path: write, lossy call, property, read, seed, each with `file:line`). MCP tool: `roundtrip(prop)`.
+- `roundtrip` pairs a write of a stored property through a lossy transform with a read that seeds UI state (path: write, lossy call, property, read, seed, each with `file:line`). MCP tool: `roundtrip(prop)`. A Swift field that `SHARES_STORAGE` with another type includes that partner's writes and reads.
 - `roundtrip --all` reads every write site once and reads only for properties with a lossy write: about 1 s on a
   5,000-field app, against minutes for one call per property. MCP: `roundtrip(prop="")`.
 - `lint async-state` runs all four rules unless `--rules` lists a subset. MCP tool: `lint_async_state`. An await point
   is an `await` / `.await()` / `withContext` / `delay` marker or, in Kotlin, a call of a project `suspend` function
   (`val hits = repo.find(q)` inside `launch { }`). `incomplete-cache-key` counts a Swift / Kotlin field used without
-  `self.` / `this.` as an input, unless the function calls methods on it (`client.get(…)`, a dependency).
+  `self.` / `this.` as an input, unless the function calls methods on it (`client.get(…)`, a dependency). Compose
+  local state (`receiver: local`) counts as an input too. `echo-suppression` treats an async write of the guarded
+  state as unsuppressed even when the setter and the write share a Compose function as `src`.
 
 ## brief
 

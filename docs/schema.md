@@ -64,7 +64,7 @@ Ids and which spellings resolve: the language pages ([Swift](swift.md), [Kotlin]
 | Data | `READS_COLUMN`✓, `WRITES_COLUMN`✓, `MENTIONS_COLUMN`✓, `READS_TABLE`✓, `WRITES_TABLE`✓, `USES_CONNECTION`✓, `REGISTERS_CONNECTION`✓, `READS_CONFIG`✓, `WRITES_CONFIG`✓, `READS_ENV`✓, `REFERS_TO`✓, `CONFIGURED_BY`✓, `CONFIG_CONTAINS`✓, `MAPS_TO_TABLE`, `HAS_RELATION`, `CONTAINS`, `DEFINES` |
 | UI | `RENDERS`✓, `USES_COMPOSABLE`✓, `USES_STORE`✓, `HTTP_CALLS`✓, `MATCHES_ROUTE`✓ (combined DB, or one graph that holds both frontend and backend), `USES_LAYOUT`, `USES_I18N`✓, `NAVIGATES_TO` |
 | Settings | `setting:<ns.>key` nodes; `READS_SETTING`, `WRITES_SETTING` (`attrs.via`, `attrs.default`), see [settings and feature flags](php.md#settings-and-feature-flags-181) |
-| Properties | `READS_PROP`✓, `WRITES_PROP`✓ (Swift, Kotlin, Python, TypeScript, PHP; see the language pages) |
+| Properties | `READS_PROP`✓, `WRITES_PROP`✓ (Swift, Kotlin, Python, TypeScript, PHP; see the language pages), `SHARES_STORAGE` (two Swift fields persist under the same `@AppStorage` or `@SceneStorage` key; `attrs.wrapper`, `attrs.key`) |
 | Constants | `READS_CONST`✓ (PHP class constants, enum cases, global constants; TS/JS exported constants, enum members and `const` object members; the other languages keep `USES_VALUE`) |
 | Native | `USES_TYPE`✓, `ACCESSES_FIELD`✓, `USES_VALUE`✓, `REFERENCES_FN`✓, `USES_UNSAFE`✓, `GATED_BY`✓, `INCLUDES`✓ |
 | Boundaries | `SENDS_TO`✓, `RECEIVED_BY`✓, `MATCHES_ENDPOINT`✓, `REGISTERS_CALLBACK` (function -> the app's own route whose URL it registers with an external party; `attrs.body_key`, `attrs.endpoint`, `attrs.via`), `CONNECTS_TO`✓, `CREDENTIAL_FROM`, `OFFERS_TOOL`✓, `HANDS_OFF_TO`✓ |

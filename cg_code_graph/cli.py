@@ -1259,6 +1259,8 @@ def _main(argv=None):
             print(line)
         if res.get("connections"):
             print(Q.connections_line(res["connections"]))
+        if res.get("shares_storage"):
+            print("\n".join(Q.shares_storage_lines(res["shares_storage"])))
         if not res["callers"] and not res["entry_points"]:
             print(Q.explain_no_callers(st, a.spec, res["targets"], a.min_confidence)); return
         if _compact_output(a, args_in):
@@ -1326,14 +1328,20 @@ def _main(argv=None):
         if a.json:
             amb = Q.const_ambiguity(st, groups)
             print(json.dumps({"status": "ambiguous", "spec": a.spec, "candidates": amb} if amb else rows, indent=1)); return
+        shares = Q.shares_storage(st, a.spec)
         if not rows:
-            print(Q.const_notice(st, a.spec, a.cmd, groups) or Q.setting_notice(st, a.spec, a.cmd, groups)
-                  or (Q.explain_no_connection(st, a.spec, a.connection, a.cmd) if a.connection else Q.explain_no_writers(st, a.spec, a.cmd)))
+            msg = (Q.const_notice(st, a.spec, a.cmd, groups) or Q.setting_notice(st, a.spec, a.cmd, groups)
+                   or (Q.explain_no_connection(st, a.spec, a.connection, a.cmd) if a.connection else Q.explain_no_writers(st, a.spec, a.cmd)))
+            print(msg)
+            if shares:
+                print("\n".join(Q.shares_storage_lines(shares)))
             return
         print("\n".join(Q.render_access(groups)))
         verb = "write" if a.cmd == "writers" else "read"
         nt = sum(1 for r in rows if r.get("test"))
         print(f"{len(rows)} {verb} edges, {len({r['src'] for r in rows})} {a.cmd}" + (f" ({nt} from test code)" if nt else ""))
+        if shares:
+            print("\n".join(Q.shares_storage_lines(shares)))
     elif a.cmd == "siblings":
         res = Q.siblings(st, a.spec)
         print(json.dumps(res, indent=1, default=str) if a.json else Q.render_siblings(st, a.spec, res))

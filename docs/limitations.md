@@ -100,6 +100,12 @@ cg describes the indexed code. It does not model what a process does at run time
 
 - Settings accessors (#181): keys built at run time are counted as dynamic, not linked; accessors that reach the store through more than one helper must be listed in `.cg.yaml`. HTTP wrappers (#119): wrapper detection is by source pattern; calls with a URL that is a variable are not recorded.
 
+## State tracking
+
+- Kotlin `$name` / `${expr}` inside a string, and a field used through an extension receiver, record `READS_PROP` / `WRITES_PROP`. A name that is not a stored property or Compose local of the enclosing declaration binds nothing.
+- Swift `@AppStorage` / `@SceneStorage` keys are literal strings. A key built from a constant or a variable is not linked with `SHARES_STORAGE`.
+- `cg lint async-state` findings stay heuristic. Precision samples live in `tests/async_precision_fixture` (invented). A cache key or echo guard that a helper builds in another function is not followed.
+
 ## Language pages
 
 | area | page |

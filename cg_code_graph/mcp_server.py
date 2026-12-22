@@ -928,6 +928,7 @@ def impact(method: str, min_confidence: str = "heuristic", max_items: int = 60, 
     dropped_line = [f"not built for {pf}: {', '.join(short(t) for t in dropped[:6])}"] if pf and dropped else []
     out = pline + dropped_line + [f"targets: {', '.join(short(t) for t in r['targets'][:5])}", *via_default, *Q.override_lines(r),
                    *([Q.connections_line(r["connections"])] if r.get("connections") else []),
+                   *(Q.shares_storage_lines(r["shares_storage"]) if r.get("shares_storage") else []),
                    f"transitive callers: {r.get('callers_resolved', len(r['callers']))}"
                    + (f" (+{r['callers_candidate']} candidate)" if r.get("callers_candidate") else "")
                    + f"; entry points: {len(r['entry_points'])}"]
@@ -1184,11 +1185,13 @@ def _access_text(st, spec: str, what: str, limit: int, connection: str | None = 
     """Shared body of `readers` / `writers`: the same specs, groups and errors as `cg readers|writers` (#178)."""
     groups = Q.access(st, spec, what, connection)
     rows = [r for g in groups for r in g["rows"]]
+    shares = Q.shares_storage(st, spec)
+    extra = ("\n" + "\n".join(Q.shares_storage_lines(shares))) if shares else ""
     if not rows:
-        return Q.const_notice(st, spec, what, groups) or Q.setting_notice(st, spec, what, groups) or (
-            Q.explain_no_connection(st, spec, connection, what) if connection else Q.explain_no_writers(st, spec, what))
+        return (Q.const_notice(st, spec, what, groups) or Q.setting_notice(st, spec, what, groups) or (
+            Q.explain_no_connection(st, spec, connection, what) if connection else Q.explain_no_writers(st, spec, what))) + extra
     if all(g["target_kind"] in ("property", "constant") for g in groups) and len(groups) == 1:
-        return _prop_text(st, spec, what, rows, limit)
+        return _prop_text(st, spec, what, rows, limit) + extra
     verb = "write" if what == "writers" else "read"
     kinds = "/".join(dict.fromkeys(g["target_kind"] for g in groups))
     out = [f"{kinds} {Q._bare_spec(spec)[0]}: {len(rows)} {verb} edges from {len({r['src'] for r in rows})} {what}"]
@@ -1208,7 +1211,7 @@ def _access_text(st, spec: str, what: str, limit: int, connection: str | None = 
         else:
             out += _site_lines(g["rows"], left)
         left -= len(g["rows"])
-    return "\n".join(out)
+    return "\n".join(out) + extra
 
 
 @tool
