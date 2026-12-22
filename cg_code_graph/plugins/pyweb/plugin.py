@@ -1274,19 +1274,41 @@ def _dedupe(xs):
     return out
 
 
+def _route_app(r: dict) -> str:
+    """Identity of the application / router a route belongs to (#221): the root of its mount chain, else the file.
+    A route registered inside a test keeps the full chain so two tests that hang routes on the same `app` fixture
+    do not collapse into one node (each test gets a fresh fixture at runtime)."""
+    chain = r.get("chain") or []
+    file = r.get("file") or ""
+    in_test = file.startswith("tests/") or "/tests/" in file or file.endswith("conftest.py") \
+        or file.rsplit("/", 1)[-1].startswith("test_")
+    if in_test and chain:
+        return "|".join(chain)
+    return chain[0] if chain else file
+
+
 def emit(b: GraphBuilder, rows: list[dict]) -> int:
     from ..django.plugin import mod_of
-    n = 0
+    prepared = []
+    apps_of: dict[str, set[str]] = defaultdict(set)
     for r in rows:
         uri = re.sub(r"/{2,}", "/", r["uri"])
         name = f"{r['method']} {uri}"
         # host-aware key (#59): a Starlette `Host` / Flask `host=` (host matching) / `subdomain=` route does not merge
         # with a same-path route on another host; the name stays `METHOD /path`, the host is in attrs
         hk = r.get("host") or (f"{r['subdomain']}.*" if r.get("subdomain") else None)
-        key = f"{name} @{hk}" if hk else name
+        base = f"{name} @{hk}" if hk else name
+        app = _route_app(r)
+        apps_of[base].add(app)
+        prepared.append((r, uri, name, base, app))
+    n = 0
+    for r, uri, name, base, app in prepared:
+        # same method+path on several apps (#221): keep one node per app so a test client does not land on every GET /
+        key = f"{base} @app:{app}" if len(apps_of[base]) > 1 and app else base
         h = r["handler"]
         attrs = {"uri": uri, "method": r["method"], "framework": r["framework"], "name": r["name"],
                  "mounted": r["mounted"], "registration": r["how"], "router_chain": r["chain"] or None,
+                 "app": app or None,
                  "trailing_slash": uri.endswith("/") and uri != "/", "path_params": re.findall(r"\{(\w+)\*?\}", uri),
                  "host": r.get("host"), "subdomain": r.get("subdomain"), "defaults": r.get("defaults"),
                  "endpoint_alias": True if r.get("endpoint_only") else None, "static": r.get("static")}

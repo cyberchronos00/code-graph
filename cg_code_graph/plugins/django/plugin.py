@@ -431,13 +431,21 @@ class DjangoPlugin(FrameworkPlugin):
     def emit_routes(self) -> int:
         b = self.b
         n = 0
+        bases: dict[str, set[str]] = {}
+        prepared = []
         for r in self.route_list:
             uri = re.sub(r"/{2,}", "/", r["uri"])
-            key = f"{r['method']} {uri}"
+            base = f"{r['method']} {uri}"
+            chain = r.get("chain") or []
+            app = (chain[0] if chain else None) or r.get("file") or ""
+            bases.setdefault(base, set()).add(app)
+            prepared.append((r, uri, base, app))
+        for r, uri, base, app in prepared:
+            key = f"{base} @app:{app}" if len(bases[base]) > 1 and app else base
             h = r.get("handler")
             attrs = {"uri": uri, "method": r["method"], "framework": r.get("framework"), "name": r.get("name"),
                      "namespace": r.get("namespace"), "view": r.get("view"), "mounted": r.get("mounted", True),
-                     "urlconf_chain": r.get("chain") or None, "conditions": r.get("conds") or None,
+                     "urlconf_chain": r.get("chain") or None, "app": app or None, "conditions": r.get("conds") or None,
                      "trailing_slash": uri.endswith("/"), "path_params": re.findall(r"\{(\w+)\}", uri)}
             for k in ("auth", "auth_source", "action", "external_view", "method_source", "generic", "router", "api", "raw", "extra_action"):
                 if r.get(k) is not None:

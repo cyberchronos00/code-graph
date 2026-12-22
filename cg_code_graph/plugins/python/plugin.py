@@ -1602,6 +1602,19 @@ class PythonPlugin(LanguagePlugin):
             if n is not None and n.lang == "python" and n.kind not in code:
                 wired.add(e.dst)
         drop = [k for k, e in b.edges.items() if e.kind == "REFERENCES_FN" and e.src.startswith("module:") and e.dst in wired]
+        # a resolved route decorator (`Scaffold.route` / `.get` / `.post`) references every view it ever received;
+        # walking that from one registration call fans out to every other view (#221). ROUTES_TO already wires them.
+        from ...blindspots import ROUTE_DECOS
+        # route decorators and the other Scaffold callback registrations (`before_app_request`, …)
+        reg_decos = ROUTE_DECOS | {
+            "before_request", "after_request", "teardown_request", "teardown_appcontext",
+            "before_app_request", "after_app_request", "teardown_app_request",
+            "context_processor", "url_defaults", "url_value_preprocessor", "errorhandler",
+            "endpoint", "template_filter", "app_template_filter",
+        }
+        drop += [k for k, e in b.edges.items()
+                 if e.kind == "REFERENCES_FN" and (e.attrs or {}).get("how") == "decorator"
+                 and (n := b.nodes.get(e.src)) is not None and n.kind in ("function", "method") and n.name in reg_decos]
         for k in drop:
             del b.edges[k]
         if drop:
