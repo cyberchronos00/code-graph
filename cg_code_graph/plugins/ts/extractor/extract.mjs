@@ -2321,7 +2321,7 @@ const subscriptions = []        // realtime channel subscriptions (laravel-echo,
 const deferredParamSubs = []    // Echo subscriptions whose channel depends on an enclosing-function parameter (#193)
 const visits = []               // browser tests opening a page: page.goto('/x'), cy.visit('/x')
 const navSites = []             // {src, file, line, via, locs:[{kind, value, conf, helper}]}
-const vueRoutes = []            // vue-router createRouter route table
+const vueRoutes = []            // vue-router createRouter / Vue 2 VueRouter route table
 
 // ---------- realtime: laravel-echo / pusher-js ----------
 const ECHO_SUB = { private: 'private', channel: 'public', join: 'presence', encryptedPrivate: 'private-encrypted' }
@@ -3290,6 +3290,402 @@ function routeLocs(e, depth) {
   }
   return []
 }
+function enclosingFunction(n) {
+  let c = n && n.parent
+  while (c) {
+    if (ts.isFunctionLike(c)) return c
+    c = c.parent
+  }
+  return null
+}
+function paramIndexOf(fn, expr) {
+  expr = unwrap(expr)
+  if (!fn || !expr || !ts.isIdentifier(expr)) return -1
+  const nm = expr.text
+  return (fn.parameters || []).findIndex(p => p.name && ts.isIdentifier(p.name) && p.name.text === nm)
+}
+// `{ name }`, `{ name: routeName }`, `{ path: p }`, or the whole location argument is a parameter
+function forwardedNavSpec(arg, fn) {
+  arg = unwrap(arg)
+  if (!arg || !fn) return null
+  const i = paramIndexOf(fn, arg)
+  if (i >= 0) return { index: i, kind: 'loc' }
+  if (ts.isObjectLiteralExpression(arg)) {
+    const name = objProp(arg, 'name')
+    const ni = name ? paramIndexOf(fn, name) : -1
+    if (ni >= 0) return { index: ni, kind: 'name' }
+    const path = objProp(arg, 'path')
+    const pi = path ? paramIndexOf(fn, path) : -1
+    if (pi >= 0) return { index: pi, kind: 'path' }
+  }
+  return null
+}
+function srcOfNode(n) {
+  let c = n
+  while (c) {
+    const id = declId.get(c)
+    if (id) return id
+    c = c.parent
+  }
+  const sf = n.getSourceFile && n.getSourceFile()
+  return sf ? (fileNode.get(realFile(sf)) || null) : null
+}
+function helperArgLocs(arg, kind) {
+  const u = unwrap(arg)
+  if (kind === 'name') {
+    if (u && ts.isStringLiteralLike(u)) return [{ kind: 'name', value: u.text, conf: 'exact', helper: true }]
+    if (u && ts.isIdentifier(u)) {
+      const init = varInit(u)
+      if (init && ts.isStringLiteralLike(unwrap(init))) return [{ kind: 'name', value: unwrap(init).text, conf: 'resolved', helper: true }]
+    }
+    return []
+  }
+  const locs = routeLocs(arg, 0).map(x => ({ ...x, helper: true, conf: x.conf === 'exact' ? 'exact' : 'resolved' }))
+  return kind === 'path' ? locs.filter(x => x.kind === 'path') : locs
+}
+function collectNavHelpers() {
+  const helpers = new Map()
+  for (const sf of sourceFiles) {
+    const visit = n => {
+      if (ts.isFunctionLike(n) && n.body) {
+        const found = []
+        const walk = m => {
+          if (m !== n && ts.isFunctionLike(m)) return
+          if (ts.isCallExpression(m)) {
+            const nav = navCall(m, unwrap(m.expression))
+            if (nav) {
+              const spec = forwardedNavSpec(nav.arg, n)
+              if (spec) found.push({ ...spec, via: nav.via })
+            }
+          }
+          ts.forEachChild(m, walk)
+        }
+        walk(n.body)
+        if (found.length) helpers.set(n, found)
+      }
+      ts.forEachChild(n, visit)
+    }
+    visit(sf)
+  }
+  return helpers
+}
+function emitNavHelperCalls(helpers) {
+  if (!helpers.size) return
+  for (const sf of sourceFiles) {
+    const r = rel(realFile(sf))
+    const visit = n => {
+      if (ts.isCallExpression(n) && n.arguments.length) {
+        const callee = unwrap(n.expression)
+        let fn = null
+        try {
+          const sym = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(callee) ? callee.name : callee)
+          fn = fnDeclOf(sym)
+        } catch { }
+        const specs = fn && helpers.get(fn)
+        if (specs) {
+          for (const spec of specs) {
+            const arg = n.arguments[spec.index]
+            if (!arg) continue
+            const locs = helperArgLocs(arg, spec.kind)
+            if (locs.length) navSites.push({ src: srcOfNode(n), file: r, line: lineOf(n, sf), via: spec.via, locs })
+          }
+        }
+      }
+      ts.forEachChild(n, visit)
+    }
+    visit(sf)
+  }
+}
+const NAV_LINK_TAG = /^(NuxtLink|RouterLink|router-link|nuxt-link)$/
+const ROUTE_PROP = /^(name|to|route|path)$/
+function parseExpr(code) {
+  if (!code || !String(code).trim()) return null
+  try {
+    const psf = ts.createSourceFile('e.ts', 'const __e = (' + code + ')\n', ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+    const st = psf.statements[0]
+    const init = st && ts.isVariableStatement(st) && st.declarationList.declarations[0] && st.declarationList.declarations[0].initializer
+    return init ? unwrap(init) : null
+  } catch { return null }
+}
+function attrName(p) {
+  return p.type === 7 && p.arg && p.arg.type === 4 ? p.arg.content : (p.type === 6 ? p.name : '')
+}
+function isLinkNode(node) {
+  if (!node || node.type !== 1) return false
+  const asLink = (node.props || []).some(p => p.type === 6 && p.name === 'as' && p.value && NAV_LINK_TAG.test(p.value.content))
+  return NAV_LINK_TAG.test(node.tag) || asLink
+}
+function scriptChunks(desc) {
+  const out = []
+  if (desc.script && desc.script.content) out.push(desc.script.content)
+  if (desc.scriptSetup && desc.scriptSetup.content) out.push(desc.scriptSetup.content)
+  return out
+}
+function vuePropInfo(desc) {
+  const names = new Set()
+  let binding = null
+  const text = scriptChunks(desc).join('\n')
+  if (!text.trim()) return { names, binding }
+  const psf = ts.createSourceFile('s.ts', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+  const typeProps = typeName => {
+    const walk = n => {
+      if ((ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n)) && n.name && n.name.text === typeName) {
+        const body = ts.isInterfaceDeclaration(n) ? n.members : (n.type && ts.isTypeLiteralNode(n.type) ? n.type.members : [])
+        for (const m of body || []) if (m.name && (ts.isIdentifier(m.name) || ts.isStringLiteralLike(m.name))) names.add(m.name.text)
+      }
+      ts.forEachChild(n, walk)
+    }
+    walk(psf)
+  }
+  const addFromTypeNode = tn => {
+    if (!tn) return
+    if (ts.isTypeLiteralNode(tn)) {
+      for (const m of tn.members) if (m.name && (ts.isIdentifier(m.name) || ts.isStringLiteralLike(m.name))) names.add(m.name.text)
+    } else if (ts.isTypeReferenceNode(tn) && ts.isIdentifier(tn.typeName)) typeProps(tn.typeName.text)
+  }
+  const addFromDefineProps = call => {
+    if (!call) return
+    if (call.typeArguments && call.typeArguments[0]) addFromTypeNode(call.typeArguments[0])
+    const a0 = call.arguments[0] && unwrap(call.arguments[0])
+    if (a0 && ts.isArrayLiteralExpression(a0)) {
+      for (const el of a0.elements) if (ts.isStringLiteralLike(el)) names.add(el.text)
+    } else if (a0 && ts.isObjectLiteralExpression(a0)) {
+      for (const p of a0.properties) {
+        if (p.name && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name))) names.add(p.name.text)
+      }
+    }
+  }
+  const isDefinePropsInit = init => {
+    init = unwrap(init)
+    if (!init || !ts.isCallExpression(init)) return false
+    let c = unwrap(init.expression)
+    if (ts.isIdentifier(c) && c.text === 'defineProps') return true
+    if (ts.isIdentifier(c) && c.text === 'withDefaults' && init.arguments[0]) {
+      const inner = unwrap(init.arguments[0])
+      return !!(inner && ts.isCallExpression(inner) && ts.isIdentifier(unwrap(inner.expression)) && unwrap(inner.expression).text === 'defineProps')
+    }
+    return false
+  }
+  const visit = n => {
+    if (ts.isCallExpression(n)) {
+      const c = unwrap(n.expression)
+      if (ts.isIdentifier(c) && c.text === 'defineProps') addFromDefineProps(n)
+      if (ts.isIdentifier(c) && c.text === 'withDefaults' && n.arguments[0] && ts.isCallExpression(unwrap(n.arguments[0])))
+        addFromDefineProps(unwrap(n.arguments[0]))
+    }
+    if (ts.isVariableDeclaration(n) && n.initializer && ts.isIdentifier(n.name) && isDefinePropsInit(n.initializer))
+      binding = n.name.text
+    if (ts.isPropertyAssignment(n) && n.name && n.name.getText().replace(/['"]/g, '') === 'props') {
+      const init = unwrap(n.initializer)
+      if (init && ts.isArrayLiteralExpression(init)) {
+        for (const el of init.elements) if (ts.isStringLiteralLike(el)) names.add(el.text)
+      } else if (init && ts.isObjectLiteralExpression(init)) {
+        for (const p of init.properties) {
+          if (p.name && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name))) names.add(p.name.text)
+        }
+      }
+    }
+    ts.forEachChild(n, visit)
+  }
+  visit(psf)
+  return { names, binding }
+}
+function isPropsObject(e, info) {
+  e = unwrap(e)
+  return !!(e && ts.isIdentifier(e) && (e.text === 'props' || e.text === '$props' || (info.binding && e.text === info.binding)))
+}
+function propNameOf(e, info) {
+  e = unwrap(e)
+  if (!e) return null
+  if (ts.isIdentifier(e) && (info.names.has(e.text) || (!info.names.size && ROUTE_PROP.test(e.text)))) return e.text
+  if (ts.isPropertyAccessExpression(e)) {
+    const obj = unwrap(e.expression)
+    if (obj && ts.isIdentifier(obj) && (obj.text === 'props' || obj.text === '$props' || (info.binding && obj.text === info.binding)))
+      return e.name.text
+  }
+  return null
+}
+function markForward(e, info, fwd) {
+  e = unwrap(e)
+  if (!e) return
+  if (isPropsObject(e, info)) {
+    const known = info.names.size > 0
+    if (!known || info.names.has('name')) fwd.name = true
+    if (!known || info.names.has('to') || info.names.has('route')) fwd.loc = true
+    if (!known || info.names.has('path')) fwd.path = true
+    return
+  }
+  const pn = propNameOf(e, info)
+  if (pn === 'name') fwd.name = true
+  if (pn === 'to' || pn === 'route') fwd.loc = true
+  if (pn === 'path') fwd.path = true
+  if (ts.isObjectLiteralExpression(e)) {
+    const nm = objProp(e, 'name')
+    if (nm && (propNameOf(nm, info) === 'name' || (ts.isIdentifier(unwrap(nm)) && unwrap(nm).text === 'name' && (info.names.has('name') || !info.names.size))))
+      fwd.name = true
+    const pp = objProp(e, 'path')
+    if (pp && propNameOf(pp, info)) fwd.path = true
+  }
+  if (ts.isConditionalExpression(e)) {
+    markForward(e.whenTrue, info, fwd)
+    markForward(e.whenFalse, info, fwd)
+  }
+  if (ts.isBinaryExpression(e) && (e.operatorToken.kind === ts.SyntaxKind.BarBarToken || e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) {
+    markForward(e.left, info, fwd)
+    markForward(e.right, info, fwd)
+  }
+}
+function linkToExprs(desc) {
+  const out = []
+  const visit = node => {
+    if (!node) return
+    if (isLinkNode(node)) {
+      for (const p of node.props || []) {
+        if (attrName(p) !== 'to') continue
+        if (p.type === 7 && p.exp && p.exp.content) out.push(p.exp.content)
+      }
+    }
+    for (const c of node.children || []) visit(c)
+  }
+  if (desc.template && desc.template.ast) visit(desc.template.ast)
+  return out
+}
+function wrapperForward(desc) {
+  const info = vuePropInfo(desc)
+  const fwd = { name: false, loc: false, path: false }
+  for (const code of linkToExprs(desc)) markForward(parseExpr(code), info, fwd)
+  return (fwd.name || fwd.loc || fwd.path) ? fwd : null
+}
+function attrLiteral(p) {
+  if (p.type === 6 && p.value && typeof p.value.content === 'string') return p.value.content
+  if (p.type === 7 && p.exp && p.exp.content) {
+    const e = parseExpr(p.exp.content)
+    if (e && ts.isStringLiteralLike(e)) return e.text
+  }
+  return null
+}
+function attrExpr(p) {
+  if (p.type === 7 && p.exp && p.exp.content) return parseExpr(p.exp.content)
+  if (p.type === 6 && p.value && typeof p.value.content === 'string') return parseExpr(JSON.stringify(p.value.content))
+  return null
+}
+function vueImportsOf(desc, fromFile) {
+  const map = {}
+  for (const text of scriptChunks(desc)) {
+    const psf = ts.createSourceFile('s.ts', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+    for (const st of psf.statements) {
+      if (!ts.isImportDeclaration(st) || !st.moduleSpecifier || !ts.isStringLiteralLike(st.moduleSpecifier) || !st.importClause) continue
+      const spec = st.moduleSpecifier.text
+      let abs = null
+      if (spec.startsWith('.')) {
+        const cand = path.resolve(path.dirname(fromFile), spec.endsWith('.vue') ? spec : spec + '.vue')
+        if (vueSet.has(cand) || fs.existsSync(cand)) abs = cand
+      } else {
+        const relVue = vueRel(spec.endsWith('.vue') ? spec : spec + '.vue', fromFile)
+        if (relVue) abs = path.resolve(ROOT, relVue)
+      }
+      if (!abs) continue
+      if (st.importClause.name) map[st.importClause.name.text] = abs
+      const named = st.importClause.namedBindings
+      if (named && ts.isNamedImports(named)) {
+        for (const el of named.elements) map[el.name.text] = abs
+      }
+    }
+  }
+  return map
+}
+function collectGlobalVueComponents() {
+  const registered = {}
+  for (const sf of sourceFiles) {
+    const fromReal = realFile(sf)
+    const visit = n => {
+      if (ts.isCallExpression(n) && n.arguments.length >= 2) {
+        const c = unwrap(n.expression)
+        if (ts.isPropertyAccessExpression(c) && c.name.text === 'component') {
+          const a0 = unwrap(n.arguments[0])
+          if (a0 && ts.isStringLiteralLike(a0)) {
+            const vue = componentVue(n.arguments[1], fromReal)
+            if (vue) registered[pascal(a0.text)] = path.resolve(ROOT, vue)
+          }
+        }
+      }
+      ts.forEachChild(n, visit)
+    }
+    visit(sf)
+  }
+  return registered
+}
+function vueByStem(name) {
+  const hits = vueFiles.filter(f => pascal(path.basename(f).replace(/\.vue$/, '')) === name)
+  return hits.length === 1 ? hits[0] : null
+}
+function resolveWrapperFile(callerAbs, tag, imports, registered) {
+  const name = pascal(tag)
+  if (imports[name] || imports[tag]) return imports[name] || imports[tag]
+  if (registered[name]) return registered[name]
+  const g = globalComponents[name]
+  if (g && vueSet.has(g)) return g
+  const d = derivedComponent(name)
+  if (d) return d
+  return vueByStem(name)
+}
+function emitWrapperNavSites() {
+  const wrappers = new Map()  // abs vue path -> {name, loc, path}
+  const parsed = new Map()
+  for (const file of vueFiles) {
+    let src
+    try { src = fs.readFileSync(file, 'utf8') } catch { continue }
+    let d
+    try { d = parseSFC(src, { filename: file }).descriptor } catch { continue }
+    parsed.set(file, d)
+    const fwd = wrapperForward(d)
+    if (fwd) wrappers.set(file, fwd)
+  }
+  if (!wrappers.size) return
+  const registered = collectGlobalVueComponents()
+  for (const [file, d] of parsed) {
+    const imports = vueImportsOf(d, file)
+    const r = rel(file)
+    const visit = node => {
+      if (!node) return
+      if (node.type === 1 && !isLinkNode(node)) {
+        const target = resolveWrapperFile(file, node.tag, imports, registered)
+        const fwd = target && wrappers.get(target)
+        if (fwd) {
+          const line = node.loc && node.loc.start.line
+          const locs = []
+          for (const p of node.props || []) {
+            const arg = attrName(p)
+            if (fwd.name && arg === 'name') {
+              const lit = attrLiteral(p)
+              if (lit) locs.push({ kind: 'name', value: lit, conf: 'exact' })
+            }
+            if (fwd.path && arg === 'path') {
+              const lit = attrLiteral(p)
+              if (lit) locs.push({ kind: 'path', value: lit, conf: 'exact' })
+            }
+            if (fwd.loc && (arg === 'to' || arg === 'route')) {
+              const e = attrExpr(p)
+              if (e) locs.push(...routeLocs(e, 0))
+            }
+          }
+          if (locs.length) navSites.push({ src: fileNode.get(file) || null, file: r, line, via: 'link', locs })
+        }
+      }
+      for (const c of node.children || []) visit(c)
+    }
+    if (d.template && d.template.ast) visit(d.template.ast)
+  }
+}
+function importsVueRouter(sf) {
+  return /['"]vue-router['"]/.test((sf && sf.text) || '')
+}
+function collectVueRouterTable(arg0, fromReal) {
+  arg0 = unwrap(arg0)
+  if (!arg0 || !ts.isObjectLiteralExpression(arg0)) return
+  const routes = objProp(arg0, 'routes')
+  if (routes) collectRouteArray(routes, '', fromReal, 0)
+}
 function climbValue(n) {
   let x = n
   while (x && x.parent && (ts.isAwaitExpression(x.parent) || ts.isParenthesizedExpression(x.parent)
@@ -3488,7 +3884,12 @@ function handleCall(node, cur, sf, r, encFn) {
     navSites.push({ src: cur, file: r, line, via, locs: routeLocs(node.arguments[1], 0) })
   }
   const nav = navCall(node, callee)
-  if (nav) navSites.push({ src: cur, file: r, line, via: nav.via, locs: routeLocs(nav.arg, 0) })
+  if (nav) {
+    const enc = enclosingFunction(node)
+    // a helper that forwards a parameter is recorded at its call sites, not as an unresolved site here
+    if (!(enc && forwardedNavSpec(nav.arg, enc)))
+      navSites.push({ src: cur, file: r, line, via: nav.via, locs: routeLocs(nav.arg, 0) })
+  }
   recordAstro(node, cur, r, line)
   if (cname === 'definePageMeta' && node.arguments[0]) {
     const o = unwrap(node.arguments[0]); const m = {}
@@ -4036,14 +4437,33 @@ function collectRouteArray(expr, prefix, fromReal, depth) {
   if (!expr || depth > 6) return
   if (ts.isIdentifier(expr)) {
     let init = varInit(expr)
-    if (!init && expr.parent && ts.isShorthandPropertyAssignment(expr.parent)) {
-      try {
-        const sym = checker.getShorthandAssignmentValueSymbol(expr.parent)
-        const d = sym && (sym.declarations || [])[0]
-        if (d && ts.isVariableDeclaration(d) && d.initializer) init = unwrap(d.initializer)
-      } catch { }
+    let nextFrom = fromReal
+    const takeDecl = d => {
+      if (d && ts.isVariableDeclaration(d) && d.initializer) {
+        init = unwrap(d.initializer)
+        nextFrom = realFile(d.getSourceFile())
+        return true
+      }
+      return false
     }
-    if (init) collectRouteArray(init, prefix, fromReal, depth + 1)
+    const followSym = sym => {
+      for (let i = 0; sym && i < 6; i++) {
+        if (sym.flags & ts.SymbolFlags.Alias) {
+          try { sym = checker.getAliasedSymbol(sym) } catch { return false }
+          continue
+        }
+        const decls = sym.declarations || []
+        return takeDecl(decls.find(x => ts.isVariableDeclaration(x) && x.initializer) || decls[0])
+      }
+      return false
+    }
+    if (!init && expr.parent && ts.isShorthandPropertyAssignment(expr.parent)) {
+      try { followSym(checker.getShorthandAssignmentValueSymbol(expr.parent)) } catch { }
+    }
+    if (!init) {
+      try { followSym(checker.getSymbolAtLocation(expr)) } catch { }
+    }
+    if (init) collectRouteArray(init, prefix, nextFrom, depth + 1)
     return
   }
   if (ts.isConditionalExpression(expr)) {
@@ -4071,7 +4491,15 @@ function collectRouteArray(expr, prefix, fromReal, depth) {
     const nm = objProp(o, 'name')
     const name = nm && ts.isStringLiteralLike(unwrap(nm)) ? unwrap(nm).text : null
     const comp = objProp(o, 'component')
-    const component = comp ? componentVue(comp, fromReal) : null
+    let component = comp ? componentVue(comp, fromReal) : null
+    if (!component) {
+      const comps = objProp(o, 'components')
+      const cu = comps && unwrap(comps)
+      if (cu && ts.isObjectLiteralExpression(cu)) {
+        const def = objProp(cu, 'default')
+        if (def) component = componentVue(def, fromReal)
+      }
+    }
     const rd = objProp(o, 'redirect')
     const rv = rd ? strVals(rd) : []
     const redirect = rv.length === 1 && !/[\u0001{]/.test(rv[0]) ? joinRoute(prefix, rv[0]) : null
@@ -4087,19 +4515,20 @@ for (const sf of sourceFiles) {
     if (ts.isCallExpression(n)) {
       const c = unwrap(n.expression)
       const name = ts.isIdentifier(c) ? c.text : (ts.isPropertyAccessExpression(c) ? c.name.text : '')
-      if (name === 'createRouter') {
-        const arg0 = n.arguments[0] && unwrap(n.arguments[0])
-        if (arg0 && ts.isObjectLiteralExpression(arg0)) {
-          const routes = objProp(arg0, 'routes')
-          if (routes) collectRouteArray(routes, '', fromReal, 0)
-        }
-      }
+      if (name === 'createRouter') collectVueRouterTable(n.arguments[0], fromReal)
+    }
+    if (ts.isNewExpression(n)) {
+      const c = unwrap(n.expression)
+      const name = ts.isIdentifier(c) ? c.text : (ts.isPropertyAccessExpression(c) ? c.name.text : '')
+      if (name === 'VueRouter' || (name === 'Router' && importsVueRouter(sf))) collectVueRouterTable(n.arguments && n.arguments[0], fromReal)
     }
     ts.forEachChild(n, v)
   }
   v(sf)
 }
 for (const s of sfcNav) navSites.push({ src: null, file: s.file, line: s.line, via: s.via, locs: [{ kind: 'path', value: s.raw, conf: 'exact' }] })
+emitNavHelperCalls(collectNavHelpers())
+emitWrapperNavSites()
 const rrFacts = collectReactRouter({
   ts, checker, sourceFiles, rel, realFile, lineOf, declId, resolveSymbol, unwrap, objProp, routeLocs, isFn, varInit,
   returnExprs, fileNode, testFiles, cfg,
