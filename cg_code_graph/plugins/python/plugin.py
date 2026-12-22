@@ -126,6 +126,7 @@ class ClassInfo:
     self_attrs: dict = field(default_factory=dict)     # self.x = value  -> [value ast]
     self_attr_lines: dict = field(default_factory=dict)  # self.x -> line of its first assignment (#88 field nodes)
     outer: "ClassInfo | None" = None
+    tparams: list = field(default_factory=list)        # Generic[T] / Protocol[T] parameter names (#232)
 
     @property
     def id(self) -> str:
@@ -264,7 +265,8 @@ def ann_base(e) -> Any:
             inner = sl.elts[0] if isinstance(sl, ast.Tuple) else sl
             b, _ = ann_base(inner)
             return b, "list"
-        return None, None
+        # `Box[Engine]` / `Repo[B]`: keep the subscript so ann_type / infer can bind the argument (#232)
+        return e, None
     return e, None
 
 
@@ -782,15 +784,106 @@ class PyProgram:
         vs = m.vars.get(name) or []
         return vs[-1][0] if vs else None
 
+    def _ann_expr(self, ann):
+        if isinstance(ann, ast.Constant) and isinstance(ann.value, str):
+            try:
+                return ast.parse(ann.value, mode="eval").body
+            except SyntaxError:
+                return None
+        return ann
+
+    def _is_self_ann(self, ann) -> bool:
+        e = self._ann_expr(ann)
+        if isinstance(e, ast.Name) and e.id == "Self":
+            return True
+        return isinstance(e, ast.Attribute) and e.attr == "Self"
+
+    def _slice_elts(self, sl) -> list:
+        return list(sl.elts) if isinstance(sl, ast.Tuple) else [sl]
+
+    def _param_args(self, sl, ctx: "Ctx") -> list:
+        args = []
+        for x in self._slice_elts(sl):
+            t = self.infer(x, ctx)
+            if t and t[0] == "type":
+                args.append(("inst", t[1]))
+            elif t and t[0] in ("inst", "einst"):
+                args.append(t)
+            else:
+                args.append(None)
+        return args
+
+    def _tparams(self, c: ClassInfo) -> list[str]:
+        if c.tparams:
+            return c.tparams
+        names = []
+        for b in c.bases:
+            e = b.value if isinstance(b, ast.Subscript) else None
+            if e is None:
+                continue
+            head = (dotted(e) or "").split(".")[-1]
+            if head not in ("Generic", "Protocol"):
+                continue
+            for x in self._slice_elts(b.slice):
+                if isinstance(x, ast.Name):
+                    names.append(x.id)
+        c.tparams = names
+        return names
+
+    def _recv_args(self, recv) -> list:
+        return list(recv[2]) if recv and len(recv) > 2 and recv[2] else []
+
+    def method_ret(self, f: "FuncInfo", recv=None):
+        """Declared return type of a method, with `Self` and `Generic[T]` substitution (#232)."""
+        ann = f.node.returns
+        recv_cls = None
+        if recv and recv[0] in ("inst", "type") and isinstance(recv[1], ClassInfo):
+            recv_cls = recv[1]
+        elif f.cls is not None:
+            recv_cls = f.cls
+        if ann is not None and self._is_self_ann(ann) and recv_cls is not None:
+            return ("inst", recv_cls)
+        if ann is None:
+            return self.returned_instance(f)
+        e = self._ann_expr(ann)
+        tparams = self._tparams(f.cls) if f.cls is not None else []
+        if isinstance(e, ast.Name) and e.id in tparams:
+            args = self._recv_args(recv)
+            # subclass of Box[Engine]: read Generic args from the subclass bases when the receiver has none
+            if not args and recv_cls is not None and f.cls is not None and recv_cls is not f.cls:
+                args = self._inherited_args(recv_cls, f.cls)
+            i = tparams.index(e.id)
+            if i < len(args) and args[i] is not None:
+                return args[i]
+            return None
+        t = self.ann_type(f.module, ann)
+        return t
+
+    def _inherited_args(self, rc: ClassInfo, owner: ClassInfo) -> list:
+        for b in rc.bases:
+            if isinstance(b, ast.Subscript):
+                bt = self.infer(b.value, Ctx(rc.module, None, rc.outer))
+                if bt and bt[0] == "type" and bt[1] is owner:
+                    return self._param_args(b.slice, Ctx(rc.module, None, rc.outer))
+            bt = self.infer(b.value if isinstance(b, ast.Subscript) else b, Ctx(rc.module, None, rc.outer))
+            if bt and bt[0] == "type":
+                got = self._inherited_args(bt[1], owner)
+                if got:
+                    return got
+        return []
+
     def ann_type(self, m: ModInfo, ann):
         e, cont = ann_base(ann)
         if e is None:
             return None
-        t = self.infer(e, Ctx(m, None, None))
+        ctx = Ctx(m, None, None)
+        t = self.infer(e, ctx)
         if t and t[0] == "type":
-            t = ("inst", t[1])
+            t = ("inst", t[1], t[2] if len(t) > 2 else [])
         elif t and t[0] == "ext":
             t = ("einst", t[1])
+        elif t and t[0] == "inst":
+            pass
         else:
             return None
         return ("list", t) if cont == "list" else t
@@ -939,21 +1032,21 @@ class PyProgram:
                 return None
             k = ft[0]
             if k == "type":
-                return ("inst", ft[1])
+                args = ft[2] if len(ft) > 2 else []
+                if not args and isinstance(e.func, ast.Subscript):
+                    args = self._param_args(e.func.slice, ctx)
+                return ("inst", ft[1], args) if args else ("inst", ft[1])
             if k == "ext":
                 return ("einst", ft[1])
             if k in ("func", "bound"):
                 f = ft[1]
-                ann = f.node.returns
-                if ann is not None:
-                    t = self.ann_type(f.module, ann)
-                    if t:
-                        return t
+                recv = ft[2] if ft[0] == "bound" else None
+                t = self.method_ret(f, recv)
+                if t:
+                    return t
                 if ft[0] == "bound" and isinstance(f.node, ast.FunctionDef) and any(
                         dotted(d) == "classmethod" for d in f.decorators):
                     return ("inst", ft[2][1]) if f.name in ("create", "build", "from_dict", "new") else None
-                if ann is None:
-                    return self.returned_instance(f)
                 return None
             return None
         if isinstance(e, ast.Await):
@@ -967,6 +1060,8 @@ class PyProgram:
                 return t[1]
             if t and t[0] == "qs":
                 return ("inst", t[1]) if not isinstance(e.slice, ast.Slice) else t
+            if t and t[0] == "type" and not isinstance(e.slice, ast.Slice):
+                return ("type", t[1], self._param_args(e.slice, ctx))
             return None
         if isinstance(e, ast.IfExp):
             return self.infer(e.body, ctx) or self.infer(e.orelse, ctx)

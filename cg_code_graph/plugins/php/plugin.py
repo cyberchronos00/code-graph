@@ -33,6 +33,46 @@ from ...core.jobs import map_shards
 EXTRACTOR = Path(__file__).parent / "extractor" / "extract.php"
 SCALARS = {"int", "string", "bool", "float", "array", "mixed", "void", "null", "callable", "iterable",
            "object", "false", "true", "never", "resource", "list"}
+_TEMPLATE_RE = re.compile(r"@template\s+([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def php_head(t: str | None) -> str | None:
+    """`Box<Engine>` -> `Box`; other types unchanged."""
+    if not t:
+        return t
+    i = t.find("<")
+    return t[:i] if i > 0 else t
+
+
+def php_args(t: str | None) -> list[str]:
+    """Top-level generic arguments of `Box<Engine, Foo>`."""
+    if not t or "<" not in t or not t.endswith(">"):
+        return []
+    inner, depth, cur, out = t[t.find("<") + 1:-1], 0, "", []
+    for ch in inner + ",":
+        if ch == "<":
+            depth += 1
+        elif ch == ">":
+            depth -= 1
+        if ch == "," and depth == 0:
+            if cur.strip():
+                out.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    return out
+
+
+def php_templates(doc: str | None, extra: list | None = None) -> list[str]:
+    names = list(extra or [])
+    if doc:
+        names.extend(_TEMPLATE_RE.findall(doc))
+    seen, out = set(), []
+    for n in names:
+        if n not in seen:
+            seen.add(n)
+            out.append(n)
+    return out
 # Heuristic unique-name fallback never applies to these (framework-common names).
 HEURISTIC_STOP = set("""handle get set first find all create update delete save make toarray render boot register with
 where map filter each count exists value load refresh fresh push pull put send build run execute call apply resolve
@@ -78,6 +118,7 @@ class PhpFunc:
     env: dict = field(default_factory=dict)
     skel: list = field(default_factory=list)
     returns_nullable: bool = False
+    templates: list = field(default_factory=list)   # `@template T` on the method (#232)
     dead: dict = field(default_factory=dict)   # fact index -> guard evidence, per gate scenario (see gating.py)
     attributes: list = field(default_factory=list)   # PHP 8 attribute names on a method (e.g. PHPUnit\Framework\Attributes\Test)
     attribute_args: list = field(default_factory=list)  # [{name, args, named, line}] literal attribute arguments
@@ -101,6 +142,7 @@ class PhpClass:
     cases: list = field(default_factory=list)    # PHP 8.1 enum cases (#84)
     attributes: list = field(default_factory=list)  # PHP 8 attributes on the class, with literal arguments
     cfacts: list = field(default_factory=list)   # class-level constant reads: property defaults, constant / case values, attributes
+    templates: list = field(default_factory=list)  # `@template T` on the class (#232)
 
 
 class ResolveCtx:
@@ -160,12 +202,14 @@ class PhpProgram:
                               extends=c["extends"], implements=c["implements"], traits=c["traits"], abstract=c.get("abstract", False),
                               props={p["name"]: p for p in c["props"]}, consts=c["consts"], methods={},
                               cases=c.get("cases") or [], attributes=c.get("attributes") or [],
-                              cfacts=c.get("cfacts") or [])
+                              cfacts=c.get("cfacts") or [],
+                              templates=php_templates(c.get("doc"), c.get("templates")))
                 for m in c["methods"]:
                     fn = PhpFunc(id=f"method:{pc.fqcn}::{m['name']}", name=m["name"], cls=pc.fqcn, file=f, line=m["line"],
                                  end_line=m["end_line"], doc=m.get("doc"), params=m["params"], returns=m["returns"], facts=m["facts"],
                                  static=m["static"], abstract=m["abstract"], visibility=m["visibility"],
-                                 skel=m.get("skel") or [], returns_nullable=m.get("returns_nullable", False))
+                                 skel=m.get("skel") or [], returns_nullable=m.get("returns_nullable", False),
+                                 templates=php_templates(m.get("doc"), m.get("templates")))
                     fn.attributes = m.get("attributes") or []
                     fn.attribute_args = m.get("attribute_args") or []
                     pc.methods[m["name"].lower()] = fn
@@ -177,7 +221,8 @@ class PhpProgram:
             for fn in rec.get("functions", []):
                 pf = PhpFunc(id=f"function:{fn['name']}", name=fn["name"], cls=None, file=f, line=fn["line"], end_line=fn["end_line"],
                              doc=fn.get("doc"), params=fn["params"], returns=fn["returns"], facts=fn["facts"],
-                             skel=fn.get("skel") or [], returns_nullable=fn.get("returns_nullable", False))
+                             skel=fn.get("skel") or [], returns_nullable=fn.get("returns_nullable", False),
+                             templates=php_templates(fn.get("doc"), fn.get("templates")))
                 if not in_test or fn["name"].lower() not in self.functions:
                     self.functions[fn["name"].lower()] = pf
                 funcs.append(pf)
@@ -201,6 +246,7 @@ class PhpProgram:
     def cls(self, name: str | None) -> PhpClass | None:
         if not name:
             return None
+        name = php_head(name)
         c = self.classes.get(name)
         if c is None:
             fq = self.lower_classes.get(name.lower())
@@ -209,7 +255,7 @@ class PhpProgram:
 
     def ancestors(self, fqcn: str, include_self=True) -> list[str]:
         """Linearised ancestors: self, traits, parent chain, interfaces (incl. external names)."""
-        out, seen, stack = [], set(), [fqcn]
+        out, seen, stack = [], set(), [php_head(fqcn) or fqcn]
         while stack:
             x = stack.pop(0)
             if x in seen:
@@ -261,22 +307,90 @@ class PhpProgram:
     # ---------------- types ----------------
     def norm(self, types, ctx_cls: str | None) -> set:
         out = set()
+        recv = php_head(ctx_cls) if ctx_cls else None
         for t in types or []:
             if not t:
                 continue
             tl = t.lower()
-            if tl in ("self", "static", "$this"):
-                if ctx_cls:
-                    out.add(ctx_cls)
-            elif tl in SCALARS:
+            head = (php_head(t) or t)
+            if tl in ("self", "static", "$this") or head.lower() in ("self", "static", "$this"):
+                if recv:
+                    out.add(recv)
+            elif tl in SCALARS or head.lower() in SCALARS:
                 continue
             else:
                 out.add(t.lstrip("\\"))
         return out
 
-    def returns_of(self, m: PhpFunc, recv_cls: str | None) -> set:
-        # late static binding: `static`/`self` returns map to the receiver class
-        return self.norm(m.returns, recv_cls or m.cls) | {t for t in m.inferred if not t.startswith("__")}
+    def _tps_of(self, m: PhpFunc) -> list[str]:
+        names = list(m.templates)
+        if m.cls:
+            c = self.cls(m.cls)
+            if c:
+                names = php_templates(None, names + list(c.templates))
+        return names
+
+    def _bind_call(self, m: PhpFunc, args: list, fn: PhpFunc, env: dict) -> dict:
+        """Template bindings from a call: `@param class-string<T> $cls` with `Engine::class`, or `@param T $x`."""
+        mapping, tps = {}, set(self._tps_of(m))
+        if not tps:
+            return mapping
+        for i, p in enumerate(m.params or []):
+            if i >= len(args or []):
+                break
+            ad = args[i]
+            for pt in p.get("types") or []:
+                inner = None
+                if pt.lower().startswith("class-string<") and pt.endswith(">"):
+                    inner = pt[pt.find("<") + 1:-1]
+                elif pt in tps:
+                    inner = pt
+                if not inner or inner not in tps:
+                    continue
+                if isinstance(ad, dict) and ad.get("k") == "classconst" and ad.get("class"):
+                    mapping[inner] = ad["class"]
+                else:
+                    at = self.type_of(ad, fn, env)
+                    heads = [php_head(x) or x for x in at if not str(x).startswith("class-string")]
+                    if len(heads) == 1:
+                        mapping[inner] = heads[0]
+        return mapping
+
+    def _subst_types(self, types, mapping: dict) -> set:
+        out = set()
+        for t in types or []:
+            if t in mapping:
+                out.add(mapping[t])
+                continue
+            args = php_args(t)
+            if args:
+                mapped = [mapping.get(a, a) for a in args]
+                out.add(f"{php_head(t)}<{','.join(mapped)}>")
+            else:
+                out.add(t)
+        return out
+
+    def returns_of(self, m: PhpFunc, recv_cls: str | None, mapping: dict | None = None) -> set:
+        # late static binding: `static`/`self`/`$this` returns map to the receiver class (#232)
+        recv = recv_cls or m.cls
+        declared_raw = list(m.returns or [])
+        late = any((t or "").lower() in ("self", "static", "$this") for t in declared_raw)
+        mapping = dict(mapping or {})
+        if recv:
+            tps = []
+            c = self.cls(recv)
+            if c:
+                tps = list(c.templates)
+            args = php_args(recv)
+            for i, name in enumerate(tps):
+                if i < len(args) and args[i]:
+                    mapping.setdefault(name, args[i])
+        declared = self._subst_types(self.norm(declared_raw, php_head(recv) if recv else None), mapping)
+        inferred = {t for t in m.inferred if not t.startswith("__")}
+        if late:
+            # `return $this` infers the declaring class; `@return static` already named the receiver
+            inferred = {t for t in inferred if php_head(t) != m.cls}
+        return declared | inferred
 
     def type_of(self, d, fn: PhpFunc, env: dict, depth=0) -> set:
         if not d or depth > 8:
@@ -286,8 +400,21 @@ class PhpProgram:
             return {fn.cls} if fn.cls else set()
         if k == "var":
             return set(env.get(d["n"], ()))
+        if k == "classconst":
+            return {f"class-string<{d['class']}>"} if d.get("class") else set()
         if k == "new":
-            return {d["class"]} if d.get("class") else set()
+            cname = d.get("class")
+            if not cname:
+                return set()
+            c = self.cls(cname)
+            bound = []
+            if c and c.templates:
+                ctor = c.methods.get("__construct")
+                mapping = self._bind_call(ctor, d.get("args") or [], fn, env) if ctor else {}
+                bound = [mapping.get(tp, "") for tp in c.templates]
+            if bound and any(bound):
+                return {f"{php_head(cname)}<{','.join(bound)}>"}
+            return {cname}
         if k == "alt":
             out = set()
             for o in d["opts"]:
@@ -303,7 +430,14 @@ class PhpProgram:
                 if self.cls(t):
                     p = self.find_prop(t, d.get("n"))
                     if p:
-                        out |= self.norm(p.get("types"), t)
+                        mapping = {}
+                        c = self.cls(t)
+                        args = php_args(t)
+                        if c:
+                            for i, name in enumerate(c.templates):
+                                if i < len(args) and args[i]:
+                                    mapping[name] = args[i]
+                        out |= self._subst_types(self.norm(p.get("types"), t), mapping)
             return out
         if k == "sprop":
             c = d.get("class")
@@ -319,7 +453,7 @@ class PhpProgram:
                 if self.cls(t):
                     m = self.find_method(t, d.get("m"))
                     if m:
-                        out |= self.returns_of(m, t)
+                        out |= self.returns_of(m, t, self._bind_call(m, d.get("args") or [], fn, env))
             return out
         if k == "scall":
             c, out = d.get("class"), set()
@@ -330,7 +464,7 @@ class PhpProgram:
             if c and self.cls(c):
                 m = self.find_method(c, d.get("m"))
                 if m:
-                    out |= self.returns_of(m, c)
+                    out |= self.returns_of(m, c, self._bind_call(m, d.get("args") or [], fn, env))
             return out
         if k == "func":
             out = set()
@@ -340,7 +474,7 @@ class PhpProgram:
                     out |= r
             f = self.functions.get((d.get("n") or "").lower())
             if f:
-                out |= self.returns_of(f, None)
+                out |= self.returns_of(f, None, self._bind_call(f, d.get("args") or [], fn, env))
             return out
         if k == "elem":
             out = set()

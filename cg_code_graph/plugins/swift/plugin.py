@@ -186,10 +186,31 @@ LOCAL_CALL = re.compile(r"\b(?:let|var)\s+(\w+)\s*=\s*(?:try\s*[?!]?\s+)?(?:awai
 # `let g = Garage<Engine>(...)`, `let g: Garage<Engine> = ...`, `var g: Garage<Engine>`: the generic arguments (#109)
 GENERIC_USE = re.compile(r"(?::\s*|=\s*(?:try\s*[?!]?\s+)?(?:await\s+)?)([A-Z][\w.]*)\s*<([^=\n(){}]*?)>")
 LOCAL_GENERIC = re.compile(r"\b(?:let|var)\s+(\w+)\s*" + GENERIC_USE.pattern)
+# `let xs: [Engine] = ...`, `var xs: Array<Engine>`: collection locals (#232)
+LOCAL_COLL = re.compile(r"\b(?:let|var)\s+(\w+)\s*:\s*(\[[^\]\n]+\]|(?:Array|Set|ArraySlice|ContiguousArray)\s*<[^>\n]+>)")
 # `let e = shop.engine()`, `let x = a.b.c()`: a local initialised from a call chain on a value, typed when the chain is (#109)
 LOCAL_CHAIN = re.compile(r"\b(?:let|var)\s+(\w+)\s*=\s*(?:try\s*[?!]?\s+)?(?:await\s+)?"
                          r"([a-z_]\w*(?:\s*\([^()\n]*\))?(?:\s*[?!]?\.\s*\w+(?:\s*\([^()\n]*\))?)+)[ \t]*(?=\n|$|;)")
 TYPE_HEAD = re.compile(r"\b(?:struct|class|enum|actor|protocol)\s+(\w+)\s*<([^>{]*)>")
+
+
+_COLL_HEADS = {"Array", "Set", "ArraySlice", "ContiguousArray"}
+
+
+def _coll_elem(txt: str | None) -> tuple[str, str] | None:
+    """`[Engine]?` / `Array<Engine>` / `Set<Engine>` -> (`Array`, `Engine`); otherwise None."""
+    if not txt:
+        return None
+    t = txt.strip().rstrip("!?")
+    t = re.sub(r"^(?:some|any)\s+", "", t)
+    m = re.fullmatch(r"\[([^\[\]:]+)\]", t)
+    if m:
+        e = m.group(1).strip().rstrip("!?")
+        return ("Array", e.split(".")[-1]) if re.fullmatch(r"[A-Z][\w.]*", e) else None
+    m = re.fullmatch(r"(Array|Set|ArraySlice|ContiguousArray)\s*<\s*([A-Z][\w.]*)\s*[?!]?\s*>", t)
+    if m:
+        return (m.group(1), m.group(2).split(".")[-1])
+    return None
 
 
 def _gargs(txt: str) -> list[str]:
@@ -770,7 +791,11 @@ class SwiftPlugin(LanguagePlugin):
     def _type_name(self, n) -> str | None:
         if n is None:
             return None
-        m = re.match(r"\s*(?:some\s+|any\s+)?\[?([A-Za-z_][\w.]*)", self.t(n))
+        txt = self.t(n)
+        coll = _coll_elem(txt)
+        if coll:
+            return coll[0]          # `[Engine]` / `Array<Engine>` is a collection, not an Engine (#232)
+        m = re.match(r"\s*(?:some\s+|any\s+)?\[?([A-Za-z_][\w.]*)", txt)
         return m.group(1).split(".")[-1] if m else None
 
     @staticmethod
@@ -894,6 +919,12 @@ class SwiftPlugin(LanguagePlugin):
                                                    ("simple_identifier",)), None))
                         if names and tn:
                             params[names[-1]] = tn
+                            pnode = next((y for y in x.children if y.is_named and y.type not in
+                                          ("simple_identifier",)), None)
+                            coll = _coll_elem(self.t(pnode) if pnode is not None else None)
+                            if coll:
+                                params[names[-1]] = coll[0]
+                                self._pargs[(fq, names[-1])] = [coll[1]]
                         # optional at a call site: a default value, a closure (trailing-closure syntax), variadic
                         opt = (i + 1 < len(kids) and kids[i + 1].type == "=") or any(
                             y.type in ("function_type", "...") for y in x.children) or "->" in self.t(x)
@@ -1011,6 +1042,10 @@ class SwiftPlugin(LanguagePlugin):
                 g = GENERIC_USE.search(self.t(x))
                 if g and g.group(1).split(".")[-1] == tn.split(".")[-1]:
                     self._pargs[(d.fqn, nm)] = _gargs(g.group(2))
+                coll = _coll_elem(self.t(ta.child_by_field_name("name")) if ta is not None else None)
+                if coll:
+                    d.types[nm] = coll[0]
+                    self._pargs[(d.fqn, nm)] = [coll[1]]
 
     def _field(self, cls: Decl, nm: str, sf: SFile, c, attrs: list):
         """A stored instance property (`var count = 0`, `@State private var value`, `@Published var items`) is a
@@ -2641,6 +2676,11 @@ class SwiftPlugin(LanguagePlugin):
                 if m.group(2).split(".")[0].split("(")[0].strip() != m.group(1):   # not `let x = x.next()`
                     found.append((m.start(), m.group(1), ("chain", m.group(2))))
             gen = {}
+            for m in LOCAL_COLL.finditer(txt):
+                coll = _coll_elem(m.group(2))
+                if coll:
+                    found.append((m.start(), m.group(1), coll[0]))
+                    gen[m.start()] = [coll[1]]
             for m in LOCAL_GENERIC.finditer(txt):
                 gen[m.start()] = _gargs(m.group(3))
             for pos, nm, tn in sorted(found, key=lambda x: x[0]):
@@ -2661,6 +2701,9 @@ class SwiftPlugin(LanguagePlugin):
                 self._largs = getattr(self, "_rargs", None)
             finally:
                 guard.discard((key, ident))
+            if kind == "coll" and tn:
+                self._largs = [tn]
+                return "Array"
             return tn if kind == "type" else None
         return best
 
@@ -2693,6 +2736,79 @@ class SwiftPlugin(LanguagePlugin):
             return None, None
         rt = self._type(ret)
         return (rt.fqn if rt is not None and "extension-only" not in rt.modifiers else None), None
+
+    def _coll_closure_elem(self, decl: Decl | None, ident: str) -> str | None:
+        """`$0` / a named parameter of `xs.map { ... }` / `flatMap` / `compactMap` is the collection's element (#232)."""
+        sf, line = getattr(self, "_at", (None, 0))
+        if decl is None or sf is None or decl.kind == "class" or sf.rel != decl.file:
+            return None
+        guard = self.__dict__.setdefault("_clos_guard", 0)
+        if guard > 3:
+            return None
+        lines = sf.src.decode("utf-8", "replace").split("\n")
+        txt = "\n".join(lines[decl.line - 1:decl.end])
+        self._clos_guard = guard + 1
+        try:
+            for m in re.finditer(r"\.(map|flatMap|compactMap)\s*(?:\([^)]*\))?\s*\{", txt):
+                start = m.end() - 1
+                depth, i = 0, start
+                while i < len(txt):
+                    if txt[i] == "{":
+                        depth += 1
+                    elif txt[i] == "}":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    i += 1
+                start_line = decl.line + txt[:start].count("\n")
+                end_line = decl.line + txt[:i].count("\n")
+                if not (start_line <= line <= end_line):
+                    continue
+                body = txt[m.end():i]
+                named = re.match(r"\s*(\w+)\s+in\b", body)
+                token = named.group(1) if named else "$0"
+                if ident != token and not (ident == "$0" and named is None):
+                    continue
+                recv = txt[:m.start()].rstrip()
+                # receiver of `.map` is the expression immediately before the dot, possibly a chain
+                rm = re.search(r"([A-Za-z_\$][\w\.\$\?\(\)\[\]!]*)$", recv)
+                if not rm:
+                    continue
+                kind, tn = self._recv_type(rm.group(1), decl, self._encl_type(decl))
+                if kind == "coll" and tn:
+                    return tn
+        finally:
+            self._clos_guard = guard
+        return None
+
+    def _map_elem(self, elem: str | None, rest: str, decl: Decl | None, cls: Decl | None, how: str) -> str | None:
+        """Element type of `xs.map { $0.engine() }` / `compactMap` / `flatMap` when the closure body is a simple
+        expression on `$0` or a named parameter (#232)."""
+        if not elem:
+            return None
+        m = re.search(r"\{(.*)\}\s*$", rest, re.S)
+        if not m:
+            return None
+        body = m.group(1).strip()
+        named = re.match(r"(\w+)\s+in\s+(.*)$", body, re.S)
+        token, body = (named.group(1), named.group(2).strip()) if named else ("$0", body)
+        body = body.rstrip(";").strip()
+        if how == "flatMap":
+            inner = re.fullmatch(r"\[\s*(.+)\s*\]", body, re.S)
+            if inner:
+                body = inner.group(1).strip()
+        if body in (token, f"{token}?", f"{token}!"):
+            return elem
+        mm = re.fullmatch(rf"{re.escape(token)}\s*[?!]?\s*\.\s*(\w+)\s*(\(.*\))?\s*", body, re.S)
+        if not mm:
+            return None
+        owner = self._type(elem)
+        if mm.group(2):
+            rt, _ = self._call_result(owner, mm.group(1), False, None)
+            return rt
+        tn = owner.types.get(mm.group(1)) if owner is not None else None
+        t = self._type(tn)
+        return t.fqn if t is not None and "extension-only" not in t.modifiers else None
 
     def _call_result(self, t: Decl | None, name: str, static: bool, args: list | None) -> tuple:
         """The type a call `T.name(...)` (static) / `value.name(...)` returns, when every declaration agrees (#109)."""
@@ -2737,7 +2853,7 @@ class SwiftPlugin(LanguagePlugin):
         self._rargs = None
         for i, seg in enumerate(segs):
             seg = seg.rstrip("!?")
-            m = re.match(r"^([A-Za-z_]\w*)\s*(.*)$", seg, re.S)
+            m = re.match(r"^(\$\d+|[A-Za-z_]\w*)\s*(.*)$", seg, re.S)
             if not m:
                 return "unknown", None
             ident, rest = m.group(1), m.group(2).strip()
@@ -2784,8 +2900,25 @@ class SwiftPlugin(LanguagePlugin):
                     (cls.types.get(ident) if cls is not None else None)
                 if not ltn and tn and cls is not None and not (decl is not None and ident in decl.types):
                     args = self._pargs.get((cls.fqn, ident))
+                if tn is None and not sub:
+                    tn = self._coll_closure_elem(decl, ident)
+                    if tn:
+                        t = self._type(tn)
+                        if t is not None and "extension-only" not in t.modifiers:
+                            state = ("type", t.fqn)
+                            continue
                 if tn is None or sub:
                     return "unknown", None
+                coll_elem = None
+                if tn in _COLL_HEADS:
+                    ea = args or (self._pargs.get((decl.fqn, ident)) if decl is not None else None) or \
+                        (self._pargs.get((cls.fqn, ident)) if cls is not None else None)
+                    coll_elem = ea[0] if ea else None
+                if coll_elem:
+                    et = self._type(coll_elem)
+                    state = ("coll", et.fqn if et is not None and "extension-only" not in et.modifiers else coll_elem)
+                    args = None
+                    continue
                 t = self._type(tn)
                 state = ("type", t.fqn) if t is not None and "extension-only" not in t.modifiers else \
                     ("sdk", tn) if t is not None else self._sdk_or_unknown(tn)
@@ -2795,6 +2928,23 @@ class SwiftPlugin(LanguagePlugin):
                     self._certain = True       # `var inside = false`, `let p = Path()`: that type, nothing else
                 continue
             kind, tname = state
+            if kind == "coll":
+                elem = tname
+                if ident in ("first", "last") and not sub:
+                    t = self._type(elem)
+                    if t is not None and "extension-only" not in t.modifiers:
+                        state, args = ("type", t.fqn), None
+                        continue
+                    return "unknown", None
+                if ident in ("map", "compactMap", "flatMap") and not sub:
+                    mapped = self._map_elem(elem, rest, decl, cls, ident)
+                    if mapped:
+                        state, args = ("coll", mapped), None
+                        continue
+                    return "unknown", None
+                if ident in ("filter", "reversed", "sorted", "dropFirst", "dropLast", "prefix", "suffix") and not sub:
+                    continue
+                return "unknown", None
             if kind == "sdk":
                 if sub:
                     return "unknown", None
@@ -2823,6 +2973,14 @@ class SwiftPlugin(LanguagePlugin):
                     state = ("type", t.fqn)
                     args = self._pargs.get((tc.fqn, ident)) if tc is not None else None
                     continue
+                if tn in _COLL_HEADS:
+                    ea = self._pargs.get((tc.fqn, ident)) if tc is not None else None
+                    elem = ea[0] if ea else None
+                    et = self._type(elem) if elem else None
+                    if et is not None and "extension-only" not in et.modifiers:
+                        state, args = ("coll", et.fqn), None
+                        continue
+                    return "unknown", None
                 if tn:
                     state = ("sdk", tn) if t is not None else self._sdk_or_unknown(tn)
                     if state[0] == "unknown":
@@ -2830,6 +2988,8 @@ class SwiftPlugin(LanguagePlugin):
                     continue
             return "unknown", None
         self._rargs = args
+        if state[0] == "coll":
+            self._rargs = [state[1]] if state[1] else None
         return state
 
     def _fitting(self, ds: list, labels: tuple, trailing: bool) -> list:
@@ -2928,6 +3088,8 @@ class SwiftPlugin(LanguagePlugin):
                 return [min(cands, key=lambda d: ("@" in d.id, d.line))]
             return cands if len(cands) == 1 else []
         kind, tname = self._recv_type(recv, decl, cls)
+        if kind == "coll":
+            return []                      # `[Engine].run()` is not Engine.run (#232)
         if kind == "meta" and name[:1].isupper():
             nt = self.types.get(f"{tname}.{name}")       # `Point.Delta(dx: 1)`: a nested type's initializer (#108)
             return [nt] if nt is not None and "extension-only" not in nt.modifiers else []
