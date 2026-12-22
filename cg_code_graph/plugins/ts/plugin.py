@@ -560,7 +560,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 n_sub += 1
         # web / native bridge sends (Capacitor, React Native, Expo) -> endpoint:<protocol>:<module>#<method>
         # Electron IPC (endpoint:electron-ipc:<channel>), context bridge (endpoint:electron-preload:<key>#<member>),
-        # Tauri commands (endpoint:tauri:<command>)
+        # Tauri commands (endpoint:tauri:<command>); MessagePort endpoints are added later in bridges.electron_ports
         from ...bridges import endpoint_key, protocol_receive, protocol_send
         n_br = n_brr = 0
         for br in facts.get("bridges") or []:

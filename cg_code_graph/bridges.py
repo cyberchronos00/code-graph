@@ -25,9 +25,15 @@ but not on these), no_receiver (the namespace is implemented in this repo, the m
 
 Process protocols (one app, two processes; receivers carry attrs.process instead of a platform, no missing_on):
   electron-ipc       endpoint:electron-ipc:<channel>; ipcRenderer.invoke / send / sendSync / postMessage and
-                     webContents.send -> ipcMain.handle / handleOnce / on / once and ipcRenderer.on / once handlers
+                     webContents.send -> ipcMain.handle / handleOnce / on / once, webContents.ipc.handle / on,
+                     and ipcRenderer.on / once handlers. A preload listener wrapper (`on(channel, cb)` exposed
+                     through contextBridge) expands a renderer `window.api.on('x', handler)` with a literal
+                     channel onto that same endpoint.
   electron-preload   endpoint:electron-preload:<key>#<member>; window.<key>.<member>() in the renderer ->
                      contextBridge.exposeInMainWorld('<key>', {member: ...}) in the preload script
+  electron-port      endpoint:electron-port:<channel> and <channel>:out; after a MessagePort is handed over
+                     with postMessage(channel, ..., [port]), port.postMessage on one side -> the other
+                     side's port.on('message') / onmessage / addEventListener('message')
   tauri              endpoint:tauri:<command> (plugin commands: endpoint:tauri:plugin:<name>|<command>, external
                      tauri-plugin-<name> unless the plugin crate is in the repo); invoke('cmd') from @tauri-apps/api ->
                      #[tauri::command] fn in the Rust core; check unregistered: not listed in generate_handler!
@@ -59,9 +65,11 @@ PROTOCOLS = {
     "flutter-event": "Flutter EventChannel stream (receiveBroadcastStream -> setStreamHandler)",
     "pigeon": "Pigeon API method (@HostApi: Dart call -> Kotlin / Swift / Java implementation of the generated "
               "interface; @FlutterApi: native call -> Dart class extending the generated API)",
-    "electron-ipc": "Electron IPC channel (ipcRenderer.invoke / send -> ipcMain.handle / on; webContents.send -> "
-                    "ipcRenderer.on)",
+    "electron-ipc": "Electron IPC channel (ipcRenderer.invoke / send -> ipcMain.handle / on / webContents.ipc; "
+                    "webContents.send -> ipcRenderer.on)",
     "electron-preload": "Electron context bridge member (window.<key>.<member>() -> contextBridge.exposeInMainWorld)",
+    "electron-port": "Electron MessagePort (port handed over with postMessage(channel, ..., [port]); "
+                     "port.postMessage -> the other side's message handler)",
     "tauri": "Tauri command (invoke('cmd') -> #[tauri::command] fn cmd registered in generate_handler!)",
     "tauri-event": "Tauri event (emit / emit_to('name') in Rust or the webview -> listen / once('name') on the other "
                    "side; `tauri://` events are emitted by Tauri itself)",
@@ -75,9 +83,9 @@ PROTOCOLS = {
 # native -> app events: the JS listener is the receiver; no_sender only where the repo sends some event natively
 EVENT_PROTOCOLS = ("react-native-event", "capacitor-event")
 # protocols between processes of one app (no per-platform receivers)
-PROCESS_PROTOCOLS = ("electron-ipc", "electron-preload", "tauri", "tauri-event", "tauri-channel")
+PROCESS_PROTOCOLS = ("electron-ipc", "electron-preload", "electron-port", "tauri", "tauri-event", "tauri-channel")
 TRANSPORT = {"electron-ipc": "ipc", "tauri": "ipc", "tauri-event": "ipc", "tauri-channel": "ipc",
-             "electron-preload": "local"}
+             "electron-port": "ipc", "electron-preload": "local"}
 MOBILE = ("android", "ios", "macos")
 APP_LANGS = ("dart", "ts")          # the app side of a bridge (receivers there: a native -> app call)
 # Capacitor Plugin / CAPPlugin base-class methods: handled by the bridge on every platform unless a plugin overrides them
@@ -1216,6 +1224,10 @@ def _innermost(builder, by_file: dict, rel: str, line: int) -> str | None:
     return best
 
 
+def _js_src(raw: str) -> str:
+    return _JS_TOKEN.sub(lambda m: m.group(0) if m.group(0)[0] in "'\"`" else re.sub(r"[^\n]", " ", m.group(0)), raw)
+
+
 def _uses_tauri(root: Path, depth: int = 4) -> bool:
     """A Cargo.toml depending on tauri or a package.json depending on @tauri-apps/* within `depth` directories."""
     from . import presets
@@ -1815,6 +1827,314 @@ def tauri_channels(project, builder) -> dict:
     return {"channel_sends": sent, "channel_receivers": recv} if sent or recv else {}
 
 
+_MC_DEST = re.compile(
+    r"(?:const|let|var)\s*\{\s*([^}]+)\}\s*(?::\s*[^=]+)?\s*=\s*(?:await\s+)?new\s+MessageChannel(?:Main)?\s*\(")
+_MC_OBJ = re.compile(
+    r"(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*[^=]+)?\s*=\s*(?:await\s+)?new\s+MessageChannel(?:Main)?\s*\(")
+_PORT_POST = re.compile(r"(?<![\w$])((?:[A-Za-z_$][\w$]*\.)?[A-Za-z_$][\w$]*)\s*\??\.\s*postMessage\s*\(")
+_PORT_ON = re.compile(
+    r"(?<![\w$])((?:[A-Za-z_$][\w$]*\.)?[A-Za-z_$][\w$]*)\s*\??\.\s*"
+    r"(?:(?:on|once|addListener|addEventListener)\s*\(\s*['\"]message['\"]\s*,\s*|onmessage\s*=\s*(?!=))")
+_IPC_POST = re.compile(
+    r"(?<![\w$])((?:[A-Za-z_$][\w$]*\.)*(?:ipcRenderer|webContents|sender)|ipcRenderer|webContents|sender)"
+    r"\s*\??\.\s*postMessage\s*\(")
+_IPC_ON = re.compile(
+    r"(?<![\w$])((?:[A-Za-z_$][\w$]*\.)*(?:ipcMain|ipcRenderer)|ipcMain|ipcRenderer)"
+    r"\s*\??\.\s*(?:on|once|addListener)\s*\(")
+_PORTS_READ = re.compile(r"\.\s*ports\b")
+_PORTS_BIND = re.compile(
+    r"(?:(?:const|let|var)\s+)?(?:\[\s*([A-Za-z_$][\w$]*)\s*\]|([A-Za-z_$][\w$]*))\s*(?::\s*[^=]+)?\s*=\s*"
+    r"[A-Za-z_$][\w$]*\s*\??\.\s*ports(?:\s*\[\s*0\s*\])?")
+_UTIL_FORK = re.compile(r"\butilityProcess\s*\.\s*fork\s*\(")
+_PARENT_PORT = re.compile(r"\bprocess\s*\.\s*parentPort\b")
+_FORK_PATH = re.compile(
+    r"""(?:path\s*\.\s*)?(?:join|resolve)\s*\(\s*(?:__dirname|import\.meta\.dirname)\s*,\s*['"]([^'"]+)['"]"""
+    r"""|new\s+URL\s*\(\s*['"]([^'"]+)['"]\s*,\s*import\.meta\.url\s*\)"""
+    r"""|['"](\.[^'"]+)['"]""")
+
+
+def _port_names(blob: str) -> list[str]:
+    names = []
+    for part in blob.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if ":" in part:
+            part = part.split(":", 1)[1].strip()
+        part = re.sub(r"\s*=.*", "", part).strip()
+        if _JS_IDENT.match(part):
+            names.append(part)
+    return names
+
+
+def electron_ports(project, builder) -> dict:
+    """MessagePort / MessageChannelMain (#224): after a port is handed over with
+    `postMessage(channel, ..., [port])`, link `port.postMessage` to the other side's message handler.
+    Endpoint `electron-port:<channel>` is recipient -> creator; `<channel>:out` is creator -> recipient."""
+    root = Path(project.root)
+    by_file: dict[str, list] = defaultdict(list)
+    kinds = ("function", "method", "component", "page", "layout", "module", "file", "closure")
+    for n in builder.nodes.values():
+        if n.file and n.kind in kinds:
+            by_file[n.file].append(n)
+    named: dict[str, dict[str, str]] = defaultdict(dict)
+    for f, ns in by_file.items():
+        for n in ns:
+            if n.kind in ("function", "method"):
+                named[f].setdefault(n.name.rsplit("::", 1)[-1].rsplit(".", 1)[-1], n.id)
+
+    files: dict[str, str] = {}
+    for rel in sorted(by_file):
+        if rel.endswith(".d.ts") or not rel.endswith(JS_LIKE):
+            continue
+        try:
+            raw = (root / rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if "MessageChannel" not in raw and "postMessage" not in raw and ".ports" not in raw:
+            continue
+        files[rel] = _js_src(raw)
+
+    created: dict[str, set[str]] = defaultdict(set)     # file -> port names created there
+    transfers: list[dict] = []                          # {channel, file, line, ports, process}
+    receives: list[dict] = []                           # {channel, file, line, ports, process}
+    dynamic = []
+
+    def process_of(rel: str, hint: str | None = None) -> str:
+        if hint:
+            return hint
+        low = rel.replace("\\", "/").lower()
+        if "/preload/" in f"/{low}" or low.endswith("preload.ts") or low.endswith("preload.js"):
+            return "preload"
+        if "/renderer/" in f"/{low}":
+            return "renderer"
+        return "main"
+
+    for rel, src in files.items():
+        lines = lambda pos, s=src: s.count("\n", 0, pos) + 1          # noqa: E731
+        for m in _MC_DEST.finditer(src):
+            created[rel].update(_port_names(m.group(1)))
+        for m in _MC_OBJ.finditer(src):
+            created[rel].update({f"{m.group(1)}.port1", f"{m.group(1)}.port2"})
+        # one alias hop: `const p = port1`
+        aliases = {}
+        for m in re.finditer(r"(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*[^=]+)?\s*=\s*"
+                             r"((?:[A-Za-z_$][\w$]*\.)?[A-Za-z_$][\w$]*)\s*;", src):
+            if m.group(2) in created[rel]:
+                aliases[m.group(1)] = m.group(2)
+                created[rel].add(m.group(1))
+
+        for m in _IPC_POST.finditer(src):
+            args = _split_args(src, m.end() - 1)
+            if not args:
+                continue
+            ch = _lit_name(args[0], False)
+            xfer = next((a for a in args[1:] if a.startswith("[")), None)
+            if xfer is None:
+                continue
+            ports = [p.strip() for p in xfer.strip()[1:-1].split(",") if p.strip()]
+            ports = [aliases.get(p, p) for p in ports]
+            ports = [p for p in ports if p in created[rel] or p.split(".")[-1] in created[rel]]
+            if not ports:
+                continue
+            who = m.group(1)
+            proc = "renderer" if "ipcRenderer" in who else "main"
+            if ch is None:
+                dynamic.append({"file": rel, "line": lines(m.start()), "protocol": "electron-port",
+                                "what": f"{who}.postMessage(<dynamic>, ..., [port])"})
+                continue
+            transfers.append({"channel": ch, "file": rel, "line": lines(m.start()), "ports": ports,
+                              "kept": sorted(created[rel] - set(ports)), "process": process_of(rel, proc)})
+
+        for m in _IPC_ON.finditer(src):
+            args = _split_args(src, m.end() - 1)
+            if not args or len(args) < 2:
+                continue
+            ch = _lit_name(args[0], False)
+            body = args[1]
+            if not _PORTS_READ.search(body):
+                # named handler: look at that function's body in this file
+                ident = body.strip()
+                if _JS_IDENT.match(ident):
+                    fn = named[rel].get(ident)
+                    node = builder.nodes.get(fn) if fn else None
+                    if node and node.line:
+                        try:
+                            raw = (root / rel).read_text(encoding="utf-8", errors="replace")
+                            chunk = "\n".join(raw.splitlines()[node.line - 1:(node.end_line or node.line)])
+                        except OSError:
+                            chunk = ""
+                        if not _PORTS_READ.search(chunk):
+                            continue
+                        body = chunk
+                    else:
+                        continue
+                else:
+                    continue
+            ports = []
+            for bm in _PORTS_BIND.finditer(body):
+                ports.append(bm.group(1) or bm.group(2))
+            if not ports and _PORTS_READ.search(body):
+                ports = ["ports"]          # e.ports used without a local; still mark the receive
+            who = m.group(1)
+            proc = "main" if "ipcMain" in who else "renderer"
+            if ch is None:
+                dynamic.append({"file": rel, "line": lines(m.start()), "protocol": "electron-port",
+                                "what": f"{who}.on(<dynamic>) ports"})
+                continue
+            receives.append({"channel": ch, "file": rel, "line": lines(m.start()), "ports": ports,
+                             "process": process_of(rel, proc), "body": body})
+
+    if dynamic:
+        builder.__dict__.setdefault("bridge_dynamic", []).extend(dynamic)
+
+    sent = recv = 0
+    by_ch_x = defaultdict(list)
+    by_ch_r = defaultdict(list)
+    for t in transfers:
+        by_ch_x[t["channel"]].append(t)
+    for rcv in receives:
+        by_ch_r[rcv["channel"]].append(rcv)
+
+    def handler_of(rel, line, expr):
+        e = (expr or "").strip().rstrip(";")
+        e = re.sub(r"^\(\s*", "", e)
+        ident = e.split("(")[0].strip() if _JS_IDENT.match(e.split("(")[0].strip() or "") else None
+        if ident and ident not in ("function", "async"):
+            hit = named[rel].get(ident)
+            if hit:
+                return hit
+        return _innermost(builder, by_file, rel, line)
+
+    def fn_span(src, line):
+        off = 0
+        for _ in range(max(0, line - 1)):
+            nxt = src.find("\n", off)
+            if nxt < 0:
+                return 0, len(src)
+            off = nxt + 1
+        enc = _enclosing_fn(src, off, False)
+        return (enc[3], enc[4]) if enc and enc[4] > enc[3] else (0, len(src))
+
+    def scan_port_ops(rel, src, ports, send_ns, recv_ns, process, at_line):
+        nonlocal sent, recv
+        if not ports:
+            return
+        lines = lambda pos, s=src: s.count("\n", 0, pos) + 1          # noqa: E731
+        names = set(ports)
+        lo, hi = fn_span(src, at_line)
+        for m in _PORT_POST.finditer(src, lo, hi):
+            if m.group(1) not in names:
+                continue
+            # skip the handover postMessage itself (ipcRenderer / webContents)
+            prefix = src[max(0, m.start() - 24):m.start()]
+            if re.search(r"(?:ipcRenderer|webContents|sender)\s*$", prefix):
+                continue
+            ln = lines(m.start())
+            who = _innermost(builder, by_file, rel, ln)
+            if not who:
+                continue
+            protocol_send(builder, "electron-port", send_ns, None, who, rel, ln, "exact",
+                          process=process, via=f"{m.group(1)}.postMessage")
+            sent += 1
+        for m in _PORT_ON.finditer(src, lo, hi):
+            if m.group(1) not in names:
+                continue
+            ln = lines(m.start())
+            cb = ""
+            if m.group(0).rstrip().endswith(",") or "(" in m.group(0):
+                args = _split_args(src, src.find("(", m.start()))
+                cb = args[1] if args and len(args) > 1 else (args[0] if args else "")
+            else:
+                cb = src[m.end():src.find("\n", m.end()) if src.find("\n", m.end()) >= 0 else len(src)]
+            h = handler_of(rel, ln, cb)
+            if not h:
+                continue
+            protocol_receive(builder, "electron-port", recv_ns, None, h, rel, ln, "exact",
+                             process=process, via=f"{m.group(1)} message")
+            recv += 1
+
+    for ch, xs in by_ch_x.items():
+        rs = by_ch_r.get(ch) or []
+        if not rs:
+            continue
+        for t in xs:
+            src = files.get(t["file"])
+            if not src:
+                continue
+            # creator keeps the other port: its postMessage is :out, its listener receives the inbound channel
+            scan_port_ops(t["file"], src, t["kept"] or t["ports"], ch + ":out", ch, t["process"], t["line"])
+        for rcv in rs:
+            src = files.get(rcv["file"])
+            if not src:
+                continue
+            ports = [p for p in rcv["ports"] if p != "ports"]
+            lo, hi = fn_span(src, rcv["line"])
+            for bm in _PORTS_BIND.finditer(src, lo, hi):
+                ports.append(bm.group(1) or bm.group(2))
+            scan_port_ops(rcv["file"], src, ports, ch, ch + ":out", rcv["process"], rcv["line"])
+
+    return {"port_sends": sent, "port_receivers": recv} if sent or recv else {}
+
+
+def _resolve_fork_script(root: Path, rel: str, arg: str) -> str | None:
+    m = _FORK_PATH.search(arg or "")
+    if not m:
+        return None
+    lit = next(g for g in m.groups() if g)
+    base = Path(rel).parent
+    cand = (base / lit).as_posix() if not lit.startswith("/") else lit.lstrip("/")
+    stem = re.sub(r"\.(?:m?js|cjs|ts|mts)$", "", cand)
+    for x in (cand, stem + ".ts", stem + ".js", stem + ".mts", stem + ".mjs"):
+        p = root / x
+        if p.is_file():
+            try:
+                return p.resolve().relative_to(root.resolve()).as_posix()
+            except ValueError:
+                return Path(x).as_posix()
+    return None
+
+
+def utility_process_roles(project, builder) -> dict:
+    """Tag Electron `utilityProcess.fork` children as process role `worker` (docs/bridges.md)."""
+    root = Path(project.root)
+    declared = ((project.options.get("config") or {}).get("platforms") or {}).get("processes") or {}
+    children, parents = set(), set()
+    for n in list(builder.nodes.values()):
+        if not n.file or not n.file.endswith(JS_LIKE) or n.file.endswith(".d.ts"):
+            continue
+        try:
+            raw = (root / n.file).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if "utilityProcess" not in raw and "parentPort" not in raw:
+            continue
+        src = _js_src(raw)
+        if _UTIL_FORK.search(src):
+            parents.add(n.file)
+            for m in _UTIL_FORK.finditer(src):
+                args = _split_args(src, m.end() - 1)
+                script = _resolve_fork_script(root, n.file, args[0] if args else "")
+                if script:
+                    children.add(script)
+        if n.file in children or (_PARENT_PORT.search(src) and n.file in children):
+            children.add(n.file)
+    # a child that uses process.parentPort and was named by a fork
+    tagged = 0
+    for n in builder.nodes.values():
+        if n.kind not in ("module", "file", "component"):
+            continue
+        if declared and n.file and any(fnmatch.fnmatch(n.file, g) for g in declared):
+            continue
+        if n.file in children:
+            n.attrs["process"] = "worker"
+            tagged += 1
+        elif n.file in parents and not n.attrs.get("process"):
+            n.attrs["process"] = "main"
+            tagged += 1
+    return {"utility_children": len(children), "utility_tagged": tagged} if children else {}
+
+
 def apply(project, builder, scanned=None, sends_only: bool = False) -> dict:
     """Index pass: native receivers of every bridge protocol -> RECEIVED_BY edges (+ stub nodes for Java / ObjC) and
     platform marks on their files. Returns the bridges stats (empty when there is no bridge code)."""
@@ -1826,7 +2146,10 @@ def apply(project, builder, scanned=None, sends_only: bool = False) -> dict:
     ch = tauri_channels(project, builder)
     if ch:
         tauri = {**(tauri or {}), **ch}
+    ports = electron_ports(project, builder)
     st0 = {"tauri": tauri} if tauri else {}
+    if ports:
+        st0["electron_port"] = ports
     st = _apply(project, builder, scanned, sends_only, mark, BIG, Cond, _plat_atom)
     if st0 or st:
         st = {**(st or {}), **st0}
@@ -2073,7 +2396,7 @@ def _declared_role(declared: dict, f: str | None) -> str | None:
 
 def _process_roles(builder, eps, recv, send, declared: dict | None = None) -> None:
     """Electron / Tauri: process role of each file taking part in IPC (attrs.process on its module node): main,
-    preload (exposes a context bridge), renderer (Electron), webview / core (Tauri). `.cg.yaml`
+    preload (exposes a context bridge), renderer (Electron), worker (`utilityProcess` child), webview / core (Tauri). `.cg.yaml`
     platforms.processes (glob -> role) wins over the inferred role, for the module and for each send / receive edge
     in its files (attrs.process_from: config)."""
     declared = declared or {}
@@ -2120,6 +2443,7 @@ def finalize(project, builder, st: dict, targets: list[str] | None) -> dict:
     """Per endpoint: platforms receiving it, sides seen, checks. Called after platforms.apply (targets known)."""
     eps = {nid: n for nid, n in builder.nodes.items() if n.kind == "endpoint" and n.attrs.get("protocol") in PROTOCOLS}
     if not eps:
+        utility_process_roles(project, builder)
         return st
     recv = defaultdict(list)
     send = defaultdict(list)
@@ -2145,6 +2469,10 @@ def finalize(project, builder, st: dict, targets: list[str] | None) -> dict:
     for nid in recv:
         proto_recv[eps[nid].attrs["protocol"]].add(None)
     _process_roles(builder, eps, recv, send, ((project.options.get("config") or {}).get("platforms") or {}).get("processes"))
+    util = utility_process_roles(project, builder)
+    if util:
+        st = dict(st or {})
+        st["electron_utility"] = util
     # macOS counts only where some bridge module is implemented for it (a Flutter macos/ runner)
     used = {e.attrs.get("platform") for es in recv.values() for e in es}
     mobile = [p for p in (targets or []) if p in ("android", "ios") or (p == "macos" and p in used)]
