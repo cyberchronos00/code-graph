@@ -2,6 +2,10 @@ import strawberry
 import strawberry_django
 
 
+class IsAuthenticated:
+    pass
+
+
 def load_reviews() -> list[str]:
     return []
 
@@ -10,9 +14,18 @@ def load_reviews() -> list[str]:
 class ReviewQuery:
     recent_reviews: list[str] = strawberry.field(resolver=load_reviews)
 
-    @strawberry.field(name="topReview")
+    @strawberry.field(name="topReview", permission_classes=[IsAuthenticated])
     def best_review(self) -> str:
         return ""
+
+
+@strawberry.type
+class Review:
+    text: str
+
+    @strawberry.field
+    def headline(self) -> str:
+        return self.text
 
 
 @strawberry.type

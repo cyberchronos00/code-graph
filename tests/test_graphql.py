@@ -1,4 +1,4 @@
-"""GraphQL root fields as protocol endpoints (#34): cg_code_graph/graphql.py over tests/graphql_fixture (SDL files, an
+"""GraphQL fields as protocol endpoints (#34, #134): cg_code_graph/graphql.py over tests/graphql_fixture (SDL files, an
 Apollo resolver map, Apollo Client operations and a codegen hook, a Nest resolver, graphene / strawberry / ariadne
 schemas and Python gql clients)."""
 import json
@@ -41,7 +41,7 @@ def test_document_parser():
       query Q($id: ID!) @live { a: user(id: $id) { ...U ... on Admin { level } friends(first: 2) { id } } __typename }
       fragment U on User { name email __typename }
       mutation { save(input: {x: "}"}) { ok } }
-      type Query { me: User! list(first: Int = 1): [User!]! }
+      type Query { me: User! list(first: Int = 1): [User!]! old: String @deprecated(reason: "gone") }
       extend type Query { extra: Int }
       schema { query: Query mutation: Rw }
     """)
@@ -50,7 +50,8 @@ def test_document_parser():
     assert [f[0] for f in rf] == ["user", "__typename"]
     assert first_level(rf[0][1], d.frags) == ["name", "email", "level", "friends"]
     assert [f[0] for f in root_fields(d.ops[1]["sel"])] == ["save"]
-    assert set(d.types["Query"]) == {"me", "list", "extra"} and d.types["Query"]["list"]["type"] == "[User!]!"
+    assert set(d.types["Query"]) == {"me", "list", "extra", "old"} and d.types["Query"]["list"]["type"] == "[User!]!"
+    assert d.types["Query"]["old"]["deprecated"] is True
     assert d.schema == {"query": "Query", "mutation": "Rw"}
     assert camel("product_create") == "productCreate" and camel("top_rated_movies", "strawberry") == "topRatedMovies"
 
@@ -58,13 +59,15 @@ def test_document_parser():
 def test_schema_fields(graph):
     st, con, _ = graph
     g = st["graphql"]
-    assert g["graphql_files"] == 2 and g["schema_fields"] == 8
+    assert g["graphql_files"] == 4 and g["schema_fields"] == 9
     kind, a, _e = _node(con, Q + "books")
     assert kind == "endpoint" and a["protocol"] == "graphql" and a["root"] == "Query" and a["field"] == "books"
     assert a["type"] == "[Book!]!" and a["declared_in"] == "schema/library.graphql:10" and a["served"] == "schema"
     assert _node(con, Q + "stats")[1]["declared_in"] == "src/server/stats.graphql:2"     # extend type Query
-    assert _node(con, "endpoint:graphql:Book.author") == (None, None, None)              # object types: part 2
-    assert _node(con, Q + "stockLevel")[1]["declared_in"] == "py/inventory.py:5"          # ariadne gql("""...""")
+    kind, ba, _e = _node(con, "endpoint:graphql:Book.author")
+    assert kind == "endpoint" and ba["object_type"] and ba["type"] == "Author"
+    assert _node(con, Q + "oldPing")[1]["deprecated"] is True
+    assert _node(con, Q + "stockLevel")[1]["declared_in"].startswith("py/inventory.py:")   # ariadne gql("""...""")
 
 
 def test_js_resolver_map(graph):
@@ -72,6 +75,8 @@ def test_js_resolver_map(graph):
     assert set(_edges(con, "RECEIVED_BY", Q + "books")) == {"function:src/server/resolvers.ts#bookQueries.books"}  # spread
     assert set(_edges(con, "RECEIVED_BY", Q + "author")) == {"function:src/server/resolvers.ts#resolvers.Query.author"}
     assert set(_edges(con, "RECEIVED_BY", Q + "stats")) == {"function:src/server/resolvers.ts#statsResolver"}   # reference
+    assert "function:src/server/resolvers.ts#resolvers.Book.author" in _edges(
+        con, "RECEIVED_BY", "endpoint:graphql:Book.author")
     assert set(_edges(con, "RECEIVED_BY", M + "addBook")) == {"function:src/server/resolvers.ts#resolvers.Mutation.addBook"}
     sub = _edges(con, "RECEIVED_BY", S + "bookAdded")
     assert len(sub) == 1 and next(iter(sub.values()))[1]["how"] == "resolver map (subscribe)"
@@ -82,22 +87,39 @@ def test_js_resolver_map(graph):
 def test_operations(graph):
     _, con, _ = graph
     books = _edges(con, "SENDS_TO", Q + "books")
-    assert set(books) == {"function:src/web/Books.tsx#Books"}         # not refetchQueries / readQuery
+    assert {s for s in books if s.startswith("function:")} == {"function:src/web/Books.tsx#Books"}  # not refetchQueries / readQuery
     a = books["function:src/web/Books.tsx#Books"][1]
     assert (a["operation"], a["operation_kind"], a["library"]) == ("GetBooks", "query", "apollo")
     assert a["fields"] == ["id", "title", "author"]                      # ...BookParts expanded, __typename dropped
-    assert set(_edges(con, "SENDS_TO", M + "addBook")) == {"function:src/web/Books.tsx#AddBook"}   # alias created:
-    assert set(_edges(con, "SENDS_TO", S + "bookAdded")) == {"function:src/web/Books.tsx#LiveBooks"}  # inline gql
+    assert "function:src/web/Books.tsx#Books" in _edges(con, "SENDS_TO", "endpoint:graphql:Book.author")
+    assert "function:src/web/Books.tsx#Books" in _edges(con, "SENDS_TO", "endpoint:graphql:Author.name")
+    assert {s for s in _edges(con, "SENDS_TO", M + "addBook") if s.startswith("function:")} == {
+        "function:src/web/Books.tsx#AddBook"}   # alias created:
+    assert {s for s in _edges(con, "SENDS_TO", S + "bookAdded") if s.startswith("function:")} == {
+        "function:src/web/Books.tsx#LiveBooks"}  # inline gql
     assert _node(con, Q + "isLoggedIn") == (None, None, None)          # @client field
     # the codegen hook's callers send; the generated hook is a wrapper
-    assert set(_edges(con, "SENDS_TO", Q + "author")) == {"function:src/web/AuthorPage.tsx#AuthorPage"}
+    assert {s for s in _edges(con, "SENDS_TO", Q + "author") if s.startswith("function:")} == {
+        "function:src/web/AuthorPage.tsx#AuthorPage"}
     # a commented-out operation is not one
-    assert not _edges(con, "SENDS_TO", Q + "ping")
+    ping_senders = set(_edges(con, "SENDS_TO", Q + "ping"))
+    assert "function:src/web/queries.ts#OLD" not in ping_senders
+    # named operations become nodes, including a document with no hook call
+    assert _node(con, "operation:graphql:GetBooks")[0] == "operation"
+    assert _node(con, "operation:graphql:OrphanBooks")[0] == "operation"
+    assert "operation:graphql:GetBooks" in {r[0] for r in con.execute(
+        "select src from edges where kind='SENDS_TO' and dst=?", (Q + "books",))}
+    # hand-written wrapper over a codegen hook: the page is a sender
+    assert "function:src/web/ShopLimits.tsx#ShopLimitsPage" in _edges(con, "SENDS_TO", Q + "ping")
+    assert "function:src/web/ShopLimits.tsx#useShopLimitsQuery" in _edges(con, "SENDS_TO", Q + "ping")
 
 
 def test_python_resolvers(graph):
     _, con, _ = graph
     assert set(_edges(con, "RECEIVED_BY", Q + "allItems")) == {"method:py.catalog.ItemQueries.resolve_all_items"}
+    assert "login_required" in (_node(con, Q + "allItems")[1].get("guards") or [])
+    assert set(_edges(con, "RECEIVED_BY", "endpoint:graphql:Item.name")) == {"method:py.catalog.Item.resolve_name"}
+    assert _node(con, "endpoint:graphql:Item.legacyCode")[1].get("deprecated") is True
     create = _edges(con, "RECEIVED_BY", M + "createItem")
     assert set(create) == {"method:py.catalog.CreateItem.perform_mutation"} and create[
         "method:py.catalog.CreateItem.perform_mutation"][0] == "resolved"
@@ -109,6 +131,8 @@ def test_python_resolvers(graph):
     assert _node(con, "endpoint:graphql:Query.id") == (None, None, None)   # Item is no root type
     # strawberry: @strawberry.field(name=..), strawberry.field(resolver=fn), @strawberry.mutation
     assert set(_edges(con, "RECEIVED_BY", Q + "topReview")) == {"method:py.reviews.ReviewQuery.best_review"}
+    assert "IsAuthenticated" in (_node(con, Q + "topReview")[1].get("guards") or [])
+    assert set(_edges(con, "RECEIVED_BY", "endpoint:graphql:Review.headline")) == {"method:py.reviews.Review.headline"}
     assert set(_edges(con, "RECEIVED_BY", Q + "recentReviews")) == {"function:py.reviews.load_reviews"}
     assert set(_edges(con, "RECEIVED_BY", M + "postReview")) == {"method:py.reviews.ReviewMutation.post_review"}
     # strawberry_django.field() and plain annotations: served by the default resolver
@@ -116,13 +140,17 @@ def test_python_resolvers(graph):
     # ariadne: @query.field("..") and mutation.set_field("..", fn)
     assert set(_edges(con, "RECEIVED_BY", Q + "stockLevel")) == {"function:py.inventory.resolve_stock_level"}
     assert set(_edges(con, "RECEIVED_BY", M + "restock")) == {"function:py.inventory.resolve_restock"}
+    assert set(_edges(con, "RECEIVED_BY", "endpoint:graphql:Stock.level")) == {
+        "function:py.inventory.resolve_stock_level_field"}
 
 
 def test_python_clients(graph):
     st, con, _ = graph
-    assert set(_edges(con, "SENDS_TO", Q + "stockLevel")) == {"function:py.client.current_stock"}
+    assert {s for s in _edges(con, "SENDS_TO", Q + "stockLevel") if s.startswith("function:")} == {
+        "function:py.client.current_stock"}
     tc = _edges(con, "TEST_CALLS", M + "createItem")             # QUERY constants posted by a test
-    assert set(tc) == {"function:py.tests.catalog_checks.test_create_item"}
+    assert "function:py.tests.catalog_checks.test_create_item" in tc
+    assert "operation:graphql:CreateItem" in tc                  # named operation in the test document
     assert tc["function:py.tests.catalog_checks.test_create_item"][1]["orig"] == "SENDS_TO"
     # `query = """..."""` assigned in two tests: each test posts its own; a `query` parameter is none of them
     assert set(_edges(con, "TEST_CALLS", Q + "allItems")) == {"function:py.tests.catalog_checks.test_local_query_a"}
@@ -136,13 +164,20 @@ def test_nest_twin_and_view(graph):
     recv = _edges(con, "RECEIVED_BY", Q + "shelves")
     assert set(recv) == {"method:src/nest/shelf.resolver.ts#ShelfResolver.shelves"}
     assert _node(con, Q + "shelves")[2] is None              # the route stays the entry point
+    nest_author = _edges(con, "RECEIVED_BY", "endpoint:graphql:Book.author")
+    assert "method:src/nest/shelf.resolver.ts#BookResolver.author" in nest_author
     from cg_code_graph.protocols.view import collect
     ep = collect(GraphStore(db))
     assert Q + "shelves" not in ep                          # shown as the route
     r = ep["route:GRAPHQL Query.shelves"]
-    assert r["protocol"] == "graphql" and r["linked"] and [s["fn"] for s in r["senders"]] == ["function:src/web/shelves.ts#fetchShelves"]
-    assert "unguarded" in r["checks"]
+    assert r["protocol"] == "graphql" and r["linked"] and "function:src/web/shelves.ts#fetchShelves" in [
+        s["fn"] for s in r["senders"]]
+    assert "unguarded" not in r["checks"]                   # @UseGuards(AuthGuard)
+    assert "AuthGuard" in (r["guards"] or [])
     assert ep[Q + "retired"]["checks"] == ["no_receiver"]   # no schema declares it
-    assert ep[Q + "books"]["linked"] and not ep[Q + "books"]["checks"]
-    assert ep[Q + "ping"]["side"] == "receive" and not ep[Q + "ping"]["checks"]      # declared, unsent: no no_sender
-    assert ep[M + "createItem"]["checks"] == ["test_sender_only"]
+    assert ep[Q + "books"]["linked"] and "unguarded" in ep[Q + "books"]["checks"]
+    assert "unguarded" not in ep[Q + "allItems"]["checks"]
+    assert ep[Q + "oldPing"]["attrs"]["deprecated"] and "deprecated_in_use" in ep[Q + "oldPing"]["checks"]
+    ping_checks = ep[Q + "ping"]["checks"]
+    assert "no_sender" not in ping_checks                   # RefreshLimits / wrapper now send ping
+    assert "test_sender_only" in ep[M + "createItem"]["checks"]

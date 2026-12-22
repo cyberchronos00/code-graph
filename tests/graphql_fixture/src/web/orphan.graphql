@@ -1,0 +1,6 @@
+query OrphanBooks {
+  books {
+    id
+    title
+  }
+}

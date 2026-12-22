@@ -1,0 +1,7 @@
+query GetBook($id: ID!) {
+  book(id: $id) {
+    id
+    title
+    author { name }
+  }
+}

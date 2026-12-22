@@ -12,7 +12,7 @@ Reads the extractor's decorator facts (extractor/fw.mjs) and adds:
               RouterModule.register([{path, module, children}]); route attrs: guards/interceptors/pipes/filters
               (@UseGuards ... and global useGlobalGuards / APP_GUARD), body DTO + fields (@Body() dto: Dto), query
               fields, custom decorators; USES_MIDDLEWARE -> guard canActivate / interceptor intercept / pipe transform
-  GraphQL     @Resolver + @Query/@Mutation/@Subscription (from @nestjs/graphql) -> route `GRAPHQL <Type>.<field>`
+  GraphQL     @Resolver + @Query/@Mutation/@Subscription/@ResolveField (from @nestjs/graphql) -> route `GRAPHQL <Type>.<field>`
   entries     @Cron/@Interval/@Timeout -> schedule (scheduled); Bull/BullMQ @Processor(+@Process / WorkerHost.process)
               -> job (queue_job), producers @InjectQueue('q') + this.q.add('name') -> DISPATCHES; @OnEvent -> listener,
               EventEmitter2.emit('evt') -> DISPATCHES; @MessagePattern/@EventPattern and @WebSocketGateway +
@@ -575,17 +575,47 @@ class NestPlugin(FrameworkPlugin):
                                 st["routes"] += 1
 
     def _graphql(self, c, st):
+        rd = _decos(c).get("Resolver") or {}
+        parent = None
+        for a in rd.get("args") or []:
+            parent = parent or sval(a) or (a.get("ref") if isinstance(a, dict) else None)
+            if isinstance(a, dict) and a.get("call"):
+                inner = (a.get("args") or [None])
+                # @Resolver(() => Book): the extractor may record the arrow body as a ref
+                parent = parent or (inner[0].get("ref") if inner and isinstance(inner[0], dict) else None)
+            if isinstance(a, dict) and (a.get("ref") or a.get("name")):
+                parent = parent or a.get("ref") or a.get("name")
+        if parent:
+            parent = str(parent).split(".")[-1].replace("()", "").strip()
+        if (not parent or parent in ("ResolveField", "Resolver")) and c.get("file"):
+            try:
+                text = (self.project.root / c["file"]).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = ""
+            line = c.get("line") or 1
+            lines = text.splitlines()
+            window = "\n".join(lines[max(0, line - 6):line + 1])
+            m = re.search(r"@Resolver\s*\(\s*(?:\(\)\s*=>\s*)?['\"]?([A-Za-z_]\w*)", window)
+            if m and m.group(1) not in ("Query", "Mutation", "Subscription"):
+                parent = m.group(1)
+        cguards = [nm for r, nm, _ in self._enhancer_refs(c.get("decorators") or []) if r == "UseGuards"]
         for m in c.get("methods") or []:
             md = _decos(m)
+            mguards = [nm for r, nm, _ in self._enhancer_refs(m.get("decorators") or []) if r == "UseGuards"]
+            guards = list(dict.fromkeys(cguards + mguards))
             for n in ("Query", "Mutation", "Subscription", "ResolveField"):
                 d = md.get(n)
                 if not d or not (d.get("mod") or "").startswith("@nestjs/graphql") or not m.get("id"):
                     continue
                 a = d.get("args") or []
                 name = next((sval(obj(x).get("name")) for x in a if sval(obj(x).get("name"))), None) or (sval(a[0]) if a and sval(a[0]) else m["name"])
-                key = f"GRAPHQL {n}.{name}"
+                owner = parent if n == "ResolveField" and parent else n
+                key = f"GRAPHQL {owner}.{name}"
+                attrs = {"graphql": n, "field": name, "framework": "nest", "resolver": c.get("name"), "guards": guards}
+                if n == "ResolveField":
+                    attrs["parent"] = owner
                 rid = self.b.add_node("route", key, name=key, file=c["file"], line=d.get("line") or m["line"], module=module_of(c["file"]), lang="ts",
-                                      entry_kind="http_route", attrs={"graphql": n, "field": name, "framework": "nest", "resolver": c.get("name")})
+                                      entry_kind="http_route", attrs=attrs)
                 self.b.add_edge(rid, m["id"], "ROUTES_TO", file=c["file"], line=d.get("line") or m["line"], confidence="exact")
                 st["graphql_ops"] += 1
 

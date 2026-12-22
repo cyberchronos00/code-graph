@@ -1,0 +1,2 @@
+{ "name": "fixture-graphql-part2", "private": true,
+  "dependencies": { "type-graphql": "^2.0.0", "@pothos/core": "^4.0.0", "graphql": "^16.9.0" } }

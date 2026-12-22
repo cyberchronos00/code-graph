@@ -1,0 +1,1 @@
+{ "name": "gql-link-server", "private": true, "dependencies": { "graphql": "^16.9.0", "@apollo/server": "^4.11.0" } }

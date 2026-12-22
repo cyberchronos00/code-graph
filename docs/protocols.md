@@ -77,7 +77,8 @@ A side is judged only when the graph has some endpoint of that protocol on the o
 | `ambiguous` | several receivers matched equally |
 | `schema_mismatch` | both sides name a message type, and they differ (no extractor records types yet) |
 | `no_consumer` | jobs are sent to a queue, workers of that framework run, none consumes it |
-| `unguarded` | an outside-reachable receiver with no auth guard (HTTP / WS / GraphQL routes, server Socket.IO). Nest message handlers record `@UseGuards` and `APP_GUARD`; `app.useGlobalGuards()` is HTTP only |
+| `unguarded` | an outside-reachable receiver with no auth guard (HTTP / WS / GraphQL routes, server Socket.IO). Nest message handlers record `@UseGuards` and `APP_GUARD`; `app.useGlobalGuards()` is HTTP only. GraphQL resolvers record Nest `@UseGuards`, graphene permission decorators, strawberry `permission_classes`, Spring `@PreAuthorize` / `@Secured`, Lighthouse `@guard` / `@can` |
+| `deprecated_in_use` | a GraphQL field marked `@deprecated` (SDL) or with a code-first `deprecationReason` / `deprecation_reason` that a client still requests |
 | `external` | `.cg.yaml`, a third-party HTTP origin, a framework signal (`post_save`, …), or a bridge module outside the repo |
 
 Bridge checks stay in [Web / native bridges](bridges.md): `missing_on`, `unregistered`, plus
@@ -237,7 +238,7 @@ Worker processes come from Procfile, compose, systemd, supervisor and scripts (`
 | thrift | `endpoint:thrift:<stem>.<Service>/<method>` | same, including `extends` | `.thrift` service ↔ `Svc.Client` / `Processor` | Java sources (heuristic plugin; Thrift receivers are not linked yet) |
 | trpc | `endpoint:trpc:<dotted.path>` | exact path | `createTRPCRouter` procedure ↔ `x.post.create.useQuery` | `lazy()` routers |
 | jsonrpc | `endpoint:jsonrpc:<method>` | exact | `addMethod("x")` / `@method` ↔ `.request("x")` | MCP (its own endpoints); LSP methods |
-| graphql | `endpoint:graphql:<Root>.<field>` | exact | SDL or graphene / strawberry / ariadne / Nest ↔ Apollo `useQuery` | object-type fields; `.graphql` ops with no hook; Lighthouse, Rust, Spring, Apollo mobile |
+| graphql | `endpoint:graphql:<Type>.<field>` | exact | SDL or graphene / strawberry / ariadne / Nest / Lighthouse / async-graphql / juniper / Spring / DGS / TypeGraphQL / Pothos ↔ Apollo `useQuery`, codegen hooks, Apollo Kotlin / iOS, graphql_flutter / Ferry | federation `_entities`; a nested selection whose parent type is unknown |
 | job | `endpoint:job:<fw>:<name>` | task name | Celery `send_task("billing.charge")` ↔ `@app.task(name=)`; also RQ, Dramatiq, Huey, arq, Bull, graphile-worker, Agenda, Bee-Queue, Laravel, Messenger, apalis, Spring JMS | worker CLIs and Kubernetes manifests outside the repo |
 | queue | `endpoint:queue:<fw>/<name>` | queue name | enqueue ↔ `celery -Q` / `queue:work` / `messenger:consume` / `huey_consumer` / `arq` / `graphile-worker` | |
 | kafka | `kafka:<topic>` | glob | `producer.send({topic})` ↔ `subscribe` | SQS, SNS, Pub/Sub, Service Bus, STOMP, ZeroMQ, JetStream |
@@ -252,6 +253,25 @@ A repository wrapper that rewrites the topic is skipped. Kotlin (Spring listener
 kafka-clients, RabbitMQ) and Rust (lapin, rdkafka, async-nats) use the same ids. `cg link` joins
 them across repos.
 
+## GraphQL
+
+Root fields stay `endpoint:graphql:<Query|Mutation|Subscription>.<field>`. Object-type fields are
+`endpoint:graphql:<Type>.<field>` (`Book.author`). Resolvers come from JS / TS maps
+(`{ Book: { author } }`), graphene `resolve_<field>` on a non-root `ObjectType`, strawberry
+fields on a non-root `@strawberry.type`, Ariadne `ObjectType("Book").field("author")`, Nest
+`@ResolveField` on `@Resolver(() => Book)`, Lighthouse, async-graphql / juniper, Spring for
+GraphQL / Netflix DGS, TypeGraphQL and Pothos.
+
+A named operation is `operation:graphql:<Name>`. The node `SENDS_TO` every root field and
+object-type field the operation requests, including nested selections (`book { author { name } }`)
+when the schema maps the parent field to that type. Operations that live only in a `.graphql` /
+`.gql` document still get a node. Callers of a hand-written hook that wraps a codegen hook or
+`useQuery(DOC)` send the same fields as the inner hook.
+
+Clients also include Apollo Kotlin / Apollo iOS generated operations and graphql_flutter / Ferry.
+`cg protocols` flags `unguarded` when a resolver records no auth guard, and `deprecated_in_use`
+when a `@deprecated` field still has a client request.
+
 ## Not covered yet
 
 - Guards on Bull processors are not copied onto the adapted `job` node, so `unguarded` is not
@@ -260,4 +280,4 @@ them across repos.
 - Broker and host nodes are not attached to endpoints yet.
 - Go has a language plugin ([Go](go.md)); gRPC, sockets, and brokers are not modelled yet. Java has a heuristic plugin; RPC shapes still add no
   edges.
-- GraphQL: code-first schemas (TypeGraphQL, Pothos), `@deprecated` and field guards.
+- GraphQL: a nested selection is linked only when the schema maps the parent field to an object type. Federation `_entities` / `_service` stay undeclared unless the schema lists them.

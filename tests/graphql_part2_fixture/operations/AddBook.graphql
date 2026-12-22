@@ -1,0 +1,5 @@
+mutation AddBook($title: String!) {
+  addBook(title: $title) {
+    id
+  }
+}

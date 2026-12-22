@@ -26,6 +26,7 @@ a single backend graph does not call every route `no_sender`):
   unguarded        a receiver reachable from outside (http / ws / graphql routes, Socket.IO handlers, ...) with no
                    auth guard recorded (the same classification as `cg routes --unguarded`, including an
                    unconditional Laravel inline check)
+  deprecated_in_use  a GraphQL field marked `@deprecated` (or a code-first deprecation reason) that a client still requests
   external         declared external in .cg.yaml (protocols.external: ["kafka:audit.*"]), a third-party HTTP origin,
                    or a bridge module implemented outside the repo
 Bridge endpoints (Capacitor, React Native, Flutter, Electron, Tauri) keep the checks cg_code_graph/bridges.py computed.
@@ -121,13 +122,16 @@ def _load(st):
     # route (its guards); the twin's senders and matches move to the route, its RECEIVED_BY repeats the ROUTES_TO
     twin = {}
     for nid, n in nodes.items():
-        if n["kind"] == "route" and n["protocol"] == "graphql" and n["attrs"].get("graphql") in ("Query", "Mutation", "Subscription"):
-            t = f"endpoint:graphql:{n['attrs']['graphql']}.{n['attrs'].get('field')}"
+        if n["kind"] == "route" and n["protocol"] == "graphql" and (
+                n["attrs"].get("graphql") in ("Query", "Mutation", "Subscription")
+                or n["attrs"].get("parent") or n["attrs"].get("graphql") == "ResolveField"):
+            owner = n["attrs"].get("parent") or n["attrs"].get("graphql")
+            t = f"endpoint:graphql:{owner}.{n['attrs'].get('field')}"
             if t in nodes:
                 twin[t] = nid
     if twin:
         for t, nid in twin.items():
-            for k in ("served", "declared_in", "type"):
+            for k in ("served", "declared_in", "type", "deprecated", "deprecation_reason", "guards"):
                 if nodes[t]["attrs"].get(k) is not None:
                     nodes[nid]["attrs"].setdefault(k, nodes[t]["attrs"][k])
             del nodes[t]
@@ -273,6 +277,8 @@ def collect(st) -> dict:
             if ss and rs and not (ss & rs):
                 ck.append("schema_mismatch")
                 n["schemas"] = {"sent": sorted(ss), "received": sorted(rs)}
+            if n["protocol"] == "graphql" and a.get("deprecated") and (n["senders"] or n["test_senders"]):
+                ck.append("deprecated_in_use")
         # guards: routes as in `cg routes`, generic receivers from attrs.guards
         if n["kind"] == "route" or (n["kind"] in ("endpoint", "message") and "guards" in a):
             if n["kind"] == "route":

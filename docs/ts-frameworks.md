@@ -22,7 +22,7 @@ Detect: `@nestjs/core` or `@nestjs/common`, or `nest-cli.json`.
 | DTOs | `@Body() dto: CreateXDto` / `@Query() q: XQueryDto` → `attrs.body_dto` / `body_fields`, `query_dto` / `query_fields` (`?` marks optional) |
 | enhancers | `@UseGuards` / interceptors / pipes / filters, `APP_GUARD`, `useGlobalGuards` → `attrs.guards` and USES_MIDDLEWARE |
 | DI | constructor and `@Inject()`. Providers: class, `useClass`, `useExisting`, `useFactory` (the class it constructs), `useValue`, `ClientsModule.register`. INJECTS, CALLS `via: nest-di`, BOUND_TO from an abstract token to the provider. Library tokens (`ConfigService`, `JwtService`) are external |
-| GraphQL | `@Resolver` + `@Query` / `@Mutation` / `@Subscription` / `@ResolveField` → `route:GRAPHQL Query.<name>` |
+| GraphQL | `@Resolver` + `@Query` / `@Mutation` / `@Subscription` → `route:GRAPHQL Query.<name>`; `@ResolveField` on `@Resolver(() => Book)` → `route:GRAPHQL Book.<name>`. `@UseGuards` is copied onto the route |
 | other entries | `@Cron` / `@Interval` / `@Timeout` → `schedule:`; BullMQ `@Processor` + `WorkerHost.process`, Bull `@Process(name)` → `job:<queue>`; `@OnEvent` (string, array, or `{name}`, including a project decorator of that name) → `listener:` with `event:<name>`; `@MessagePattern` / `@EventPattern`, `@SubscribeMessage` (gateway namespace), `@GrpcMethod` → `message:<transport>:<pattern>`; nest-commander `@Command({name})` → `command:nest:<name>` (operator-only) |
 | producers | `queue.add` on `@InjectQueue`, `EventEmitter2.emit`, `ClientProxy.send` / `emit` → DISPATCHES. An outgoing `message:` node when the handler lives in another service |
 | data | TypeORM / MikroORM / sequelize / Mongoose → MAPS_TO_TABLE. Prisma, Drizzle, Kysely, knex → READS_TABLE / WRITES_TABLE |
