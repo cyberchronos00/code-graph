@@ -9,6 +9,7 @@ commands, output and the graph schema; such changes are listed under **Changed**
 ## [Unreleased]
 
 ### Added
+- Dispatch part 4 (#232): Dart, PHP and Python type call chains, chain-initialised locals, and generic substitution the way Swift and Kotlin already did (#109). Dart `Box<Engine>().get().run()` and `SubClass.helper()` (inherited static). PHP `@return static` / `@return $this`, `@template T`, `@param class-string<T>`, and `$this->engine()->run()`. Python `Generic[T]` / `TypeVar` and `-> Self`. Swift types `[Engine].first?.run()` and `map` / `flatMap` / `compactMap` results, including `$0` inside those closures. An unbound type argument does not bind the next call. See [Python](docs/python.md), [PHP](docs/php.md), [Swift](docs/swift.md).
 - `cg parity --structure` pairs UI state types by shape when names differ (#228): computed properties count at a lower weight than stored ones; `is` / `show` / `should` / `has` / `can` prefixes fold; one nested local sub-state is flattened. Once one of a screen's State / Action / Effect (or Event) trio is paired, the remaining sibling roles pair when unambiguous. Unrelated types that only share generic fields such as `id` or `title` stay unmatched. See [parity.md](docs/parity.md).
 
 ## [0.43.0] - 2026-12-22

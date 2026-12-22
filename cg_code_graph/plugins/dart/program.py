@@ -598,12 +598,61 @@ class DartProgram:
                         return self.infer(ini["v"], Ctx(self, v.lib, ct, v.cls))
         return None
 
-    def func_ret(self, f: DFunc, depth=0):
+    def _tps(self, c: DClass | None) -> list[str]:
+        return list((c.raw.get("tps") or []) if c is not None else [])
+
+    def _args_as(self, recv, owner: DClass | None) -> list[str]:
+        """Generic arguments of `owner` as seen on receiver `recv` (`Box<Engine>` or a subclass of it)."""
+        if owner is None or not recv or recv[0] != "inst" or recv[1] is None:
+            return []
+        rc, rargs = recv[1], list(recv[2] or []) if len(recv) > 2 else []
+        if rc is owner:
+            return rargs
+        for rel, txt in rc.supers:
+            base, sargs, _ = split_type(txt)
+            sc = self.resolve_class(rc.lib, base)
+            if sc is owner:
+                return sargs
+            if sc is not None:
+                got = self._args_as(("inst", sc, sargs), owner)
+                if got:
+                    return got
+        return []
+
+    def _subst(self, t, owner: DClass | None, recv):
+        """A declared type read on a receiver: a type parameter of `owner` is the receiver's argument
+        (`Box<Engine>.get()` with `T get()` is an Engine)."""
+        if not t:
+            return t
+        if t[0] == "fut":
+            inner = self._subst(t[1], owner, recv)
+            return ("fut", inner) if inner else t
+        name = None
+        if t[0] == "einst":
+            name = (t[1] or "").split(".")[-1]
+        elif t[0] == "inst" and t[1] is None:
+            name = None
+        tps = self._tps(owner)
+        if name and name in tps:
+            args = self._args_as(recv, owner)
+            i = tps.index(name)
+            if i < len(args) and args[i]:
+                return self.type_of_text(args[i], owner.lib)
+            return None
+        # declared `T` that type_of_text could not resolve (no class named T)
+        if t[0] == "einst" and owner is not None and name in tps:
+            return None
+        return t
+
+    def func_ret(self, f: DFunc, depth=0, recv=None):
         if f.kind == "ctor":
-            return ("inst", f.cls, [])
+            args = []
+            if recv and recv[0] == "inst" and len(recv) > 2:
+                args = recv[2] or []
+            return ("inst", f.cls, args)
         if f.raw.get("ret"):
             t = self.type_of_text(f.raw["ret"], f.lib)
-            return t
+            return self._subst(t, f.cls, recv) if recv is not None else t
         if depth < 3:
             for x in f.facts:
                 if x["ft"] == "return":
@@ -616,6 +665,7 @@ class DartProgram:
                     finally:
                         self._infer_stack.discard(key)
                     if t:
+                        t = self._subst(t, f.cls, recv) if recv is not None else t
                         return ("fut", t) if f.raw.get("async") else t
         return None
 
@@ -646,10 +696,12 @@ class DartProgram:
             tt = self.infer(r["t"], ctx, depth + 1)
             return self.member_type(tt, r["n"])
         if k == "call":
+            recv = self.infer(r["t"], ctx, depth + 1) if r.get("t") is not None else (
+                ("inst", ctx.cls, []) if ctx.cls and r.get("n") else None)
             for tgt, conf, via in self.resolve_call(r, ctx):
                 if isinstance(tgt, DClass):
-                    return ("inst", tgt, [])
-                t = self.func_ret(tgt)
+                    return ("inst", tgt, r.get("ta") or [])
+                t = self.func_ret(tgt, recv=recv)
                 if t:
                     return t
             if r.get("t") is None and r.get("n"):
@@ -736,9 +788,10 @@ class DartProgram:
         if ctx.cls:
             m, _ = self.find_member(ctx.cls, name)
             if isinstance(m, DVar):
-                return self.var_type(m)
+                return self._subst(self.var_type(m), m.cls, ("inst", ctx.cls, []) if ctx.cls else None)
             if isinstance(m, DFunc):
-                return self.func_ret(m) if m.kind == "getter" else ("func", m)
+                recv = ("inst", ctx.cls, []) if ctx.cls else None
+                return self.func_ret(m, recv=recv) if m.kind == "getter" else ("func", m)
             if name == "widget" and ctx.cls:
                 w = self.state_widget(ctx.cls)
                 if w:
@@ -764,9 +817,9 @@ class DartProgram:
         if tt[0] == "inst" and tt[1] is not None:
             m, _ = self.find_member(tt[1], name)
             if isinstance(m, DVar):
-                return self.var_type(m)
+                return self._subst(self.var_type(m), m.cls, tt)
             if isinstance(m, DFunc):
-                return self.func_ret(m) if m.kind == "getter" else ("bound", m)
+                return self.func_ret(m, recv=tt) if m.kind == "getter" else ("bound", m)
             return None
         if tt[0] == "type":
             c = tt[1]

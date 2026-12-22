@@ -51,9 +51,11 @@ MCP `coverage(json_output=true)` adds `python_source_roots`.
 |---|---|---|
 | parser | stdlib `ast` of the running interpreter. Coverage calls this parser `exact` | parsed, or listed by `cg coverage --details` |
 | imports | relative imports, `__init__` re-exports, aliases, function-local imports | `exact` / `resolved` |
-| calls | `self` / `cls` with MRO, annotations, constructor results, `super()`, a few container generics | `resolved` |
+| calls | `self` / `cls` with MRO, annotations, constructor results, `super()`, a few container generics, `Generic[T]` / `TypeVar` substitution (`Box[Engine]().get()` with `def get(self) -> T` is an `Engine`), and `-> Self` as the receiver's class | `resolved` |
 | fallback | the one method of that name in the project | `heuristic` |
 | wrappers | `sync_to_async(f)(...)` and the same shape | a call to `f` |
+
+A call chain uses each step's declared return type (`shop.engine().run()`, `e = shop.engine(); e.run()`). `Box[Engine]().get().run()` and a local annotated `Box[Engine]` substitute `T`. `Sub().clone()` on `def clone(self) -> Self` is a `Sub`. An unparameterized `Box().get()` leaves `T` unknown, so a following `run()` does not bind.
 
 These stay unresolved or heuristic: untyped parameters, `**kwargs`, decorators that change the signature, `getattr(obj, name)`, and a table filled in a loop or in another function.
 A decorator registration or `registry[key] = fn` whose caller is outside the graph is a blind spot (`python_decorator_registration`, `python_registry_assignment`).

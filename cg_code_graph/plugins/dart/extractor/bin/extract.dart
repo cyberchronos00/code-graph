@@ -547,6 +547,8 @@ Map<String, dynamic> fileFacts(String rel, String content) {
           if (decl.extendsClause != null) 'extends': decl.extendsClause!.superclass.toSource(),
           'with': types(decl.withClause?.mixinTypes),
           'implements': types(decl.implementsClause?.interfaces),
+          if (decl.typeParameters != null)
+            'tps': [for (final p in decl.typeParameters!.typeParameters) p.name.lexeme],
         });
         members = bodyMembers(decl.body);
         final np = decl.namePart;
@@ -590,6 +592,8 @@ Map<String, dynamic> fileFacts(String rel, String content) {
           'name': decl.name.lexeme,
           'on': types(decl.onClause?.superclassConstraints),
           'implements': types(decl.implementsClause?.interfaces),
+          if (decl.typeParameters != null)
+            'tps': [for (final p in decl.typeParameters!.typeParameters) p.name.lexeme],
         });
         members = decl.members.toList();
       } else if (decl is EnumDeclaration) {

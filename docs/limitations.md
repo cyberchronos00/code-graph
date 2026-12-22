@@ -5,12 +5,13 @@ Language gaps are on the language pages, linked at the end.
 
 ## Types and dispatch
 
-- Types are flow-insensitive: one type set per variable per function. PHP generics are outside the current scope.
+- Types are flow-insensitive: one type set per variable per function.
 - An unresolvable receiver falls back to a unique method name (`heuristic`, with a stoplist).
 - A Builder passed as a generic `Builder` parameter loses its model.
 - A trait, interface, generic, or virtual call reaches every implementation or override in the graph.
 - The walk narrows to the receiver's class only where that type is known: the TypeScript checker, a Python inferred instance, or a Kotlin / Swift / Dart / PHP typed value.
-- Generic substitution such as `Repo[B]().get()` returning `T` stays unresolved.
+- Generic substitution uses a known type argument: Dart `Box<Engine>().get()`, Python `Box[Engine]().get()`, PHP `@template T` with `@var Box<Engine>` / `class-string<T>` / a constructor `@param T`, and Swift / Kotlin `Garage<Engine>.get()`. An unbound parameter leaves the next call untyped. PHP substitution is docblock-only.
+- Dart types `shop.engine().run()` and a local from that chain, and `SubClass.helper()` reaches an inherited static method. Swift types `[Engine].first?.run()` and `items.map { $0.engine() }.first?.run()` when the closure body is a simple call on `$0` or a named parameter.
 - A callback passed as a JSX attribute is a reference from the JSX site. It stays unlinked from the component's prop, so a shared component does not become a hub of every call site.
 
 ## Gate scenarios

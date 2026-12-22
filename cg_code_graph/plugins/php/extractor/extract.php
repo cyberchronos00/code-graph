@@ -63,20 +63,68 @@ function typeList($t, ?\PhpParser\NameContext $nc = null): array {
     return [];
 }
 
-/** Resolve a docblock type string like "?Collection<int, Product>|Foo[]" into class names. */
+/** Split a docblock type on top-level `|` / `&` (commas inside `<...>` stay). */
+function docParts(string $s, string $sep = '|&'): array {
+    $out = []; $depth = 0; $cur = '';
+    $n = strlen($s);
+    for ($i = 0; $i < $n; $i++) {
+        $ch = $s[$i];
+        if ($ch === '<' || $ch === '(') $depth++;
+        elseif ($ch === '>' || $ch === ')') $depth = max(0, $depth - 1);
+        if ($depth === 0 && str_contains($sep, $ch)) {
+            if (trim($cur) !== '') $out[] = trim($cur);
+            $cur = '';
+        } else {
+            $cur .= $ch;
+        }
+    }
+    if (trim($cur) !== '') $out[] = trim($cur);
+    return $out;
+}
+
+/** `@template T` / `@template T of Foo` names in a docblock. */
+function docTemplates(?string $doc): array {
+    if (!$doc) return [];
+    preg_match_all('/@template\s+([A-Za-z_][A-Za-z0-9_]*)/', $doc, $mm);
+    return array_values(array_unique($mm[1]));
+}
+
+/** Resolve a docblock type string like "?Collection<int, Product>|Foo[]" into class names.
+ *  Generic arguments are kept (`Box<Engine>`), as are `$this` / `static` / `self`, template names (`T`)
+ *  and `class-string<T>` (#232). */
 function docTypes(string $s, \PhpParser\NameContext $nc): array {
     $out = [];
-    $s = preg_replace('/<.*>/', '', $s);
-    foreach (preg_split('/[|&]/', $s) as $part) {
+    foreach (docParts($s) as $part) {
         $part = trim($part, " ?()");
         $part = preg_replace('/\[\]$/', '', $part);
-        if ($part === '' || !preg_match('/^\\\\?[A-Za-z_][A-Za-z0-9_\\\\]*$/', $part)) continue;
-        $lower = strtolower($part);
-        if (in_array($lower, ['int','string','bool','float','array','mixed','void','null','callable','iterable','object','false','true','self','static','$this','never','resource','list','non-empty-string','positive-int','class-string'], true)) {
-            if (in_array($lower, ['self','static','$this'], true)) $out[] = $lower;
+        if ($part === '') continue;
+        if (strcasecmp($part, '$this') === 0) { $out[] = '$this'; continue; }
+        $head = $part; $inner = null;
+        if (preg_match('/^([^<]+)<(.*)>$/s', $part, $m)) {
+            $head = trim($m[1]);
+            $inner = $m[2];
+        }
+        $lower = strtolower($head);
+        if (in_array($lower, ['self','static'], true)) { $out[] = $lower; continue; }
+        if ($lower === 'class-string') {
+            $arg = $inner !== null ? (docTypes($inner, $nc)[0] ?? trim($inner)) : '';
+            $out[] = $arg !== '' ? "class-string<$arg>" : 'class-string';
             continue;
         }
-        $out[] = ltrim($nc->getResolvedClassName(new Node\Name($part))->toString(), '\\');
+        if (in_array($lower, ['int','string','bool','float','array','mixed','void','null','callable','iterable','object','false','true','never','resource','list','non-empty-string','positive-int'], true)) {
+            continue;
+        }
+        if (!preg_match('/^\\\\?[A-Za-z_][A-Za-z0-9_\\\\]*$/', $head)) continue;
+        $resolved = ltrim($nc->getResolvedClassName(new Node\Name($head))->toString(), '\\');
+        if ($inner !== null && trim($inner) !== '') {
+            $args = [];
+            foreach (docParts($inner, ',') as $a) {
+                $dt = docTypes($a, $nc);
+                $args[] = $dt[0] ?? trim($a, " ?");
+            }
+            $resolved .= '<' . implode(',', $args) . '>';
+        }
+        $out[] = $resolved;
     }
     return $out;
 }
@@ -363,6 +411,7 @@ function funcLike($fn, Ctx $c, \PhpParser\NameContext $nc, ?string $doc): array 
     if ($doc && preg_match('/@return\s+(\S+)/', $doc, $m)) {
         $returns = array_values(array_unique(array_merge($returns, docTypes($m[1], $nc))));
     }
+    $templates = docTemplates($doc);
     if (isset($fn->stmts) && $fn->stmts !== null) walk($fn->stmts, $c, $nc);
     if ($fn instanceof Expr\ArrowFunction) walk($fn->expr, $c, $nc);
     $skel = (isset($fn->stmts) && $fn->stmts !== null) ? skelStmts($fn->stmts, $c) : [];
@@ -380,7 +429,8 @@ function funcLike($fn, Ctx $c, \PhpParser\NameContext $nc, ?string $doc): array 
         walk($fn->attrGroups, $c, $nc);
         for ($i = $lo; $i < count($c->facts); $i++) $c->facts[$i]['attr'] = true;
     }
-    return ['params' => $params, 'returns' => $returns, 'returns_nullable' => $nullable, 'facts' => $c->facts, 'skel' => $skel];
+    return ['params' => $params, 'returns' => $returns, 'returns_nullable' => $nullable, 'facts' => $c->facts, 'skel' => $skel,
+            'templates' => $templates];
 }
 
 function classLike(Stmt\ClassLike $cl, Ctx $c, \PhpParser\NameContext $nc, string $rel): array {
@@ -438,7 +488,8 @@ function classLike(Stmt\ClassLike $cl, Ctx $c, \PhpParser\NameContext $nc, strin
     $abstract = $cl instanceof Stmt\Class_ ? $cl->isAbstract() : false;
     return ['kind' => $kind, 'fqcn' => $fq, 'extends' => $extends, 'implements' => $impl, 'traits' => $traits, 'abstract' => $abstract,
         'line' => $cl->getStartLine(), 'end_line' => $cl->getEndLine(), 'doc' => $cdoc, 'props' => $props, 'consts' => $consts, 'cases' => $cases,
-        'cfacts' => $cc->facts, 'attributes' => attrArgs($cl->attrGroups), 'methods' => $methods];
+        'cfacts' => $cc->facts, 'attributes' => attrArgs($cl->attrGroups), 'methods' => $methods,
+        'templates' => docTemplates($cdoc)];
 }
 
 /** PHP 8 attributes with literal arguments (route attributes, and any other attribute the framework layer reads). */
