@@ -84,6 +84,20 @@ compared with enum cases only. A pair needs:
 - an IDF-weighted overlap of at least 0.5, plus a shared name word, or an overlap of 0.75 without one;
 - each to be the other's best candidate, with the same margin over the runner-up.
 
+UI state types (`CampFormState`, nested `State`, `CampScreenViewStateBindings`) compare a wider
+shape. Computed properties count at half the weight of stored ones. Boolean prefixes `is` /
+`show` / `should` / `has` / `can` fold, and a trailing `Visible` drops after that fold, so
+`isLoading` meets `showLoading` and `isErrorVisible` meets `shouldShowError`. One level of nested
+local sub-state is flattened: fields of `BadgeHeaderState` inside `TrailBadgeState` contribute to
+the overlap. A UI-state pair also needs two shared fields that are not generic (`id`, `title`,
+`name`, `type`, `value`, `key`, `index`).
+
+Once one member of a screen's State / Action / Effect (or Event) trio is paired, the remaining
+sibling roles in that family pair when each side has exactly one unmatched type of that role
+(`RidgeProcessor.Effect` ↔ `RidgeViewModel.Event`). Nested members use the owner type as the
+family; top-level members use the stem with the role suffix dropped. Evidence is `trio:state`,
+`trio:action` or `trio:effect`.
+
 On Bitwarden this pairs 52 iOS → Android types, mostly request and response models with their
 `…Json` counterparts (`IdentityTokenResponseModel` ↔ `GetTokenResponseJson.Success`). On Element
 X it pairs 13–14 types in each direction.

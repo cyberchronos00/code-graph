@@ -8,6 +8,9 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+### Added
+- `cg parity --structure` pairs UI state types by shape when names differ (#228): computed properties count at a lower weight than stored ones; `is` / `show` / `should` / `has` / `can` prefixes fold; one nested local sub-state is flattened. Once one of a screen's State / Action / Effect (or Event) trio is paired, the remaining sibling roles pair when unambiguous. Unrelated types that only share generic fields such as `id` or `title` stay unmatched. See [parity.md](docs/parity.md).
+
 ## [0.43.0] - 2026-12-22
 
 ### Fixed
