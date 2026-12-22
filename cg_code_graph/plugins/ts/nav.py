@@ -1,10 +1,11 @@
 """Vue / Nuxt navigation: NAVIGATES_TO from NuxtLink, RouterLink, router.push / replace, navigateTo and
 internal <a href> to page nodes.
 
-The extractor records each site (a literal path, a route name, or the literal a helper returns one call deep,
-including useRouter().resolve({ name })). This pass matches them to Nuxt file routes and to vue-router
-createRouter routes. A target that matches no page, or several pages equally, stays unresolved
-(builder.nav_unresolved, listed by cg coverage).
+The extractor records each site (a literal path, a route name, the literal a helper returns one call deep,
+including useRouter().resolve({ name }), a route-name prop on a link-wrapper component, or a literal passed
+to a helper that forwards a parameter into router.push / replace / navigateTo). This pass matches them to
+Nuxt file routes and to vue-router createRouter / Vue 2 `new VueRouter` / `new Router` routes. A target that
+matches no page, or several pages equally, stays unresolved (builder.nav_unresolved, listed by cg coverage).
 """
 from __future__ import annotations
 

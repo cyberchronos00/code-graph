@@ -9,6 +9,7 @@ commands, output and the graph schema; such changes are listed under **Changed**
 ## [Unreleased]
 
 ### Added
+- Vue / Nuxt navigation follows route-name props on link-wrapper components (`<AppLink name="article">`) and helper functions that forward a parameter into `router.push` / `replace` / `navigateTo` (`routerPush("article")`). Vue 2 `new VueRouter({ routes })` and `new Router({ routes })` emit the same page nodes and navigation edges as Vue 3 `createRouter`. (#150)
 - `cg link`: a generic origin such as `{env.API_BASE_URL}` whose unique exact matches from one client all land in the same server is treated as served by that server. Remaining heuristic, suffix, and ambiguous calls of that origin are rematched against it only, and the result reports `origin owner: learned`. Exact matches that disagree, or a generic origin with no exact match, stay as they were. Single-backend links are unchanged (#213).
 
 ### Fixed

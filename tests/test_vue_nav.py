@@ -120,3 +120,54 @@ def test_vue_router_redirect_and_external_entries():
     rows = nav("vue_router_fixture")
     # `{ path: '/start', redirect: '/settings/profile' }`: the link lands on the redirect's page
     assert [r[1] for r in rows if r[4] == "/start"] == ["page:vue:/settings/profile"]
+
+
+def test_wrapper_link_and_route_name_helper():
+    c = built("vue_wrap_fixture")
+    pages = dict(c.execute("SELECT json_extract(attrs,'$.route'), json_extract(attrs,'$.route_name') FROM nodes WHERE kind='page'"))
+    assert pages["/"] == "inbox"
+    assert pages["/archive"] == "archive"
+    assert pages["/settings"] == "settings"
+    rows = nav("vue_wrap_fixture")
+    by = {(r[3], r[4], r[1]) for r in rows}
+    inbox = "page:vue:/"
+    archive = "page:vue:/archive"
+    settings = "page:vue:/settings"
+    note = "page:vue:/notes/:id"
+    # wrapper forwarding `:to="props"` / `{ name: props.name }` / `:to="props.to"`
+    assert ("link", "inbox", inbox) in by
+    assert ("link", "note", note) in by
+    assert ("link", "settings", settings) in by
+    assert ("link", "/archive", archive) in by
+    assert ("link", "/settings", settings) in by
+    # helper functions forwarding a route name or path parameter
+    assert any(r[4] == "inbox" and r[3] in ("push", "helper") and r[1] == inbox for r in rows)
+    assert any(r[4] == "settings" and r[1] == settings for r in rows)
+    assert any(r[4] == "/archive" and r[1] == archive for r in rows)
+    # a name prop on a non-wrapper, a computed name, a missing route, and logName stay off
+    app_rows = [r for r in rows if r[0] == "component:src/App.vue"]
+    assert all(r[4] != "missing-route" for r in rows)
+    assert all(not (r[3] == "link" and r[4] == "archive") for r in app_rows)  # `:name="dyn"` is not a literal
+    info = [r for r in rows if "InfoCard" in (r[0] or "")]
+    assert info == []
+    log_edges = [r for r in rows if r[0] and "logName" in r[0]]
+    assert log_edges == []
+
+
+def test_vue2_router_pages_and_edges():
+    c = built("vue2_router_fixture")
+    pages = dict(c.execute("SELECT json_extract(attrs,'$.route'), json_extract(attrs,'$.route_name') FROM nodes WHERE kind='page'"))
+    assert pages["/"] == "home"
+    assert pages["/entries/:id"] == "entry"
+    assert pages["/reports"] == "reports-home"
+    assert pages["/reports/daily"] == "reports-daily"
+    assert pages["/archive"] == "archive"
+    assert "/phantom" not in pages
+    rows = nav("vue2_router_fixture")
+    dsts = {(r[3], r[4], r[1]) for r in rows}
+    assert ("link", "/", "page:vue:/") in dsts
+    assert ("link", "reports-daily", "page:vue:/reports/daily") in dsts
+    assert ("link", "/archive", "page:vue:/archive") in dsts
+    assert any(r[4] == "entry" and r[3] == "push" for r in rows)
+    assert any(r[4] == "/" and r[3] == "replace" for r in rows)
+    assert all(r[4] != "phantom" and r[1] != "page:vue:/phantom" for r in rows)
