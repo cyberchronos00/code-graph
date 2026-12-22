@@ -5,7 +5,7 @@ Module-level settings dicts (Django `DATABASES` / `CACHES`, NetBox-style `DATABA
 `REDIS_URL`, `CACHE_URL`, `EMAIL_HOST`): literal values, `os.environ.get("K", default)` / `os.getenv` / `env("K")`
 reads and names of other module dicts. Client constructors with an address in their arguments (#77):
 `psycopg.connect(host=...)`, `redis.Redis(host=)` / `redis.from_url(url)`, `smtplib.SMTP(host, port)`,
-`pymongo.MongoClient(url)`, `ldap3.Server(host)`, `boto3.client("s3", endpoint_url=)`, and a client built bare and
+`pymongo.MongoClient(url)`, `sqlalchemy.create_engine(url)`, `ldap3.Server(host)`, `boto3.client("s3", endpoint_url=)`, and a client built bare and
 connected afterwards (`c = paramiko.SSHClient(); c.connect(host)`, `ftp = ftplib.FTP(); ftp.connect(host)`, #103) ...
 Only facts are recorded
 (builder.external_facts); passwords are kept as the env key or the location of a literal, never the value."""
@@ -192,6 +192,7 @@ CLIENTS = {
     "kafka": ("kafka", {"KafkaProducer", "KafkaConsumer"}),
     "confluent_kafka": ("kafka", {"Producer", "Consumer", "AdminClient"}),
     "elasticsearch": ("elasticsearch", {"Elasticsearch", "AsyncElasticsearch"}),
+    "sqlalchemy": ("sql", {"create_engine", "create_async_engine"}),
     "pymemcache": ("memcached", {"Client", "PooledClient"}),
     "boto3": ("s3", {"client", "resource"}),
     "paramiko": ("ssh", {"SSHClient", "Transport"}),
@@ -292,7 +293,7 @@ def client_facts(prog, b, walk_body) -> list:
                 pos = c.args[0] if c.args and top != "boto3" else None
                 if url is None and host is None and pos is not None:
                     pv = _value(prog, m, pos)
-                    if pv and pv[0] == "lit" and "://" in pv[1] or last in ("from_url", "URLParameters") or top in ("pymongo", "motor", "asyncpg", "aio_pika") and pv and pv[0] == "env":
+                    if pv and pv[0] == "lit" and "://" in pv[1] or last in ("from_url", "URLParameters", "create_engine", "create_async_engine") or top in ("pymongo", "motor", "asyncpg", "aio_pika", "sqlalchemy") and pv and pv[0] == "env":
                         url = pos
                     elif proto in ("smtp", "ftp", "ldap", "elasticsearch", "memcached", "amqp", "ssh") or (top == "redis" and last != "from_url"):
                         host = pos
@@ -306,6 +307,8 @@ def client_facts(prog, b, walk_body) -> list:
                     if u[0] == "lit" and "://" not in u[1]:            # ldap3.Server("ldap.example.org")
                         f["host"], f["port"] = u, None
                     else:
+                        if top == "sqlalchemy" and u[0] == "lit" and str(u[1]).lower().startswith("sqlite"):
+                            continue                                   # a local file, not a system
                         f["url"] = u
                 elif host is not None:
                     h = _value(prog, m, host)
