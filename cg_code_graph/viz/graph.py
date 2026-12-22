@@ -105,7 +105,10 @@ def build(st: GraphStore, mode: str, specs: list[str], min_conf="heuristic", sin
                 info.setdefault(t, {"depth": 0})
     elif mode == "path":
         if len(specs) < 2:
-            raise ValueError("path needs a source and a target (optionally waypoints in between: src, via…, dst)")
+            from ..plans import path_symbol_hint
+            msg = "path needs a source and a target (optionally waypoints in between: src, via…, dst)"
+            hint = path_symbol_hint(st, specs)
+            raise ValueError(f"{msg}; {hint}" if hint else msg)
         p, cur = [], specs[0]
         for nxt in specs[1:]:  # shortest forward path per segment; a waypoint pins which route/method the path takes
             seg = Q.path_between(st, cur, nxt, min_conf=min_conf)  # a table target falls back to its columns
