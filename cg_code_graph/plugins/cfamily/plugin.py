@@ -840,8 +840,41 @@ class CFamilyPlugin(LanguagePlugin):
                 stats["includes_resolved"] += 1
         return out
 
+    def _local_macros(self, f) -> dict:
+        out = {}
+        for it in f.items:
+            if it.kind != "macro" or it.attrs.get("function_like"):
+                continue
+            v = it.attrs.get("value")
+            if v is None or str(v).strip() == "":
+                out[it.name] = "1"
+            else:
+                out[it.name] = str(v).strip().strip('"')
+        return out
+
+    def _collect_build_macros(self) -> None:
+        """Per-file macros from `-D`, CMake compile definitions, included headers and local `#define` (#225)."""
+        from ...cmake_sources import cmake_defines, parse_d_flag
+        files = set(self.files)
+        cmake = cmake_defines(self.root, files)
+        self._macros = {}
+        for rel, f in self.files.items():
+            m = dict(cmake.get(rel) or {})
+            for d in (self.compdb.get(rel) or {}).get("defines") or []:
+                got = parse_d_flag(d)
+                if got:
+                    m[got[0]] = got[1]
+            for hit, _ln, _c in (getattr(self, "_inc", None) or {}).get(rel, ()):
+                hf = self.files.get(hit)
+                if hf is not None:
+                    m.update(self._local_macros(hf))
+            m.update(self._local_macros(f))
+            if m:
+                self._macros[rel] = m
+
     def _facts(self, stats):
         b = self.b
+        self._collect_build_macros()
         for rel, f in self.files.items():
             for key, line, owner_key in f.env:
                 owner = owner_key
@@ -872,12 +905,14 @@ class CFamilyPlugin(LanguagePlugin):
                     stats["gated_by_edges"] += 1
 
     def _platform_marks(self, rel: str, f) -> None:
-        """Platform conditions (cg_code_graph/platforms.py): #if regions over platform macros (_WIN32, __APPLE__, ...)."""
-        from ...platforms import Cond, c_relevant, mark
+        """Platform conditions (cg_code_graph/platforms.py): #if regions over platform macros (_WIN32, __APPLE__, ...)
+        and over build macros (`-DFOO`, CMake definitions, `#define`) that decide the branch (#225)."""
+        from ...platforms import Cond, c_macros_decide, c_relevant, mark
+        macros = (getattr(self, "_macros", None) or {}).get(rel)
         for start, end, cond, dline, branch in f.regions:
-            if c_relevant(cond):
+            if c_relevant(cond) or c_macros_decide(cond, macros):
                 txt = f"#{'if' if branch == 'if' else branch} {cond}" if branch in ("if", "elif") else f"#{branch} ({cond})"
-                mark(self.b, rel, start, end, Cond("c", cond, txt[:200]), line=dline)
+                mark(self.b, rel, start, end, Cond("c", cond, txt[:200], macros=macros), line=dline)
 
     def _entries(self, stats):
         b = self.b

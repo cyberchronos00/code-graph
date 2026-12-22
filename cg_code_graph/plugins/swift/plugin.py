@@ -2098,6 +2098,10 @@ class SwiftPlugin(LanguagePlugin):
             for c in n.children:
                 if c.type == "availability_condition":
                     self._avail_branch(c, regions)
+                elif c.type == "macro_invocation":
+                    t = self.t(c).replace(" ", "")
+                    if t.startswith("#available") or t.startswith("#unavailable"):
+                        self._avail_branch(c, regions)
                 walk(c)
         walk(sf.tree.root_node)
 
@@ -2136,6 +2140,25 @@ class SwiftPlugin(LanguagePlugin):
             stmts = p.parent
             a, z = p.end_point[0] + 1, (stmts.end_point[0] + 1 if stmts is not None else p.end_point[0] + 1)
             acol, zcol = p.end_point[1], (stmts.end_point[1] if stmts is not None else p.end_point[1])
+        elif p.type == "while_statement":
+            opens = [k for k in range(i + 1, len(kids)) if kids[k].type == "{"]
+            closes = [k for k in range(i + 1, len(kids)) if kids[k].type == "}"]
+            if not opens or not closes:
+                return
+            if not neg:
+                o, cl = kids[opens[0]], kids[closes[0]]
+                a, z = o.start_point[0] + 1, cl.start_point[0] + 1
+                acol, zcol = o.start_point[1], cl.start_point[1]
+            else:
+                return
+        elif p.type == "ternary_expression":
+            q = next((k for k in range(i + 1, len(kids)) if kids[k].type == "?"), None)
+            colon = next((k for k in range(i + 1, len(kids)) if kids[k].type == ":"), None)
+            if q is None or colon is None or colon + 1 >= len(kids) or q + 1 >= len(kids):
+                return
+            branch = kids[colon + 1] if neg else kids[q + 1]
+            a, z = branch.start_point[0] + 1, branch.end_point[0] + 1
+            acol, zcol = branch.start_point[1] - 1, branch.end_point[1]
         else:
             return
         av = self._unmet(av, self.cur.rel if self.cur is not None else "", c.start_point[0] + 1,

@@ -178,11 +178,17 @@ C_OTHER_OS = ("__FreeBSD__", "__OpenBSD__", "__NetBSD__", "__DragonFly__", "__su
 C_MACROS = set(C_OTHER_OS) | {m for f in C_FACTS.values() for m in f}
 
 
-def eval_c(expr: str, p: str):
+def eval_c(expr: str, p: str, macros: dict[str, str] | None = None):
     from .plugins.native.gates import eval_pp
     facts = C_FACTS[p]
     defines = {m: v for m, v in facts.items() if v is not None}
     undefined = {m for m in C_MACROS if m not in facts}
+    if macros:
+        # platform macros stay target-based: a Linux compile database's `-D_WIN32` does not rewrite the Windows view
+        for m, v in macros.items():
+            if m not in C_MACROS:
+                defines[m] = v
+                undefined.discard(m)
     return eval_pp(expr, defines, undefined)
 
 
@@ -190,19 +196,33 @@ def c_relevant(expr: str) -> bool:
     return any(m in C_MACROS for m in re.findall(r"[A-Za-z_]\w*", expr))
 
 
+def c_macros_decide(expr: str, macros: dict[str, str] | None) -> bool:
+    """True when a non-platform macro the build defines makes `expr` evaluable (`#if FOO` with `-DFOO=0`)."""
+    if not macros:
+        return False
+    names = re.findall(r"[A-Za-z_]\w*", expr)
+    return any(m in macros and m not in C_MACROS for m in names)
+
+
 # ------------------------------------------------------------------ conditions and marks
 class Cond:
     """A platform condition: kind 'tree' (cfg-style tree) or 'c' (preprocessor expression), with its source text."""
-    __slots__ = ("kind", "expr", "text", "_v")
+    __slots__ = ("kind", "expr", "text", "_v", "macros", "build_false")
 
-    def __init__(self, kind: str, expr, text: str):
+    def __init__(self, kind: str, expr, text: str, macros: dict[str, str] | None = None):
         self.kind, self.expr, self.text = kind, expr, text
+        self.macros = macros or None
         self._v = None
+        self.build_false = False
 
     def values(self) -> dict[str, bool | None]:
         if self._v is None:
             if self.kind == "c":
-                self._v = {p: eval_c(self.expr, p) for p in KNOWN}
+                self._v = {p: eval_c(self.expr, p, self.macros) for p in KNOWN}
+                if (self.macros and c_macros_decide(self.expr, self.macros)
+                        and all(v is False for v in self._v.values())
+                        and not C_ELSEWHERE.search(self.text or self.expr or "")):
+                    self.build_false = True
             else:
                 self._v = {p: eval_tree(self.expr, p) for p in KNOWN}
         return self._v
@@ -730,6 +750,7 @@ def apply(project, builder) -> dict:
         if n is not None:
             n.attrs = {**(n.attrs or {}), "dead_branch": True}
     narrowed = _narrow_variant_edges(builder, nvals, etag)
+    _tag_explicit_variant_edges(builder, targets)
     _variant_platforms(builder, nvals, targets)
     unknown = [m for m in marks if any(m["cond"].values().get(p) is None for p in targets)]
     tagged_files = sorted({m["file"] for m in marks})
@@ -758,13 +779,19 @@ C_ELSEWHERE = re.compile(r"\b(?:__CYGWIN__|__CYGWIN32__|__MSYS__|__MINGW32__|__M
 def _contradictory(ms: list) -> bool:
     """Do the conditions around a piece of code exclude every known target together, while each one alone holds on
     some target (`#elseif os(macOS)` nested in `#if os(iOS)`)? A condition that no known target meets by itself
-    (`__NetBSD__`, an `aix.c` file, `os(macOS)` in a Catalyst-only app) is code for another build, not a dead branch."""
+    (`__NetBSD__`, an `aix.c` file, `os(macOS)` in a Catalyst-only app) is code for another build, not a dead branch.
+    A `#if` the build flags make false (`-DFOO=0`) is a dead branch even as a single condition (#225)."""
     ms = [m for m in ms if not m.get("convention")]
-    if len(ms) < 2 or any(m.get("elsewhere") for m in ms):
+    if any(m.get("elsewhere") for m in ms):
         return False
     if any(m["cond"].kind == "c" and C_ELSEWHERE.search(m["cond"].text) for m in ms):
         return False
     vals = [m["cond"].values() for m in ms]
+    if any(getattr(m["cond"], "build_false", False) for m in ms):
+        comb = _combine(vals)
+        return all(comb[p] is False for p in KNOWN)
+    if len(ms) < 2:
+        return False
     if any(all(v[p] is False for p in KNOWN) for v in vals):
         return False
     comb = _combine(vals)
@@ -937,6 +964,45 @@ def _mirror(builder, groups: list[dict], nvals: dict) -> int:
     for e, nid in adds:
         builder.add_edge(e.src, nid, e.kind, e.file, e.line, e.confidence, **{**e.attrs, "platform_variant_of": e.dst})
     return len(builder.edges) - n0
+
+
+def _explicit_platforms(member: str) -> tuple[list[str], str] | None:
+    mm = RN_SUFFIX_RE.match(member.rpartition("/")[2])
+    if not mm:
+        return None
+    plat = mm.group("plat")
+    if plat == "native":
+        return [p for p in KNOWN if p != "web"], "native"
+    if plat in KNOWN:
+        return [plat], plat
+    return None
+
+
+def _tag_explicit_variant_edges(builder, targets=None) -> None:
+    """An import that spells `./X.ios` is tagged with that file's platform (#225), so findings do not treat it as a
+    use of the unsuffixed group on every target. Metro still bundles the named file; missing-callee keeps skipping it."""
+    explicit = getattr(builder, "explicit_variant_imports", None) or set()
+    if not explicit:
+        return
+    shown = [p for p in KNOWN if p in (targets or KNOWN)]
+    for e in builder.edges.values():
+        if not e.file:
+            continue
+        dn = builder.nodes.get(e.dst)
+        dest = dn.file if dn is not None else (e.dst[7:] if e.dst.startswith("module:") else None)
+        if not dest or (e.file, dest) not in explicit:
+            continue
+        got = _explicit_platforms(dest)
+        if not got:
+            continue
+        plats, plat = got
+        e.attrs = dict(e.attrs or {})
+        live = [p for p in shown if p in plats]
+        if "platforms" in e.attrs:
+            live = [p for p in e.attrs["platforms"] if p in plats]
+        e.attrs["platforms"] = live
+        e.attrs["platform_expr"] = f"explicit import .{plat}"
+        e.attrs["platform_at"] = f"{e.file}:{e.line}"
 
 
 def _write_attrs(builder, ntag, nvals, etag, targets=None) -> None:
@@ -1209,7 +1275,9 @@ def divergence_findings(builder, groups: list[dict], nvals: dict, targets: list[
             covered |= set(ps)
             mem.append({"file": f, "platforms": [p for p in ps if p in shown], "condition": c.text})
         used = sorted({u for f, _ in g["members"] for u in importers.get(f"module:{f}", ())
-                       if not any(u.startswith(m + ":") for m, _ in g["members"])})
+                       if not any(u.startswith(m + ":") for m, _ in g["members"])
+                       and not _test_code(None, u.rsplit(":", 1)[0])
+                       and (u.rsplit(":", 1)[0], f) not in explicit})
         missing = [p for p in tset if p not in covered]
         out["variants"].append({"kind": g["kind"], "name": g["name"], "members": mem, "covered": [p for p in KNOWN if p in covered and p in tset],
                                 "missing": missing, "used_at": used[:5], **({"at": g["at"]} if g.get("at") else {})})
@@ -1254,19 +1322,29 @@ def divergence_findings(builder, groups: list[dict], nvals: dict, targets: list[
         n0 = builder.nodes[ids[0]]
         seen_use = set()
         used_rows = []
+        edge_plats = {}
+        for e in builder.edges.values():
+            if e.kind in ("CALLS", "REFERENCES_FN") and e.file:
+                edge_plats[(e.dst, f"{e.file}:{e.line}", e.src)] = (e.attrs or {}).get("platforms")
         for i in ids:
             for loc, src in call_uses.get(i, ()):
                 if loc in seen_use:
                     continue
                 seen_use.add(loc)
                 sv = nvals.get(src)
-                used_rows.append({"at": loc, "platforms": [p for p in shown if _avail(sv, p)]})
+                ep = edge_plats.get((i, loc, src))
+                plats = [p for p in shown if _avail(sv, p) and (ep is None or p in ep)]
+                used_rows.append({"at": loc, "platforms": plats})
         used_rows.sort(key=lambda r: r["at"])
+        missing = [p for p in tset if p not in covered]
+        if used_rows:
+            live = {p for r in used_rows for p in r["platforms"]}
+            missing = [p for p in missing if p in live]
         out["variants"].append({"kind": "per-platform definitions", "name": base.split(":", 1)[1] if "::*::" in base else (n0.fqn or n0.name),
                                 "members": [{"id": i, "file": builder.nodes[i].file, "line": builder.nodes[i].line,
                                              "platforms": [p for p in shown if _avail(nvals.get(i), p)],
                                              "condition": builder.nodes[i].attrs.get("platform_expr")} for i in ids],
-                                "covered": [p for p in KNOWN if p in covered and p in tset], "missing": [p for p in tset if p not in covered],
+                                "covered": [p for p in KNOWN if p in covered and p in tset], "missing": missing,
                                 "used_at": used_rows[:8]})
     # references on a target where the callee does not exist (a reference to any variant counts for the group)
     gslot = {}

@@ -188,6 +188,8 @@ class Extractor:
                         self.f.top_calls.append((m.group(1), m.group(2), i + 1, 0, j + 1))
         if tree.root_node.has_error:
             self.recover()
+        else:
+            self._recover_macro_heads()
         return self.f
 
     # ---------------------------------------------------------------- error recovery
@@ -244,6 +246,58 @@ class Extractor:
             self.f.calls = [c for c in self.f.calls if not inside(c[4], c[0])]
             self.f.idents = [c for c in self.f.idents if not inside(c[2], c[0])]
             self.f.type_refs = [c for c in self.f.type_refs if not inside(c[2], c[0])]
+        self._recover_macro_heads()
+
+    def _recover_macro_heads(self):
+        """A function whose braces sit inside object-like macros (`BEGIN` / `END`) never forms a file-level block, so
+        tree-sitter drops the symbol. Keep the signature and the calls in the following lines (#225)."""
+        names = {it.name for it in self.f.items if it.kind in ("function", "method")}
+        lines = self.f.lines
+        n = len(lines)
+        heads = []
+        i = 0
+        while i < n:
+            raw = lines[i]
+            s = raw.strip()
+            if not s or s.startswith("#") or s.startswith(("//", "/*", "*")):
+                i += 1
+                continue
+            buf, j = s, i
+            while buf.count("(") > buf.count(")") and j + 1 < n and j - i < 8:
+                j += 1
+                buf += " " + lines[j].strip()
+            if buf.endswith(";") or buf.endswith("{") and "(" not in buf:
+                i = j + 1
+                continue
+            head = re.sub(r"\s+", " ", buf.split("{", 1)[0]).strip()
+            m = HEAD_FN.search(head)
+            if (m and m.group(1) not in C_KEYWORDS and m.group(1) not in names
+                    and head[:m.start()].strip()
+                    and not re.match(r"(typedef|struct|union|enum|class|namespace|extern|return|if|while|for|switch)\b", buf)
+                    and "=" not in buf.split("(", 1)[0]
+                    and (not raw[:1].isspace())):
+                heads.append((m.group(1), i + 1, j + 1, buf))
+            i = j + 1
+        for k, (name, sl, head_end, buf) in enumerate(heads):
+            el = (heads[k + 1][1] - 1) if k + 1 < len(heads) else n
+            # stop at the next already-known function
+            for it in self.f.items:
+                if it.kind in ("function", "method") and sl < it.start <= el:
+                    el = min(el, it.start - 1)
+            if el < sl:
+                continue
+            static = buf.startswith("static ") or " static " in buf[:buf.find(name)]
+            it = CItem("function", name, f"{self.path}#{name}" if static else name, self.path, sl, 0, sl, el, self.module,
+                       name, static=static, attrs={"recovered": "head"})
+            self.f.items.append(it)
+            names.add(name)
+            chunk = "\n".join(lines[sl - 1:el])
+            for c in CALL_RE.finditer(chunk):
+                nm = c.group(1)
+                if nm not in C_KEYWORDS and nm != name:
+                    line = sl + chunk[:c.start()].count("\n")
+                    self.f.calls.append((it, "name", nm, nm, line, 0))
+            self.f.recovered += 1
 
     def _head_fn(self, txt, a, z, sl, el, line_at):
         b = txt.find("{", a, z + 1)
