@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import ast
 import configparser
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -410,3 +411,89 @@ class RootPlan:
                 e["package"] = r.prefix
             out.append(e)
         return out[:MAX_RECORDED]
+
+
+_TEST_PY = re.compile(r"(^|/)(tests?|testing)/|(^|/)test_[^/]+\.py$|_test\.py$|(^|/)conftest\.py$")
+_SUBPROC = re.compile(r"\b(?:subprocess|create_subprocess|os\.system|os\.popen)\b")
+_PY_LIT = re.compile(r"""['"]([^'"]+\.py)['"]""")
+_IMPORT_SIB = re.compile(r"(?m)^(?:from\s+(\.[\w.]*)\s+import|import\s+([\w.]+)|from\s+([\w.]+)\s+import)")
+
+
+def scripts_tests_run(root: Path, files: list[str], parsed: dict) -> set[str]:
+    """`.py` files a test starts in a subprocess, plus local helpers those scripts import (#126).
+
+    Bounded: at most 64 files, 6 import hops. Used to give unmapped scripts (outside configured
+    source roots) a module name so the subprocess link has a node.
+    """
+    file_set = set(files)
+    found: set[str] = set()
+
+    def resolve(base_file: str, spec: str) -> str | None:
+        spec = spec.replace("\\", "/").lstrip("./")
+        cands = []
+        if "/" in spec or spec.endswith(".py"):
+            cands.append(spec if spec.endswith(".py") else spec + ".py")
+        parent = str(PurePosixPath(base_file).parent)
+        if parent == ".":
+            parent = ""
+        sib = f"{parent}/{spec}".lstrip("/") if parent else spec
+        if not sib.endswith(".py"):
+            sib = sib + ".py"
+        cands.append(sib)
+        cands.append(spec if spec.endswith(".py") else spec + ".py")
+        for c in cands:
+            c = str(PurePosixPath(c))
+            if c in file_set:
+                return c
+        hits = [f for f in files if f.endswith("/" + spec) or f.endswith("/" + spec + ".py") or f == spec]
+        return hits[0] if len(hits) == 1 else None
+
+    for rel in files:
+        if not _TEST_PY.search(rel):
+            continue
+        rec = parsed.get(rel)
+        if rec is None:
+            continue
+        try:
+            src = (root / rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if not _SUBPROC.search(src):
+            continue
+        for m in _PY_LIT.finditer(src):
+            hit = resolve(rel, m.group(1))
+            if hit:
+                found.add(hit)
+
+    # follow local imports of those scripts
+    queue = list(found)
+    seen = set(found)
+    hops = 0
+    while queue and hops < 64:
+        cur = queue.pop(0)
+        hops += 1
+        rec = parsed.get(cur)
+        if rec is None:
+            continue
+        tree = rec[0]
+        parent = str(PurePosixPath(cur).parent)
+        parent = "" if parent == "." else parent
+        for node in ast.walk(tree):
+            specs = []
+            if isinstance(node, ast.Import):
+                specs = [a.name.replace(".", "/") for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                if node.level:
+                    specs = [(node.module or "").replace(".", "/")]
+                    specs += [a.name for a in node.names if a.name != "*"]
+                elif node.module:
+                    specs = [node.module.replace(".", "/")]
+            for spec in specs:
+                if not spec:
+                    continue
+                hit = resolve(cur, spec)
+                if hit and hit not in seen:
+                    seen.add(hit)
+                    found.add(hit)
+                    queue.append(hit)
+    return found

@@ -384,3 +384,127 @@ def test_script_outside_the_source_dirs_that_a_test_runs_is_a_source_file(tmp_pa
                    "test:test/seed.test.js#seed again": {("module:scripts/seed.mjs", "node script")}}, got
     calls = {d for _s, d, _a in edges(st, "CALLS", src="function:scripts/seed.mjs#seed")}
     assert "function:src/db.js#seedRows" in calls, calls
+
+
+# ---------------------------------------------------------------- #126: helper args, promisify, extensionless, script helpers
+
+HELPER_ARGS = {
+    "tsconfig.json": '{"compilerOptions": {"allowJs": true, "checkJs": false}, "include": ["src", "test"]}',
+    "package.json": '{"name": "tool", "version": "1.0.0", "devDependencies": {"jest": "29"}}',
+    "src/cli.js": "function main() { return 1; }\nmain();\n",
+    "test/args.js": '''
+        function makeArgs() { return ["src/cli.js", "--flag"]; }
+        module.exports = { makeArgs };
+        ''',
+    "test/cli.test.js": '''
+        const { spawnSync } = require("child_process");
+        const { makeArgs } = require("./args");
+
+        function localArgs() { return ["src/cli.js"]; }
+
+        test("same file helper", () => {
+          spawnSync(process.execPath, localArgs());
+        });
+
+        test("imported helper", () => {
+          const args = makeArgs();
+          spawnSync(process.execPath, args);
+        });
+        ''',
+    "src/command.js": '''
+        const { spawn } = require("child_process");
+        function executeSubCommand(subcommand) {
+          const bin = `${this.name}-${subcommand}`;
+          spawn(bin, []);
+        }
+        module.exports = { executeSubCommand };
+        ''',
+}
+
+PROMISIFY = {
+    "tsconfig.json": '{"compilerOptions": {"allowJs": true, "checkJs": false}, "include": ["src", "test"]}',
+    "package.json": '{"name": "tool", "version": "1.0.0", "devDependencies": {"jest": "29"}}',
+    "src/cli.js": "function main() { return 1; }\nmain();\n",
+    "test/cli.test.js": '''
+        const util = require("util");
+        const childProcess = require("child_process");
+        const execFileAsync = util.promisify(childProcess.execFile);
+        const run = childProcess.execFile;
+
+        test("promisified", async () => {
+          await execFileAsync("node", ["src/cli.js"]);
+        });
+
+        test("aliased", () => {
+          run(process.execPath, ["src/cli.js"]);
+        });
+        ''',
+}
+
+EXTLESS = {
+    "tsconfig.json": '{"compilerOptions": {"allowJs": true, "checkJs": false}, "include": ["src"]}',
+    "package.json": '{"name": "tool", "version": "1.0.0", "devDependencies": {"jest": "29"}}',
+    "src/cli.js": "function main() { return 1; }\nmain();\n",
+    "tests/fixtures/pm": "#!/usr/bin/env node\nconsole.log(1);\n",
+    "tests/cli.test.js": '''
+        const { execFileSync } = require("child_process");
+        const path = require("path");
+        const pm = path.join(__dirname, "fixtures", "pm");
+        test("extensionless", () => {
+          execFileSync(process.execPath, [pm]);
+        });
+        ''',
+}
+
+SCRIPT_HELPERS = {
+    "tsconfig.json": '{"compilerOptions": {"allowJs": true, "checkJs": false}, "include": ["src"]}',
+    "package.json": '{"name": "app", "version": "1.0.0", "devDependencies": {"jest": "29"}}',
+    "src/db.js": "export function seedRows(n) { return n; }\n",
+    "tools/run.js": '''
+        const { helper } = require("./lib");
+        helper();
+        ''',
+    "tools/lib.js": '''
+        function helper() { return 1; }
+        module.exports = { helper };
+        ''',
+    "test/run.test.js": '''
+        const { spawnSync } = require("child_process");
+        test("run", () => { spawnSync(process.execPath, ["tools/run.js"]); });
+        ''',
+}
+
+
+def test_args_from_a_helper_function(tmp_path):
+    st = build(tmp_path, "helpargs", HELPER_ARGS)
+    got = via_sub(st)
+    dsts = {d for v in got.values() for d, _h in v}
+    assert "module:src/cli.js" in dsts, got
+    assert any("same file helper" in s or s.endswith("#same file helper") or "same file helper" in s for s in got) or len(got) >= 2, got
+    pr = st.stats.get("process_runs") or {}
+    assert pr.get("dynamic_program", 0) >= 1, pr
+
+
+def test_promisified_and_aliased_starters(tmp_path):
+    st = build(tmp_path, "prom", PROMISIFY)
+    got = via_sub(st)
+    dsts = {d for v in got.values() for d, _h in v}
+    assert dsts == {"module:src/cli.js"}, got
+    assert len(got) == 2, got
+
+
+def test_extensionless_node_script(tmp_path):
+    st = build(tmp_path, "extless", EXTLESS)
+    mods = {r["id"] for r in st.q("SELECT id FROM nodes WHERE kind='module'")}
+    assert "module:tests/fixtures/pm" in mods, mods
+    got = via_sub(st)
+    assert any(d == "module:tests/fixtures/pm" for v in got.values() for d, _h in v), got
+
+
+def test_helpers_of_a_test_run_script_outside_source_dirs(tmp_path):
+    st = build(tmp_path, "scripthelp", SCRIPT_HELPERS)
+    mods = {r["id"] for r in st.q("SELECT id FROM nodes WHERE kind='module'")}
+    assert "module:tools/run.js" in mods and "module:tools/lib.js" in mods, mods
+    calls = {d for _s, d, _a in edges(st, "CALLS", src="module:tools/run.js")}
+    assert "function:tools/lib.js#helper" in calls, calls
+

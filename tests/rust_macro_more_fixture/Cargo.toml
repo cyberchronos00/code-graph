@@ -1,0 +1,4 @@
+# Method calls in a test macro body, a workspace crate macro, and rstest / test_case (#126).
+[workspace]
+members = ["macros", "app"]
+resolver = "2"

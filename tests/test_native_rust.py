@@ -179,6 +179,31 @@ def test_macro_generated_tests(scip_mode):
     assert g.has("CALLS", f"function:{IT}::cli::prints_hello", f"method:{IT}::util::Cli::arg")
 
 
+MORE = ROOT / "tests" / "rust_macro_more_fixture"
+
+
+def test_macro_method_calls_workspace_crate_and_rstest():
+    db, res = index(MORE, CG_RUST_SCIP="0")
+    g = DB(db)
+    st = stats_of(res, "rust")
+    assert st.get("macro_tests", 0) >= 1, st
+    # workspace crate macro: clitest! in app/tests/cli.rs
+    tests = [r["id"] for r in g.q("SELECT id FROM nodes WHERE kind='function'") ]
+    cli = [t for t in tests if t.endswith("::runs_cli")]
+    assert cli, tests
+    t = cli[0]
+    # method calls in the macro body (`cmd.run()`, `Cmd::new().run()`)
+    run_edges = g.edges("CALLS", t)
+    dsts = {e["dst"] for e in run_edges}
+    assert any(d.endswith("::setup") for d in dsts), (t, dsts)
+    assert any(d.endswith("::run") or d.endswith("::Cmd::run") for d in dsts), (t, dsts)
+    # rstest / test_case: one node per function, not one per case
+    rstest = [r["id"] for r in g.q("SELECT id FROM nodes WHERE id LIKE '%rstest_cases%'")]
+    tcase = [r["id"] for r in g.q("SELECT id FROM nodes WHERE id LIKE '%test_case_cases%'")]
+    assert len(rstest) == 1, rstest
+    assert len(tcase) == 1, tcase
+
+
 def test_scip_parameter_symbols_are_not_items():
     """rust-analyzer 1.83 gives closure / fn parameters global symbols (`put().(e)`); they are not items, so the
     import must not turn their parent descriptor into a synthetic function node (node ids would then depend on the

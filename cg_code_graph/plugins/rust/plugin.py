@@ -689,11 +689,11 @@ class RustPlugin(LanguagePlugin):
             return free, HEURISTIC
         return [], HEURISTIC
 
-    def _resolve_call(self, rf: RFile, owner: RItem, form: str, path: str, name: str, stats) -> tuple[list[RItem], str]:
+    def _resolve_call(self, rf: RFile, owner: RItem, form: str, path: str, name: str, stats, allow_std=False) -> tuple[list[RItem], str]:
         """Syntactic call resolution (heuristic mode, and code rust-analyzer does not analyse)."""
         if form == "path":
             return self._resolve_path(rf, owner, path)
-        if name in STD_METHODS:
+        if name in STD_METHODS and not allow_std:
             stats["heuristic_skipped_std_method"] += 1
             return None, HEURISTIC
         cands = [c for c in self.by_name.get(name, []) if c.kind == "method"]
@@ -704,14 +704,14 @@ class RustPlugin(LanguagePlugin):
             return [c for c in cands if c.parent in traits][:1], HEURISTIC
         return [], HEURISTIC
 
-    def _call_edges(self, rf: RFile, owner: RItem, form, path, name, line, col, stats, after=None, **attrs) -> bool:
+    def _call_edges(self, rf: RFile, owner: RItem, form, path, name, line, col, stats, after=None, allow_std=False, **attrs) -> bool:
         if form == "macro":
             m = [c for c in self.by_name.get(name, []) if c.kind == "macro"]
             if len(m) == 1:
                 self.b.add_edge(self.nid(owner), self.nid(m[0]), "CALLS", rf.path, line, HEURISTIC, **attrs)
                 return True
             return False
-        targets, conf = self._resolve_call(rf, owner, form, path, name, stats)
+        targets, conf = self._resolve_call(rf, owner, form, path, name, stats, allow_std=allow_std)
         if targets is None:
             return None
         if not targets:
@@ -762,7 +762,7 @@ class RustPlugin(LanguagePlugin):
         for rf in self.files.values():
             for owner_key, form, path, name, line, col in rf.macro_calls:
                 owner = self.by_key.get(owner_key)
-                if owner is not None and self._call_edges(rf, owner, form, path, name, line, col, stats, after="(", via="test macro body"):
+                if owner is not None and self._call_edges(rf, owner, form, path, name, line, col, stats, after="(", allow_std=True, via="test macro body"):
                     stats["macro_body_calls"] += 1
 
     def _heuristic_refs(self, stats):

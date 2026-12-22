@@ -1,0 +1,11 @@
+[package]
+name = "more-app"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+more-macros = { path = "../macros" }
+
+[[bin]]
+name = "more-app"
+path = "src/main.rs"

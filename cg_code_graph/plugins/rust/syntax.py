@@ -278,8 +278,9 @@ class Extractor:
         it.pub_chain = False
         it.attrs.append("macro_test")
         line, col = n.start_point[0] + 1, n.start_point[1]
-        for path in info["calls"]:
-            self.f.macro_calls.append((it.key, "path", path, path.split("::")[-1], line, col))
+        for item in info["calls"]:
+            form, path = item if isinstance(item, tuple) else ("path", item)
+            self.f.macro_calls.append((it.key, form, path, path.split("::")[-1], line, col))
         self._tt_calls(tt, it)
         self.f.macro_tests += 1
         return True
@@ -300,10 +301,22 @@ class Extractor:
             if pos is None:
                 continue
             calls = []
-            for cm in re.finditer(r"(?<![\w$:!.])((?:[A-Za-z_]\w*::)*[A-Za-z_]\w*)\s*\(", body[m.end():]):
+            seen = set()
+            chunk = body[m.end():]
+            for cm in re.finditer(r"(?:\$crate::|(?<![\w$:!.]))((?:[A-Za-z_]\w*::)*[A-Za-z_]\w*)\s*\(", chunk):
                 p = cm.group(1)
-                if p.split("::")[-1] not in RUST_KEYWORDS and p not in calls:
-                    calls.append(p)
+                if cm.group(0).startswith("$crate::"):
+                    p = "crate::" + p
+                key = ("path", p)
+                if p.split("::")[-1] not in RUST_KEYWORDS and key not in seen:
+                    seen.add(key)
+                    calls.append(key)
+            for cm in re.finditer(r"\.\s*([A-Za-z_]\w*)\s*\(", chunk):
+                meth = cm.group(1)
+                key = ("method", meth)
+                if meth not in RUST_KEYWORDS and key not in seen:
+                    seen.add(key)
+                    calls.append(key)
             self.f.test_macros[name] = {"pos": pos, "calls": calls}
             return
 

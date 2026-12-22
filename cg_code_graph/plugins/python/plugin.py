@@ -28,7 +28,7 @@ import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterator
 
 from ...core.model import EXACT, HEURISTIC, RESOLVED
@@ -37,7 +37,7 @@ from ...core.fsutil import keep_file
 from ...core.paths import rel_dir, rules as path_rules
 from ...core.plugin import FrameworkPlugin, GraphBuilder, LanguagePlugin, Project, gc_paused
 from ...core.jobs import map_ordered, parallel_enabled
-from .roots import RootPlan, import_names
+from .roots import RootPlan, import_names, scripts_tests_run
 from .parse_worker import MAX_FILE_BYTES as _MAX_FILE_BYTES, PEP758_EXCEPT, parse_python_file as _parse_python_file, parse_source
 
 # virtualenvs, caches, build output, static/ and media/ (cg_code_graph/presets/python.yaml; .cg.yaml skip_dirs adjusts them)
@@ -403,6 +403,14 @@ class PyProgram:
                         skip_dirs=self.path_rules.names)
         self.root_plan = plan
         names, unmapped = plan.assign()
+        extra = scripts_tests_run(self.root, files, parsed)
+        need = [f for f in extra if f in unmapped]
+        if need:
+            for f in need:
+                parent = str(PurePosixPath(f).parent)
+                parent = "" if parent == "." else parent
+                plan._add(parent, "detected", "script a test runs")
+            names, unmapped = plan.assign()
         owners: dict = {}
         for rel in unmapped:
             if rel in parsed:
