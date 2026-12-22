@@ -484,7 +484,7 @@ def emit_models(models: Models, b) -> dict:
         if not tbl:
             continue
         tid = b.add_node("table", tbl, file=c.file, line=c.line, module=c.module.name, lang="sql",
-                         attrs={"model": q, "explicit": info.get("table_explicit", False)})
+                         attrs={"model": q, "explicit": info.get("table_explicit", False), "orm": "django"})
         n_t += 1
         b.add_edge(c.id, tid, "MAPS_TO_TABLE", c.file, c.line, EXACT if info.get("table_explicit") else RESOLVED,
                    rule="Meta.db_table" if info.get("table_explicit") else "<app_label>_<model>")

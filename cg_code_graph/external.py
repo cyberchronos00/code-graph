@@ -724,19 +724,27 @@ def attach(builder, root: Path) -> dict:
 
     # ---- ORM tables without a datasource block: attach to the sole SQL system of the project (#41 step 2)
     # Immich (Kysely + DB_URL), Nest TypeORM (@Entity + DATABASE_URL) when no DataSource fact named them.
-    SQL = {"postgres", "mysql", "mssql", "oracle", "mongodb", "sqlite"}
-    ORM = {"Entity", "ViewEntity", "Table", "kysely", "drizzle", "knex", "prisma", "typeorm"}
+    SQL = {"postgres", "mysql", "mssql", "oracle", "sqlite"}
+    ORM = {"Entity", "ViewEntity", "Table", "kysely", "drizzle", "knex", "prisma", "typeorm",
+           "django", "sqlalchemy", "mikroorm", "sequelize"}
+    COLLECTIONS = {"Schema", "mongoose"}
     by_proto: dict = {}
+    mongo_ids = []
     for n in builder.nodes.values():
         if n.kind != "external":
             continue
         pr = (n.attrs or {}).get("protocol")
         if pr in SQL:
             by_proto.setdefault(pr, []).append(n.id)
+        elif pr == "mongodb":
+            mongo_ids.append(n.id)
     # Only tables an ORM declared (not bare Laravel migration tables / raw SQL names)
     pending = [n for n in builder.nodes.values()
                if n.kind == "table" and not (n.attrs or {}).get("system")
                and (n.attrs or {}).get("orm") in ORM]
+    pending_col = [n for n in builder.nodes.values()
+                   if n.kind == "table" and not (n.attrs or {}).get("system")
+                   and ((n.attrs or {}).get("orm") in COLLECTIONS or (n.attrs or {}).get("collection"))]
     if pending and sum(1 for ids in by_proto.values() if len(ids) == 1) >= 1:
         # one SQL system total across protocols, or one per protocol with all tables going to the only SQL proto
         sole = [ids[0] for ids in by_proto.values() if len(ids) == 1]
@@ -752,6 +760,16 @@ def attach(builder, root: Path) -> dict:
                                      op="table", via=f"sole {(builder.nodes[nid].attrs or {}).get('protocol')} system")
                     st["tables"] = st.get("tables", 0) + 1
                     st["sole_attach"] = st.get("sole_attach", 0) + 1
+    if pending_col and len(mongo_ids) == 1:
+        nid = mongo_ids[0]
+        for n in pending_col:
+            if (n.attrs or {}).get("system"):
+                continue
+            n.attrs.setdefault("system", nid)
+            builder.add_edge(n.id, nid, "CONNECTS_TO", n.file, n.line, "heuristic",
+                             op="table", via="sole mongodb system")
+            st["tables"] = st.get("tables", 0) + 1
+            st["sole_attach"] = st.get("sole_attach", 0) + 1
 
     attach_redis_es_resources(builder, root, st)
     _attach_http_hosts(builder, node, st)
@@ -960,36 +978,91 @@ def render_external(res: dict, max_items: int = 60) -> str:
     return "\n".join(L)
 
 
-# ------------------------------------------------------------------ Redis key prefixes / Elasticsearch indices (#41 step 4)
+# ------------------------------------------------------------------ Redis key prefixes / Elasticsearch indices (#41 step 4, #159)
 _REDIS_CALL = re.compile(
     r"""(?:redis|cache|client|r|conn|store)\s*\.\s*(?:async_)?(?:get|set|setex|setnx|add|delete|del|exists|expire|hget|hset|hdel|hgetall|incr|decr|lpush|rpush|sadd|zadd|keys|mget|mset|getdel|unlink|get_or_set|set_many|delete_many|has_key|touch|fetch|getex)\s*\(\s*""",
     re.I,
 )
 _ES_INDEX_KW = re.compile(
-    r"""\.(?:index|search|delete_by_query|update_by_query|indices\.create|indices\.delete|indices\.exists)\s*\(\s*""",
+    r"""\.(?:index|search|delete_by_query|update_by_query|indices\.create|indices\.delete|indices\.exists|indices\.putAlias|indices\.updateAliases)\s*\(\s*""",
     re.I,
 )
 _FSTR_PREFIX = re.compile(r"""^[fF]?["']([^"'{}$]*:)(?:\{|\$\{)""")  # f"cache:user:{id}" / f'a:{x}'
 _TPL_PREFIX = re.compile(r"""^`([^`${]*:)(?:\$\{)""")                 # `website:${id}`
 _LIT_KEY = re.compile(r"""^["']([\w.:\-]+/?)["']""")                  # "cache:user:1" or 'posts'
+_CONCAT_PREFIX = re.compile(r"""^["']([^"']+:)["']\s*\+""")           # "cache:user:" + id
+_FORMAT_PREFIX = re.compile(                                        # "cache:user:{}".format(id) / "...%s" % id
+    r"""^["']([^"'{}%]*:)(?:\{\}|\{[^}]*\}|%[sd])["']\s*(?:\.format\s*\(|%)"""
+)
 # Word-boundary so API_KEY_PREFIX / DISPLAY_KEY_PREFIX do not match KEY_PREFIX.
 _KEY_PREFIX_ASSIGN = re.compile(
     r"""["']?\b(?:KEY_PREFIX|key_prefix|keyPrefix|INDEX_PREFIX|index_prefix|indexPrefix)\b["']?\s*[=:]\s*["']([^"']+)["']""",
 )
 _ENV_DEFAULT_PREFIX = re.compile(
-    r"""(?:getenv|env|os\.environ\.get)\s*\(\s*["'](\w*(?:INDEX_PREFIX|KEY_PREFIX|PREFIX)\w*)["']\s*,\s*["']([^"']+)["']""",
+    r"""(?:getenv|env|os\.environ\.get|os\.Getenv)\s*\(\s*["'](\w*(?:INDEX_PREFIX|KEY_PREFIX)\w*)["']\s*,\s*["']([^"']+)["']""",
     re.I,
 )
 # Helper-returned / assigned key templates (saleor: `return f"login:fail:ip:{ip}"`).
 _KEY_EXPR_BIND = re.compile(
-    r"""(?:return\s+|=\s*)([fF]["'][^"']*["']|`[^`]*`)""",
+    r"""(?:return\s+|=\s*)([fF]["'][^"']*["']|`[^`]*`|["'][^"']+:["']\s*\+\s*[^;\n]+|["'][^"']+["']\s*\.\s*format\s*\([^)]*\))""",
 )
+_REDIS_CLIENT = re.compile(
+    r"""(?:(?:from|import)\s+(?:redis|aioredis|django_redis)\b"""
+    r"""|require\s*\(\s*['"](?:ioredis|redis|@redis/client)['"]"""
+    r"""|from\s+['"](?:ioredis|redis|@redis/client)['"]"""
+    r"""|\bredis\.(?:Redis|StrictRedis|from_url|asyncio)\b"""
+    r"""|\bnew\s+Redis\s*\("""
+    r"""|django\.core\.cache"""
+    r"""|django_redis"""
+    r"""|\bRedis::"""
+    r"""|\bCache::(?:store|get|put|forever)"""
+    r"""|\bpredis\b"""
+    r"""|\\Redis\b"""
+    r"""|\bKEY_PREFIX\b|\bkeyPrefix\b|\bkey_prefix\b)""",
+    re.I,
+)
+_ES_CLIENT = re.compile(
+    r"""(?:elasticsearch|Elasticsearch|OpenSearch|opensearch|@elastic/elasticsearch"""
+    r"""|elasticsearch-php|olivere/elastic|RestHighLevelClient|ElasticsearchClient"""
+    r"""|INDEX_PREFIX|index_prefix|indexPrefix)""",
+)
+_GENERIC_REDIS_NS = {
+    "id", "cd", "email", "name", "type", "key", "value", "data", "url", "path", "file",
+    "date", "time", "status", "code", "text", "html", "json", "xml", "http", "https",
+    "uuid", "token", "user", "item", "row", "col", "idx", "num", "str",
+}
+_SCAN_EXTS = ("**/*.py", "**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.php",
+              "**/*.go", "**/*.java", "**/*.kt")
+_HELPER_DEF = re.compile(
+    r"""(?:(?:async\s+)?(?:def|function)\s+(\w+)\s*\(|(?:const|let|var|export(?:\s+async)?(?:\s+function)?)\s+(\w+)\s*=\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*=>)"""
+)
+_ASSIGN_CALL = re.compile(r"""\b(\w+)\s*=\s*(?:await\s+)?(\w+)\s*\(""")
+_ES_INDEX_PROP = re.compile(
+    r"""\b(?:index|indices|alias|aliases|indexName|index_name)\s*[:=]\s*(?:\[\s*)?["']([^"']+)["']"""
+)
+_ES_INDEX_LIST = re.compile(r"""\b(?:indices|aliases|Index)\s*[:=]\s*\[([^\]]{0,400})\]""")
+_ES_CONST = re.compile(
+    r"""\b(?:INDEX(?:_NAME|_ALIAS)?|ES_INDEX|ELASTIC(?:SEARCH)?_INDEX|SEARCH_INDEX|indexName)\b\s*[:=]\s*["']([^"']+)["']"""
+)
+_ES_CALL_LIT = re.compile(
+    r"""\.(?:index|search|indices|WithIndex|Index)\s*\(\s*["']([^"']+)["']"""
+)
+
+
+def _strip_noise(txt: str) -> str:
+    """Drop comments and docstrings so a loose 'redis' mention is not treated as a client."""
+    txt = re.sub(r"/\*.*?\*/", "", txt, flags=re.S)
+    txt = re.sub(r"(?m)//.*?$", "", txt)
+    txt = re.sub(r"(?m)#.*?$", "", txt)
+    txt = re.sub(r'(?s)"""(?:\\.|[^"\\])*"""', "", txt)
+    txt = re.sub(r"(?s)'''(?:\\.|[^'\\])*'''", "", txt)
+    return txt
 
 
 def _prefix_of(expr: str) -> str | None:
     """Static prefix of a redis/cache key expression (`cache:user:{id}` -> `cache:user:`)."""
     e = (expr or "").strip()
-    for rx in (_FSTR_PREFIX, _TPL_PREFIX):
+    for rx in (_FSTR_PREFIX, _TPL_PREFIX, _CONCAT_PREFIX, _FORMAT_PREFIX):
         m = rx.match(e)
         if m and len(m.group(1)) >= 2:
             return m.group(1)
@@ -999,6 +1072,10 @@ def _prefix_of(expr: str) -> str | None:
         parts = m.group(1).rsplit(":", 1)
         if len(parts) == 2 and parts[0]:
             return parts[0] + ":"
+    # `"cache:user:%s" % uid` without going through _FORMAT_PREFIX (already covered) or format()
+    m = re.match(r"""^["']([^"']+:)["']\s*%""", e)
+    if m:
+        return m.group(1)
     return None
 
 
@@ -1032,7 +1109,7 @@ def _arg0(src: str, call_end: int) -> str | None:
     return None
 
 
-def _ok_redis_prefix(p: str) -> bool:
+def _ok_redis_prefix(p: str, *, bare: bool = False) -> bool:
     if not p or len(p) < 2 or len(p) > 80 or " " in p or "\n" in p:
         return False
     body = p.rstrip(":")
@@ -1048,7 +1125,12 @@ def _ok_redis_prefix(p: str) -> bool:
             # multi-segment prefixes like login:fail:ip:
             if not re.match(r"^[A-Za-z_][\w.\-/]*(?:\:[\w.\-/]+)*:$", p):
                 return False
-    elif not re.match(r"^[A-Za-z_][\w.\-]*_?$", p):
+        head = p.split(":", 1)[0]
+        # Short / generic namespaces (`id:`, `cd:`, `email:`) are field labels more often than cache keys.
+        if len(head) < 3 or head.lower() in _GENERIC_REDIS_NS:
+            return False
+    elif not bare or not re.match(r"^[A-Za-z_][\w.\-]*_?$", p):
+        # Bare product-name tokens only count when they come from KEY_PREFIX / keyPrefix.
         return False
     return True
 
@@ -1066,19 +1148,54 @@ def _ok_es_index(name: str) -> bool:
     return True
 
 
+def _helper_prefixes(txt: str) -> dict:
+    """Function / arrow name -> redis key prefix built in that helper (one file)."""
+    out = {}
+    for m in _HELPER_DEF.finditer(txt):
+        name = m.group(1) or m.group(2)
+        if not name:
+            continue
+        window = txt[m.end(): m.end() + 500]
+        for bm in _KEY_EXPR_BIND.finditer(window):
+            pfx = _prefix_of(bm.group(1))
+            if pfx and _ok_redis_prefix(pfx):
+                out[name] = pfx
+                break
+        else:
+            rm = re.search(r"""return\s+([^;\n]+)""", window)
+            if rm:
+                pfx = _prefix_of(rm.group(1).strip())
+                if pfx and _ok_redis_prefix(pfx):
+                    out[name] = pfx
+    return out
+
+
+def _resolve_redis_arg(a0: str, helpers: dict, assigns: dict) -> str | None:
+    """Prefix of a redis call argument: literal / template, helper call, or a variable bound to either."""
+    e = (a0 or "").strip()
+    pfx = _prefix_of(e)
+    if pfx:
+        return pfx
+    cm = re.match(r"""(?:await\s+)?(\w+)\s*\(""", e)
+    if cm and cm.group(1) in helpers:
+        return helpers[cm.group(1)]
+    if re.fullmatch(r"[A-Za-z_]\w*", e) and e in assigns:
+        return assigns[e]
+    return None
+
+
 def scan_redis_es_resources(root: Path) -> dict:
-    """Literal redis key prefixes and Elasticsearch index names in the project (#41 step 4)."""
+    """Literal redis key prefixes and Elasticsearch index names in the project (#41 step 4, #159)."""
     prefixes, indices = set(), set()
-    needles = ("redis", "Redis", "ioredis", "cache.", "cache[", "cache(", "KEY_PREFIX", "keyPrefix",
-               "elasticsearch", "Elasticsearch", "OpenSearch", "opensearch", "INDEX_PREFIX", "index_prefix")
     files = []
-    for pat in ("**/*.py", "**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.php"):
+    helper_files = []
+    for pat in _SCAN_EXTS:
         for pth in root.glob(pat):
             if not _SKIP.isdisjoint(pth.parts):
                 continue
-            # skip noisy generated / test-only OpenAPI fixtures for prefix assigns
             name = pth.name
-            if name.endswith((".test.ts", ".test.tsx", ".test.js", ".spec.ts", ".spec.tsx", ".spec.js")):
+            if name.endswith((".test.ts", ".test.tsx", ".test.js", ".spec.ts", ".spec.tsx", ".spec.js",
+                              "_test.go", "Test.java")):
                 continue
             if "/generated/" in str(pth).replace("\\", "/") or pth.parts[-2:] == ("generated", name):
                 continue
@@ -1086,61 +1203,88 @@ def scan_redis_es_resources(root: Path) -> dict:
                 txt = pth.read_text(errors="ignore")
             except Exception:
                 continue
-            if any(k in txt for k in needles):
-                files.append((pth, txt))
+            clean = _strip_noise(txt)
+            if _REDIS_CLIENT.search(clean) or _ES_CLIENT.search(clean) or _KEY_PREFIX_ASSIGN.search(clean):
+                files.append((pth, txt, clean))
+            elif _HELPER_DEF.search(clean) and (":" in clean):
+                helper_files.append(clean)
             if len(files) >= 400:
                 break
         if len(files) >= 400:
             break
 
-    redisish = ("redis", "Redis", "cache.", "cache[", "ioredis", "BullModule", "bullmq", "django.core.cache")
-    for f, txt in files:
-        is_redis_file = any(k in txt for k in redisish)
-        for m in _KEY_PREFIX_ASSIGN.finditer(txt):
+    helpers: dict = {}
+    for clean in helper_files:
+        helpers.update(_helper_prefixes(clean))
+    for _f, _txt, clean in files:
+        helpers.update(_helper_prefixes(clean))
+
+    for f, txt, clean in files:
+        is_redis_file = bool(_REDIS_CLIENT.search(clean))
+        is_es_file = bool(_ES_CLIENT.search(clean))
+        for m in _KEY_PREFIX_ASSIGN.finditer(clean):
             v = m.group(1)
             if "index" in m.group(0).lower():
                 if _ok_es_index(v):
                     indices.add(v)
-            elif _ok_redis_prefix(v):
+            elif _ok_redis_prefix(v, bare=True):
                 prefixes.add(v)
-        for m in _ENV_DEFAULT_PREFIX.finditer(txt):
+        for m in _ENV_DEFAULT_PREFIX.finditer(clean):
             key, default = m.group(1), m.group(2)
             if "INDEX" in key.upper():
                 if _ok_es_index(default):
                     indices.add(default)
-            elif _ok_redis_prefix(default):
+            elif _ok_redis_prefix(default, bare=True):
                 prefixes.add(default)
         if is_redis_file:
-            for m in _REDIS_CALL.finditer(txt):
-                a0 = _arg0(txt, m.end())
+            assigns = {}
+            for am in _ASSIGN_CALL.finditer(clean):
+                var, fn = am.group(1), am.group(2)
+                if fn in helpers:
+                    assigns[var] = helpers[fn]
+            for am in re.finditer(r"""\b(\w+)\s*=\s*([fF]?["'`][^;\n]+)""", clean):
+                pfx = _prefix_of(am.group(2).strip())
+                if pfx and _ok_redis_prefix(pfx):
+                    assigns[am.group(1)] = pfx
+            for m in _REDIS_CALL.finditer(clean):
+                a0 = _arg0(clean, m.end())
                 if not a0:
                     continue
                 if re.match(r"^\w+\s*=", a0) and not a0.lstrip().startswith(("key", "name", "path")):
                     km = re.search(r"""(?:key|name|path)\s*=\s*(.+)""", a0)
                     a0 = km.group(1).strip() if km else a0
-                pfx = _prefix_of(a0)
+                pfx = _resolve_redis_arg(a0, helpers, assigns)
                 if pfx and _ok_redis_prefix(pfx):
                     prefixes.add(pfx)
-            # Helper-returned / assigned key templates near redis/cache usage
-            for m in _KEY_EXPR_BIND.finditer(txt):
-                pfx = _prefix_of(m.group(1))
-                if pfx and _ok_redis_prefix(pfx):
-                    prefixes.add(pfx)
-        for m in re.finditer(r"""\bindex\s*=\s*([fF]?["'`][^"'`]*["'`]|f["'][^"']*\{)""", txt):
-            expr = m.group(1)
-            pfx = _prefix_of(expr) if ("{" in expr or "$" in expr) else None
-            lit = re.match(r"""[fF]?["']([^"'{}$]+)["']""", expr.rstrip("{"))
-            if pfx and _ok_es_index(pfx.rstrip(":")):
-                indices.add(pfx.rstrip(":"))
-            elif lit and _ok_es_index(lit.group(1)):
-                indices.add(lit.group(1))
-        for m in _ES_INDEX_KW.finditer(txt):
-            a0 = _arg0(txt, m.end())
-            if not a0 or a0.lstrip().startswith("index"):
-                continue
-            lit = re.match(r"""[fF]?["']([^"'{}$]+)["']""", a0)
-            if lit and _ok_es_index(lit.group(1)):
-                indices.add(lit.group(1))
+        if is_es_file:
+            for m in re.finditer(r"""\bindex\s*=\s*([fF]?["'`][^"'`]*["'`]|f["'][^"']*\{)""", clean):
+                expr = m.group(1)
+                pfx = _prefix_of(expr) if ("{" in expr or "$" in expr) else None
+                lit = re.match(r"""[fF]?["']([^"'{}$]+)["']""", expr.rstrip("{"))
+                if pfx and _ok_es_index(pfx.rstrip(":")):
+                    indices.add(pfx.rstrip(":"))
+                elif lit and _ok_es_index(lit.group(1)):
+                    indices.add(lit.group(1))
+            for m in _ES_INDEX_KW.finditer(clean):
+                a0 = _arg0(clean, m.end())
+                if not a0 or a0.lstrip().startswith("index"):
+                    continue
+                lit = re.match(r"""[fF]?["']([^"'{}$]+)["']""", a0)
+                if lit and _ok_es_index(lit.group(1)):
+                    indices.add(lit.group(1))
+            for m in _ES_INDEX_PROP.finditer(clean):
+                if _ok_es_index(m.group(1)):
+                    indices.add(m.group(1))
+            for m in _ES_INDEX_LIST.finditer(clean):
+                for lit in re.findall(r"""["']([^"']+)["']""", m.group(1)):
+                    if _ok_es_index(lit):
+                        indices.add(lit)
+            for m in _ES_CONST.finditer(clean):
+                if _ok_es_index(m.group(1)):
+                    indices.add(m.group(1))
+            for m in _ES_CALL_LIT.finditer(clean):
+                if _ok_es_index(m.group(1)):
+                    indices.add(m.group(1))
     return {"key_prefixes": sorted(prefixes), "indices": sorted(indices)}
 
 

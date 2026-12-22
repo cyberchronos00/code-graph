@@ -1337,7 +1337,7 @@ Shown by `cg external`.
 | open-webui | redis / ES without attrs | redis prefixes + `open_webui_collections` / `open_webui` indices | `ELASTICSEARCH_INDEX_PREFIX` default; short unrelated index kwargs filtered |
 | shop-py fixture | – | `cache:user:`, `sess:`, `login:block:ip:`, `shop:` + index `shop_products` | unit coverage |
 
-Edge-only `ddiff` is silent for this step (attrs only). Leftover FPs / missed helper-only keys -> follow-up.
+Edge-only `ddiff` is silent for this step (attrs only). Follow-up (#159) drops short / generic Redis namespaces and comment-only Redis mentions, and records helper-built keys plus sibling Prisma schemas inside the repo bound.
 
 ## pydantic-settings broker field defaults (#157)
 

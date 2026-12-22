@@ -59,13 +59,195 @@ def _ensure_column(b: GraphBuilder, table: str, col: str, file=None, line=None) 
     return cid
 
 
-def prisma_files(root: Path) -> list:
+_PRISMA_GLOBS = ("schema.prisma", "prisma/schema.prisma", "prisma/*.prisma", "prisma/schema/*.prisma", "src/prisma/*.prisma")
+
+
+def _rel_to(path: Path, root: Path) -> str:
+    """Path of `path` from `root`, including `../` when a sibling package sits outside the indexed app."""
+    try:
+        return str(path.resolve().relative_to(root.resolve()))
+    except ValueError:
+        import os
+        return os.path.relpath(path.resolve(), root.resolve())
+
+
+def _inside(path: Path, bound: Path) -> bool:
+    try:
+        path.resolve().relative_to(bound.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _has_project_marker(p: Path) -> bool:
+    if p == p.parent:          # filesystem root
+        return False
+    return (p / "pnpm-workspace.yaml").is_file() or (p / "package.json").is_file() \
+        or (p / "turbo.json").is_file() or (p / "nx.json").is_file() or (p / "lerna.json").is_file()
+
+
+def _reachable_prisma(path: Path, root: Path, bound: Path) -> bool:
+    """True when a schema is inside the repo bound, or a relative hint one package-parent up."""
+    if not path.is_file():
+        return False
+    if _inside(path, bound):
+        return True
+    # ../prisma/schema.prisma next to the indexed app, still under the app's parent.
+    return _inside(path, root.resolve().parent)
+
+
+def _repo_bound(root: Path) -> Path:
+    """Highest directory Prisma discovery may walk: the git root, else workspace / package ancestors of `root`.
+
+    Intermediate folders such as `apps/` often have no package.json; keep walking across one unmarked parent
+    so `apps/web` still reaches the monorepo root. Do not walk the whole filesystem.
+    """
+    cur = root.resolve()
+    for p in (cur, *cur.parents):
+        if (p / ".git").exists():
+            return p
+    bound = cur
+    unmarked = 0
+    for p in cur.parents:
+        if _has_project_marker(p):
+            bound = p
+            unmarked = 0
+            continue
+        unmarked += 1
+        if unmarked >= 2:
+            break
+    return bound
+
+
+def _read_json(path: Path) -> dict:
+    import json
+    try:
+        data = json.loads(path.read_text())
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _workspace_globs(ws: Path) -> list[str]:
+    globs = []
+    pkg = _read_json(ws / "package.json")
+    ws_field = pkg.get("workspaces")
+    if isinstance(ws_field, list):
+        globs += [g for g in ws_field if isinstance(g, str)]
+    elif isinstance(ws_field, dict):
+        globs += [g for g in (ws_field.get("packages") or []) if isinstance(g, str)]
+    yml = ws / "pnpm-workspace.yaml"
+    if yml.is_file():
+        try:
+            txt = yml.read_text()
+        except Exception:
+            txt = ""
+        globs += re.findall(r"""^\s*-\s*['"]?([^'"\n#]+)['"]?\s*$""", txt, re.M)
+    return globs
+
+
+def _workspace_packages(ws: Path) -> list[Path]:
+    out = []
+    for g in _workspace_globs(ws):
+        g = g.strip().rstrip("/")
+        if not g or g.startswith("!"):
+            continue
+        for p in sorted(ws.glob(g)):
+            if p.is_dir() and COMMON_SKIP.isdisjoint(p.parts):
+                out.append(p)
+    return out
+
+
+def _pkg_deps(pkg_dir: Path) -> set[str]:
+    pkg = _read_json(pkg_dir / "package.json")
+    names = set()
+    for key in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
+        names.update((pkg.get(key) or {}).keys())
+    return names
+
+
+def _prisma_schema_hint(pkg_dir: Path) -> Path | None:
+    """`package.json` `prisma.schema` (relative path, may leave the package)."""
+    schema = (_read_json(pkg_dir / "package.json").get("prisma") or {})
+    rel = schema.get("schema") if isinstance(schema, dict) else None
+    if not isinstance(rel, str) or not rel.strip():
+        return None
+    cand = (pkg_dir / rel).resolve()
+    return cand if cand.is_file() else None
+
+
+def _local_prisma(root: Path) -> list:
     files = []
-    for pat in ("schema.prisma", "prisma/schema.prisma", "prisma/*.prisma", "prisma/schema/*.prisma", "src/prisma/*.prisma"):
+    for pat in _PRISMA_GLOBS:
         files += sorted(root.glob(pat))
     if not files:
         files = [p for p in sorted(root.rglob("*.prisma")) if COMMON_SKIP.isdisjoint(p.parts)][:20]
-    return list(dict.fromkeys(files))
+    return files
+
+
+def _prisma_in_dir(d: Path) -> list:
+    files = []
+    for pat in _PRISMA_GLOBS:
+        files += sorted(d.glob(pat))
+    return files
+
+
+def prisma_files(root: Path) -> list:
+    """Prisma schemas of the indexed root, plus sibling / workspace schemas reachable inside the repo (#159).
+
+    When only one app package is indexed, a schema in `packages/db` or at `../prisma/schema.prisma` is still
+    read if it stays inside the git / workspace bound. A schema outside that bound is not followed.
+    """
+    root = Path(root)
+    files = list(_local_prisma(root))
+    bound = _repo_bound(root)
+    hint = _prisma_schema_hint(root)
+    # package.json prisma.schema may be ../prisma/schema.prisma (one level above the app).
+    if hint and _reachable_prisma(hint, root, bound):
+        files.append(hint)
+    uses_prisma = bool(hint) or bool({"prisma", "@prisma/client"} & _pkg_deps(root)) or bool(files)
+    # Only look outside the indexed package when it has no schema of its own (the monorepo-app case).
+    if not files or (hint and hint.resolve() not in {p.resolve() for p in files}):
+        cur = root.resolve()
+        for anc in (cur, *cur.parents):
+            if anc != bound and not _inside(anc, bound):
+                break
+            if anc != cur:
+                ah = _prisma_schema_hint(anc)
+                if ah and _inside(ah, bound):
+                    files.append(ah)
+                files += [p for p in _prisma_in_dir(anc) if _inside(p, bound)]
+            for pkg in _workspace_packages(anc):
+                if pkg.resolve() == cur:
+                    continue
+                name = _read_json(pkg / "package.json").get("name")
+                deps = _pkg_deps(root)
+                if deps and name and name not in deps and not uses_prisma:
+                    continue
+                # A Prisma app with no local schema takes sibling workspace schemas (shared db package).
+                if uses_prisma or (name and name in deps) or not deps:
+                    ph = _prisma_schema_hint(pkg)
+                    if ph and _inside(ph, bound):
+                        files.append(ph)
+                    files += [p for p in _prisma_in_dir(pkg) if _inside(p, bound)]
+            if anc == bound:
+                break
+        for rel in ("../prisma/schema.prisma", "../db/prisma/schema.prisma",
+                    "../packages/db/prisma/schema.prisma", "../packages/prisma/schema.prisma"):
+            cand = (root / rel).resolve()
+            if _reachable_prisma(cand, root, bound):
+                files.append(cand)
+    cleaned = []
+    for p in files:
+        try:
+            rp = p.resolve()
+        except Exception:
+            continue
+        if not _reachable_prisma(rp, root, bound):
+            continue
+        if COMMON_SKIP.isdisjoint(rp.parts):
+            cleaned.append(rp)
+    return list(dict.fromkeys(cleaned))[:20]
 
 
 PRISMA_PROVIDERS = {"postgresql": "postgres", "postgres": "postgres", "cockroachdb": "postgres", "mysql": "mysql",
@@ -96,7 +278,7 @@ def prisma_datasources(root: Path, models: dict) -> list:
             txt = f.read_text()
         except Exception:
             continue
-        rel = str(f.relative_to(root))
+        rel = _rel_to(f, root)
         for m in re.finditer(r"^datasource\s+(\w+)\s*\{(.*?)^\}", txt, re.S | re.M):
             body = re.sub(r"(?m)(^|\s)//[^\n]*", r"\1", m.group(2))   # not the // of a URL
             pv = re.search(r"^\s*provider\s*=\s*\"([^\"]+)\"", body, re.M)
@@ -256,6 +438,52 @@ def drizzle_datasources(root: Path, drizzle_tables: list) -> list:
     return out
 
 
+def mikroorm_datasources(root: Path, entity_tables: list) -> list:
+    """`MikroORM.init({ type, clientUrl|dbName|host })` / `defineConfig({...})` (#159)."""
+    out, files = [], []
+    for pat in ("**/mikro-orm.config.ts", "**/mikro-orm.config.js", "**/mikroorm.config.ts",
+                "**/orm.config.ts", "**/database.module.ts"):
+        files += [p for p in root.glob(pat) if COMMON_SKIP.isdisjoint(p.parts)]
+    files = list(dict.fromkeys(files))[:20]
+    for f in files:
+        try:
+            txt = f.read_text()
+        except Exception:
+            continue
+        if "MikroORM" not in txt and "mikro-orm" not in txt.lower() and "defineConfig" not in txt:
+            continue
+        rel = _rel_to(f, root)
+        body = re.sub(r"(?m)(^|\s)//[^\n]*", r"\1", txt)
+        tv = re.search(r"""\btype\s*:\s*['\"](\w+)['\"]""", body)
+        proto = SQL_DIALECTS.get((tv.group(1) if tv else "").lower())
+        uv = re.search(r"""\b(?:clientUrl|client_url|url)\s*:\s*([^,\n}]+)""", body)
+        hv = re.search(r"""\bhost\s*:\s*([^,\n}]+)""", body)
+        url = _env_or_lit(uv.group(1).strip().rstrip(",")) if uv else None
+        host = _env_or_lit(hv.group(1).strip().rstrip(",")) if hv else None
+        if url is None and host is None:
+            continue
+        if proto is None and url and url[0] == "lit":
+            from ...external import parse_dsn
+            d = parse_dsn(url[1])
+            proto = d["protocol"] if d else None
+        if proto is None:
+            proto = "postgres" if url and url[0] == "env" else None
+        if proto is None:
+            continue
+        line = 1
+        dm = re.search(r"""\b(?:MikroORM\.init|defineConfig|clientUrl|type)\s*[:.(]""", txt)
+        if dm:
+            line = txt[:dm.start()].count("\n") + 1
+        fact = {"datasource": "default", "protocol": proto, "file": rel, "line": line,
+                "var": "default", "module": rel, "library": "mikroorm", "tables": sorted(entity_tables)}
+        if url:
+            fact["url"] = url
+        else:
+            fact["host"] = host
+        out.append(fact)
+    return out
+
+
 def parse_drizzle_tables(root: Path) -> dict:
     """`export const users = pgTable('users', ...)` / mysqlTable / sqliteTable -> {var: table} (#41)."""
     out = {}
@@ -278,17 +506,12 @@ def parse_drizzle_tables(root: Path) -> dict:
 def parse_prisma(root: Path) -> dict:
     """model Name { field Type @map("col") ... @@map("table") } -> {Name: {table, fields: {field: column}, file, line}}"""
     models = {}
-    files = []
-    for pat in ("schema.prisma", "prisma/schema.prisma", "prisma/*.prisma", "prisma/schema/*.prisma", "src/prisma/*.prisma"):
-        files += sorted(root.glob(pat))
-    if not files:
-        files = [p for p in sorted(root.rglob("*.prisma")) if COMMON_SKIP.isdisjoint(p.parts)][:20]
-    for f in dict.fromkeys(files):
+    for f in prisma_files(root):
         try:
             txt = f.read_text()
         except Exception:
             continue
-        rel = str(f.relative_to(root))
+        rel = _rel_to(f, root)
         for m in re.finditer(r"^model\s+(\w+)\s*\{(.*?)^\}", txt, re.S | re.M):
             name, body = m.group(1), m.group(2)
             line = txt[:m.start()].count("\n") + 1
@@ -500,7 +723,9 @@ def contribute_data(project: Project, b: GraphBuilder, ctx) -> dict:
     typeorm_tables = sorted({n.name for n in b.nodes.values()
                              if n.kind == "table" and (n.attrs or {}).get("orm") in ("Entity", "ViewEntity", "Table")})
     drizzle_names_list = sorted(set(drizzle.values()) | set(drizzle_names.values()))
-    extra = typeorm_datasources(project.root, typeorm_tables) + drizzle_datasources(project.root, drizzle_names_list)
+    extra = (typeorm_datasources(project.root, typeorm_tables)
+             + drizzle_datasources(project.root, drizzle_names_list)
+             + mikroorm_datasources(project.root, typeorm_tables))
     if extra:
         b.external_facts = getattr(b, "external_facts", []) + extra
     st["tables"] = sum(1 for n in b.nodes.values() if n.kind == "table" and n.lang == "ts")
