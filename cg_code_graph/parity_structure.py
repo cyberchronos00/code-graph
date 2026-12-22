@@ -26,6 +26,13 @@ its wire name when one is declared (Swift `CodingKeys` raw values, Kotlin `@Seri
 fields, an IDF-weighted overlap of at least MIN_FIELD_SCORE, a shared name word or a higher overlap, mutual best and
 the margin.
 
+UI state types (`*State`, nested `State`, names that contain the word State) use a wider shape: computed properties
+count too, at COMPUTED_WEIGHT; boolean prefixes `is` / `show` / `should` / `has` / `can` fold (`isLoading` meets
+`showLoading`); a trailing `Visible` drops after that fold (`isErrorVisible` meets `shouldShowError`); and one level
+of nested local sub-state is flattened so inner fields contribute. A UI-state pair also needs two shared fields that
+are not generic (`id`, `title`, `name`, …). Once one member of a screen's State / Action / Effect (or Event) trio is
+paired, the remaining sibling roles in that family pair when each side has exactly one unmatched type of that role.
+
 A pair is accepted when it shares a use (any feature but w:) and either two uses or two name words, its IDF-weighted
 cosine is at least MIN_SCORE, both symbols are each other's best candidate, the runner-up scores below MARGIN times
 the best, and category, UI-ness and architecture role agree (`compatible`). Learned rules come from the
@@ -49,6 +56,13 @@ MAX_DF = 40
 SPECIFIC_FILES = 3           # a shared use found in more files than this on either side is generic (`l10n:cancel`)
 MIN_FIELDS = 3
 MIN_FIELD_SCORE = 0.5
+COMPUTED_WEIGHT = 0.5          # UI-state computed properties count, stored matches still dominate
+BOOL_PREFIX = {"is", "show", "should", "has", "can"}
+GENERIC_FIELDS = {"id", "title", "name", "type", "value", "key", "index"}
+TRIO_ROLE = {"state": "state", "action": "action", "effect": "effect", "event": "effect"}
+FIELD_TYPE = re.compile(r"\b(?:var|let|val)\s+`?(\w+)`?\s*:\s*([A-Z][\w.]*)")
+FIELD_INIT = re.compile(r"\b(?:var|let)\s+`?(\w+)`?\s*=\s*([A-Z][\w.]*)\s*\(")
+PROP_KINDS = {"computed", "observed", "lazy", "custom", "delegated", "abstract"}
 PREVIEW = re.compile(r"Preview")           # Compose @Preview functions / PreviewParameterProviders, SwiftUI previews                  # features shared by more symbols than this do not propose candidates
 L10N = re.compile(r"\b(?:Localizations|L10n|R\.string|BitwardenString|CommonStrings|[A-Z]\w*Strings)\.([A-Za-z_]\w*)")
 STR = re.compile(r'"((?:[^"\\\n]|\\.){5,80})"')
@@ -129,6 +143,54 @@ def _words(name: str) -> list[str]:
     return [w.lower() for w in re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z0-9]+|[A-Z]+", name or "")]
 
 
+def is_ui_state(fq: str) -> bool:
+    """A screen / view state type: nested `State`, `*State`, or a name that still carries the word State."""
+    sh = _short(fq)
+    ws = _words(sh)
+    return sh == "State" or (ws and (ws[-1] == "state" or "state" in ws))
+
+
+def trio_role(fq: str) -> str | None:
+    """`state` / `action` / `effect` for a screen trio member (`Effect` and `Event` share a role)."""
+    sh = _short(fq)
+    ws = _words(sh)
+    if sh in TRIO_ROLE:
+        return TRIO_ROLE[sh]
+    if ws and ws[-1] in TRIO_ROLE:
+        return TRIO_ROLE[ws[-1]]
+    if is_ui_state(fq):
+        return "state"
+    return None
+
+
+def trio_family(fq: str, types: set) -> tuple:
+    """Nested trio members share their owner; top-level ones share the stem with the role suffix dropped."""
+    if "." in fq and fq.rsplit(".", 1)[0] in types:
+        return ("nest", fq.rsplit(".", 1)[0])
+    ws = _words(_short(fq))
+    if ws and ws[-1] in TRIO_ROLE:
+        ws = ws[:-1]
+    while ws and ws[-1] in ("view", "screen", "ui", "bindings"):
+        ws = ws[:-1]
+    return ("stem", "".join(ws) or _fold(_short(fq)))
+
+
+def _ui_field(name: str) -> str:
+    """Fold a UI-state property: drop boolean prefixes, then a trailing Visible (`isErrorVisible` -> `error`)."""
+    ws = _words(name)
+    folded = False
+    while ws and ws[0] in BOOL_PREFIX:
+        ws = ws[1:]
+        folded = True
+    if folded and ws and ws[-1] == "visible":
+        ws = ws[:-1]
+    return _fold("".join(ws)) if ws else _fold(name)
+
+
+def _generic_field(feat: str) -> bool:
+    return feat.split(":", 1)[-1] in GENERIC_FIELDS
+
+
 class Side:
     """One graph: its symbols' spans, outgoing edges and source lines."""
 
@@ -160,6 +222,25 @@ class Side:
                 continue
             o, nm = r["fqn"].rsplit(".", 1)
             self.decl[o].append((nm, r["kind"], r["file"], r["line"]))
+        self.props = defaultdict(list)         # owner fqn -> [(name, file, line)] of computed / custom properties
+        for r in c.execute("SELECT fqn, file, line, attrs FROM nodes WHERE kind='method' AND fqn IS NOT NULL "
+                           "AND file IS NOT NULL"):
+            a = json.loads(r["attrs"] or "{}")
+            if a.get("property") not in PROP_KINDS or "." not in r["fqn"] or ".Companion." in r["fqn"]:
+                continue
+            o, nm = r["fqn"].rsplit(".", 1)
+            self.props[o].append((nm, r["file"], r["line"]))
+        self.types, self.type_file, self.by_short = set(), {}, defaultdict(list)
+        for r in c.execute("SELECT fqn, name, file FROM nodes WHERE kind IN "
+                           "('class','struct','enum','protocol','interface','object','actor','trait') "
+                           "AND fqn IS NOT NULL"):
+            fq = (r["fqn"] or r["name"] or "").replace(".Companion.", ".")
+            if not fq or fq.endswith(".Companion"):
+                continue
+            self.types.add(fq)
+            self.type_file[fq] = r["file"]
+            self.by_short[_short(fq)].append(fq)
+        self._shape: dict = {}
         c.close()
 
     def fields(self, fq: str) -> set:
@@ -184,6 +265,75 @@ class Side:
             if len(k) > 1:
                 out.add(("case:" if kind == "enum_case" else "field:") + k)
         return out
+
+    def ui_shape(self, fq: str, flatten: bool = True) -> dict:
+        """UI-state shape: stored fields at weight 1, computed properties at COMPUTED_WEIGHT, boolean prefixes
+        folded, and (once) the fields of a nested local sub-state type."""
+        key = (fq, flatten)
+        if key in self._shape:
+            return self._shape[key]
+        out: dict = {}
+
+        def add(name, weight, wire=None):
+            k = _ui_field(wire or name)
+            if len(k) > 1:
+                feat = "field:" + k
+                out[feat] = max(out.get(feat, 0.0), weight)
+
+        raw = {}
+        for nm, kind, file, line in self.decl.get(fq + ".CodingKeys", ()):
+            m = RAW_CASE.search(self.text(file, line, line))
+            if m:
+                raw[m.group(1)] = m.group(2)
+        nested = []
+        for nm, kind, file, line in self.decl.get(fq, ()):
+            if kind == "enum_case":
+                k = _fold(nm)
+                if len(k) > 1:
+                    out["case:" + k] = 1.0
+                continue
+            wire = raw.get(nm)
+            if not wire:
+                m = WIRE.search(self.text(file, line, line))
+                if not m and line > 1:
+                    prev = self.text(file, line - 1, line - 1)
+                    m = None if re.search(r"\b(?:val|var|let)\s", prev) else WIRE.search(prev)
+                wire = m.group(1) if m else None
+            add(nm, 1.0, wire)
+            if flatten:
+                nested.append((nm, file, line))
+        for nm, file, line in self.props.get(fq, ()):
+            add(nm, COMPUTED_WEIGHT)
+        if flatten:
+            for nm, file, line in nested:
+                sub = self._field_type(nm, file, line, fq)
+                if sub and sub != fq:
+                    for f, w in self.ui_shape(sub, flatten=False).items():
+                        out[f] = max(out.get(f, 0.0), w)
+        self._shape[key] = out
+        return out
+
+    def _field_type(self, nm: str, file: str, line: int, owner: str) -> str | None:
+        """Local type of a stored field, from `: Type` or `= Type(` on the declaration line."""
+        text = self.text(file, line, line)
+        hit = None
+        for rx in (FIELD_TYPE, FIELD_INIT):
+            m = rx.search(text)
+            if m and m.group(1) == nm:
+                hit = m.group(2).rsplit(".", 1)[-1]
+                break
+        if not hit:
+            return None
+        cands = [t for t in self.by_short.get(hit, ()) if t != owner]
+        if not cands:
+            return None
+        same_owner = [t for t in cands if t.rsplit(".", 1)[0] == owner]
+        if len(same_owner) == 1:
+            return same_owner[0]
+        same_file = [t for t in cands if self.type_file.get(t) == file]
+        if len(same_file) == 1:
+            return same_file[0]
+        return cands[0] if len(cands) == 1 else None
 
     def text(self, file: str, a: int, b: int) -> str:
         if file not in self.lines:
@@ -342,14 +492,30 @@ def _apply_rules(rules, out, sym_of, cat_of, t_syms, t_cat, used):
     out["missing"] = keep
 
 
+def _shape_of(side, fq: str) -> dict:
+    if is_ui_state(fq):
+        return side.ui_shape(fq)
+    return {f: 1.0 for f in side.fields(fq)}
+
+
 def _by_fields(sS, sT, out, sym_of, cat_of, t_syms, t_cat, used, S, T):
     """Types still missing, paired by the fields they declare (`ViewItemState` / `VaultItemState`, a Swift
-    `Codable` model and its Kotlin `@Serializable` port)."""
-    src = {r["symbol"]: sS.fields(r["symbol"]) for r in out["missing"] if cat_of.get(r["symbol"]) == "type"
-           and "owner_matched" not in r}
-    src = {k: v for k, v in src.items() if len(v) >= MIN_FIELDS and _short(k) != "CodingKeys"}
-    tgt = {fq: sT.fields(fq) for fq in t_syms if t_cat.get(fq) == "type" and fq not in used}
-    tgt = {k: v for k, v in tgt.items() if len(v) >= MIN_FIELDS and _short(k) != "CodingKeys"}
+    `Codable` model and its Kotlin `@Serializable` port). UI states compare a wider shape (computed properties,
+    folded boolean prefixes, one nested sub-state). Nested types whose owner already matched are considered only
+    against unmatched nested types of the counterpart owner."""
+    lock = {r["symbol"]: r["owner_matched"] for r in out["missing"] if r.get("owner_matched")}
+    src = {}
+    for r in out["missing"]:
+        fq = r["symbol"]
+        if cat_of.get(fq) != "type" or _short(fq) == "CodingKeys":
+            continue
+        if fq in lock and not (is_ui_state(fq) or trio_role(fq)):
+            continue
+        src[fq] = _shape_of(sS, fq)
+    src = {k: v for k, v in src.items() if len(v) >= MIN_FIELDS}
+    tgt = {fq: _shape_of(sT, fq) for fq in t_syms if t_cat.get(fq) == "type" and fq not in used
+           and _short(fq) != "CodingKeys"}
+    tgt = {k: v for k, v in tgt.items() if len(v) >= MIN_FIELDS}
     if not src or not tgt:
         return
     df = Counter()
@@ -362,12 +528,28 @@ def _by_fields(sS, sT, out, sym_of, cat_of, t_syms, t_cat, used, S, T):
         for f in fs:
             inv[f].append(fq)
 
+    def nested_under(fq, owner):
+        return "." in fq and fq.rsplit(".", 1)[0] == owner
+
     def score(fq, t):
         a, b = src[fq], tgt[t]
-        sh = a & b
+        ui = is_ui_state(fq) and is_ui_state(t)
+        if ui:
+            sh = set(a) & set(b)
+        else:
+            # model types keep stored-property pairing; a UI shape is not compared with a plain model
+            if is_ui_state(fq) or is_ui_state(t):
+                a = {f: 1.0 for f in sS.fields(fq)}
+                b = {f: 1.0 for f in sT.fields(t)}
+            sh = set(a) & set(b)
         if len(sh) < MIN_FIELDS:
             return 0.0, sh
-        sc = sum(w[f] for f in sh) / sum(w[f] for f in a | b)
+        if ui and sum(1 for f in sh if not _generic_field(f)) < 2:
+            return 0.0, sh
+        union = set(a) | set(b)
+        num = sum(w[f] * min(a[f], b[f]) for f in sh)
+        den = sum(w[f] * max(a.get(f, 0.0), b.get(f, 0.0)) for f in union)
+        sc = num / den if den else 0.0
         words = name_words(fq) & name_words(t)
         if sc < MIN_FIELD_SCORE or (not words and sc < 0.75):
             return 0.0, sh
@@ -375,8 +557,10 @@ def _by_fields(sS, sT, out, sym_of, cat_of, t_syms, t_cat, used, S, T):
 
     best = {}
     for fq, fs in src.items():
+        owner = lock.get(fq)
         cands = {t for f in fs if df[f] <= MAX_DF for t in inv[f]
-                 if compatible(fq, "type", t, "type", S["_ui"].get(fq), T["_ui"].get(t))}
+                 if compatible(fq, "type", t, "type", S["_ui"].get(fq), T["_ui"].get(t))
+                 and (owner is None or nested_under(t, owner))}
         scored = sorted(((score(fq, t), t) for t in cands), key=lambda x: -x[0][0])
         if scored and scored[0][0][0] > 0 and (len(scored) == 1 or scored[1][0][0] < MARGIN * scored[0][0][0]):
             best[fq] = (scored[0][1], scored[0][0][0], scored[0][0][1])
@@ -391,6 +575,78 @@ def _by_fields(sS, sT, out, sym_of, cat_of, t_syms, t_cat, used, S, T):
             used.add(t)
             ev = sorted(sh, key=lambda f: (f.startswith("w:"), -w.get(f, 0), f))[:6]
             out["matched"].append(dict(row, target=t, confidence="fields", score=round(sc, 2), evidence=ev))
+        else:
+            keep.append(row)
+    out["missing"] = keep
+
+
+def _pair_trios(sS, sT, out, cat_of, t_syms, t_cat, used):
+    """Once one of a screen's State / Action / Effect (Event) is paired, pair the remaining sibling roles in that
+    family when each side has exactly one unmatched type of the role."""
+    src_types = {fq for fq, c in cat_of.items() if c == "type"}
+    tgt_types = {fq for fq, c in t_cat.items() if c == "type"}
+    nest_map, stem_map = {}, {}
+    for r in out["matched"]:
+        sf, tf = r["symbol"], r.get("target")
+        if not tf or cat_of.get(sf) != "type" or t_cat.get(tf) != "type":
+            continue
+        if trio_role(sf) and trio_role(tf) and trio_role(sf) == trio_role(tf):
+            fs, ft = trio_family(sf, src_types), trio_family(tf, tgt_types)
+            if fs[0] == "nest" and ft[0] == "nest":
+                nest_map.setdefault(fs[1], set()).add(ft[1])
+            elif fs[0] == "stem" and ft[0] == "stem":
+                stem_map.setdefault(fs[1], set()).add(ft[1])
+        so = sf.rsplit(".", 1)[0] if "." in sf else None
+        to = tf.rsplit(".", 1)[0] if "." in tf else None
+        if so in src_types and to in tgt_types:
+            nest_map.setdefault(so, set()).add(to)
+    # owners already paired by name (Processor / ViewModel) also unlock nested siblings
+    for r in out["matched"]:
+        sf, tf = r["symbol"], r.get("target")
+        if sf in src_types and tf in tgt_types:
+            nest_map.setdefault(sf, set()).add(tf)
+
+    def unique(xs):
+        return next(iter(xs)) if xs and len(xs) == 1 else None
+
+    missing = {r["symbol"]: r for r in out["missing"] if cat_of.get(r["symbol"]) == "type" and trio_role(r["symbol"])}
+    unmatched_t = [fq for fq in tgt_types if fq not in used and trio_role(fq)]
+    proposals = []
+    for fq, row in missing.items():
+        role = trio_role(fq)
+        fam = trio_family(fq, src_types)
+        want = None
+        if fam[0] == "nest":
+            owners = nest_map.get(fam[1]) or set()
+            if row.get("owner_matched"):
+                owners = {row["owner_matched"]} | owners
+            owner_t = unique(owners)
+            if owner_t:
+                cands = [t for t in unmatched_t if trio_role(t) == role and trio_family(t, tgt_types) == ("nest", owner_t)]
+                want = unique(cands)
+        else:
+            stems = stem_map.get(fam[1]) or set()
+            stem_t = unique(stems)
+            if stem_t:
+                cands = [t for t in unmatched_t if trio_role(t) == role and trio_family(t, tgt_types) == ("stem", stem_t)]
+                want = unique(cands)
+        if want:
+            proposals.append((fq, want, role, row))
+    by_t = defaultdict(list)
+    for fq, t, role, row in proposals:
+        by_t[t].append(fq)
+    taken_s, taken_t = set(), set()
+    keep = []
+    paired = {fq: (t, role, row) for fq, t, role, row in proposals if len(by_t[t]) == 1}
+    for row in out["missing"]:
+        got = paired.get(row["symbol"])
+        if got and got[0] not in used and got[0] not in taken_t and row["symbol"] not in taken_s:
+            t, role, _ = got
+            used.add(t)
+            taken_s.add(row["symbol"])
+            taken_t.add(t)
+            out["matched"].append(dict(row, target=t, confidence="fields", score=1.0,
+                                       evidence=[f"trio:{role}"]))
         else:
             keep.append(row)
     out["missing"] = keep
@@ -462,6 +718,7 @@ def _structure(S, T, out, sym_of, cat_of, t_syms, t_cat, used):
     out["missing"] = keep
     _members(sS, sT, out, sym_of, cat_of, t_syms, t_cat, used, S, T)
     _by_fields(sS, sT, out, sym_of, cat_of, t_syms, t_cat, used, S, T)
+    _pair_trios(sS, sT, out, cat_of, t_syms, t_cat, used)
 
 
 def _members(sS, sT, out, sym_of, cat_of, t_syms, t_cat, used, S, T):
