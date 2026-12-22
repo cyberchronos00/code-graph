@@ -654,7 +654,7 @@ def effective(root: str | Path, python_roots: list[str] | None = None, gates: st
     if plans_dir:
         row("plans.dir", plans_dir, "flag --plans-dir")
     else:
-        row("plans.dir", pl.get("dir", "plans/ in the cg checkout"), f"{fname} plans.dir" if "dir" in pl else "built-in")
+        row("plans.dir", pl.get("dir", "plans/ in the project root"), f"{fname} plans.dir" if "dir" in pl else "built-in")
     row("plans.text_mention_dirs", pl.get("text_mention_dirs") or PR.values("laravel", "plans", "text_mention_dirs"),
         f"{fname} plans.text_mention_dirs" if pl.get("text_mention_dirs") else "preset laravel")
     row("plans.short_prefixes", PR.values("laravel", "plans", "short_prefixes"), "preset laravel")

@@ -592,7 +592,7 @@
   function keyNav (e) {
     const k = e.key
     if ((k === 'Enter' || k === ' ') && /^(BUTTON|A|SUMMARY)$/.test((e.target && e.target.tagName) || '')) return
-    if (k === '/') { const ls = $('lsearch'); const t = ls && ls.offsetParent ? ls : $('spec'); t.focus(); t.select(); e.preventDefault(); return }
+    if (k === '/') { const ls = $('lsearch'); const t = ls && ls.offsetParent ? ls : ($('mode').value === 'path' ? $('pathfrom') : $('spec')); t.focus(); t.select(); e.preventDefault(); return }
     if (k === '?') { $('help').hidden = !$('help').hidden; e.preventDefault(); return }
     if (k === 'l' || k === 'L') { if (data) toggleList(); e.preventDefault(); return }
     if (!cy || !data) return
@@ -704,8 +704,10 @@
     return out
   }
   function runAction (mode, spec) {
-    $('mode').value = mode; $('spec').value = spec
-    $('mode').dispatchEvent(new Event('change')); hideMenu(); go()
+    $('mode').value = mode
+    $('mode').dispatchEvent(new Event('change'))
+    setSpecs(String(spec).split(',').map((s) => s.trim()).filter(Boolean))
+    hideMenu(); go()
   }
   function copyText (txt, btn) {
     const done = (ok) => { if (!btn) return; const t = btn.textContent; btn.textContent = ok ? 'copied' : 'copy failed'; setTimeout(() => { btn.textContent = t }, 1200) }
@@ -898,10 +900,94 @@
     if (data.report) $('panelbody').innerHTML = '<h2>plan check report</h2><div class="hint">click a node for its role, evidence and source</div><pre class="report">' + esc(data.report) + '</pre>'
   }
 
+  let stopSeq = 0
+  function fitChrome () {
+    const hdr = document.querySelector('header')
+    const main = document.querySelector('main')
+    if (hdr && main) main.style.top = hdr.offsetHeight + 'px'
+    const st = $('status'); const cy = $('cy')
+    if (st && cy) cy.style.top = Math.max(34, st.offsetHeight) + 'px'
+  }
+  function pathMode () { return $('mode').value === 'path' }
+  function modeVis () {
+    const path = pathMode()
+    $('specbox').hidden = path
+    $('pathbox').hidden = !path
+    $('sinks').style.display = $('mode').value === 'downstream' ? '' : 'none'
+    $('spec').placeholder = $('mode').value === 'plan' ? 'plan name' : 'Search a symbol, table, route…'
+    fitChrome()
+  }
+  function addStop (value) {
+    const wrap = document.createElement('span'); wrap.className = 'pathstop'
+    const id = 'suggstop' + (stopSeq++)
+    const inp = document.createElement('input')
+    inp.className = 'pathstopin'; inp.placeholder = 'via'; inp.autocomplete = 'off'
+    inp.setAttribute('aria-label', 'path waypoint'); inp.setAttribute('list', id)
+    if (value) inp.value = value
+    const dl = document.createElement('datalist'); dl.id = id
+    const rm = document.createElement('button'); rm.type = 'button'; rm.textContent = '×'; rm.title = 'remove this stop'
+    rm.onclick = () => { wrap.remove(); fitChrome() }
+    inp.oninput = () => suggestField(inp, dl)
+    inp.onkeydown = (e) => { if (e.key === 'Enter') go() }
+    wrap.appendChild(inp); wrap.appendChild(dl); wrap.appendChild(rm)
+    $('pathstops').appendChild(wrap); fitChrome()
+    return inp
+  }
+  function collectSpecs () {
+    if (pathMode()) {
+      const stops = [...$('pathstops').querySelectorAll('.pathstopin')].map((el) => el.value.trim()).filter(Boolean)
+      return [$('pathfrom').value.trim(), ...stops, $('pathto').value.trim()].filter(Boolean)
+    }
+    return $('spec').value.split(',').map((s) => s.trim()).filter(Boolean)
+  }
+  function setSpecs (specs) {
+    const list = (specs || []).map((s) => String(s).trim()).filter(Boolean)
+    if (pathMode()) {
+      $('pathstops').innerHTML = ''
+      $('pathfrom').value = list[0] || ''
+      $('pathto').value = list.length > 1 ? list[list.length - 1] : ''
+      for (const via of list.slice(1, -1)) addStop(via)
+    } else {
+      $('spec').value = list.join(', ')
+    }
+  }
+  function fillDatalist (dl, rows) {
+    dl.innerHTML = rows.map((x) => `<option value="${esc(x.kind === 'method' ? x.fqn : (x.kind === 'page' ? 'page:' + x.name : x.id))}">${esc(x.kind)} ${esc(x.file || '')}</option>`).join('')
+  }
+  function keepCommaPrefix (el, prev) {
+    const opts = el.list ? [...el.list.options].map((o) => o.value) : []
+    if (opts.includes(el.value) && prev.includes(',')) {
+      const i = prev.lastIndexOf(',')
+      el.value = prev.slice(0, i + 1) + ' ' + el.value
+    }
+  }
+  function clearView () {
+    data = null; byId = {}
+    if (cy) cy.elements().remove()
+    $('panelbody').innerHTML = '<div class="hint">The last query did not return a graph.</div>'
+    $('legendbox').hidden = true
+    $('cy').setAttribute('aria-label', 'graph view (empty until a query runs)')
+  }
+  function showError (g) {
+    clearView()
+    const st = $('status'); st.classList.add('err')
+    const hint = g.hint && !(g.error || '').includes(g.hint) ? ' ' + g.hint : ''
+    st.innerHTML = 'error: ' + esc(g.error || '') + esc(hint)
+    if (g.open_in_impact) {
+      st.appendChild(document.createTextNode(' '))
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'openimpact'; b.textContent = 'open in impact'
+      b.onclick = () => { $('mode').value = 'impact'; modeVis(); setSpecs([g.open_in_impact]); go() }
+      st.appendChild(b)
+    }
+    document.body.dataset.ready = 'error'
+    fitChrome()
+  }
+
   function readHash () {
     const p = new URLSearchParams(location.hash.slice(1))
     if (p.get('mode')) $('mode').value = p.get('mode')
-    if (p.getAll('spec').length) $('spec').value = p.getAll('spec').join(', ')
+    modeVis()
+    if (p.getAll('spec').length) setSpecs(p.getAll('spec'))
     if (p.has('sinks')) $('sinks').value = p.get('sinks')
     if (p.get('min_conf')) $('minconf').value = p.get('min_conf')
     if (p.get('layout')) $('layout').value = p.get('layout') === 'breadthfirst' ? 'layered' : p.get('layout')
@@ -909,7 +995,7 @@
   }
 
   async function go (pushHash) {
-    const specs = $('spec').value.split(',').map((s) => s.trim()).filter(Boolean)
+    const specs = collectSpecs()
     if (!specs.length) return
     const q = new URLSearchParams(); q.set('mode', $('mode').value); for (const s of specs) q.append('spec', s)
     if ($('mode').value === 'downstream') q.set('sinks', $('sinks').value)
@@ -924,8 +1010,9 @@
     hideLanding()
     $('status').textContent = 'loading…'
     const r = await fetch('/api/graph?' + q.toString()); const g = await r.json()
-    if (!r.ok) { $('status').textContent = 'error: ' + (g.error || r.status); document.body.dataset.ready = 'error'; return }
-    if (!g.nodes.length) { $('status').textContent = 'nothing matched; try search suggestions'; document.body.dataset.ready = 'empty'; return }
+    if (!r.ok) { showError(g.error ? g : { error: r.status }); return }
+    $('status').classList.remove('err')
+    if (!g.nodes.length) { clearView(); $('status').textContent = 'nothing matched; try search suggestions'; document.body.dataset.ready = 'empty'; fitChrome(); return }
     setData(g)
     const p = new URLSearchParams(location.hash.slice(1))
     if (p.get('expand')) { applyExpand(p.get('expand').split('|')); render() }
@@ -948,12 +1035,22 @@
   }
 
   let sugT = null
+  let specTyped = ''
   function suggest () {
+    keepCommaPrefix($('spec'), specTyped)
+    specTyped = $('spec').value
     clearTimeout(sugT)
     sugT = setTimeout(async () => {
       const last = $('spec').value.split(',').pop().trim(); if (last.length < 3 || STATIC) return
       const r = await fetch('/api/search?limit=25&q=' + encodeURIComponent(last)); const rows = await r.json()
-      $('sugg').innerHTML = rows.map((x) => `<option value="${esc(x.kind === 'method' ? x.fqn : (x.kind === 'page' ? 'page:' + x.name : x.id))}">${esc(x.kind)} ${esc(x.file || '')}</option>`).join('')
+      fillDatalist($('sugg'), rows)
+    }, 200)
+  }
+  function suggestField (inp, dl) {
+    clearTimeout(inp._sugT)
+    inp._sugT = setTimeout(async () => {
+      const q = inp.value.trim(); if (q.length < 3 || STATIC) return
+      const r = await fetch('/api/search?limit=25&q=' + encodeURIComponent(q)); fillDatalist(dl, await r.json())
     }, 200)
   }
 
@@ -961,12 +1058,12 @@
   const getJSON = async (u) => { const r = await fetch(u); return r.ok ? r.json() : null }
   function hideLanding () { $('landing').hidden = true; $('legendbox').hidden = false }
   function runPreset (p) {
-    $('mode').value = p.mode; $('spec').value = p.specs.join(', '); if (p.sinks) $('sinks').value = p.sinks.join(',')
-    $('mode').dispatchEvent(new Event('change')); go()
+    $('mode').value = p.mode; if (p.sinks) $('sinks').value = p.sinks.join(',')
+    $('mode').dispatchEvent(new Event('change')); setSpecs(p.specs); go()
   }
   function runHit (x) {
-    $('mode').value = DEFAULT_MODE[x.kind] || 'impact'; $('spec').value = x.id
-    $('mode').dispatchEvent(new Event('change')); go()
+    $('mode').value = DEFAULT_MODE[x.kind] || 'impact'
+    $('mode').dispatchEvent(new Event('change')); setSpecs([x.id]); go()
   }
   async function landing () {
     const box = $('landing'); box.hidden = false; $('legendbox').hidden = true; $('fitall').hidden = true
@@ -1060,22 +1157,37 @@
       } else if (e.key === 'Backspace' && !typing && lastCluster) { foldCluster(lastCluster); e.preventDefault() }
       else if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey) keyNav(e)
     })
-    const sinkVis = () => { $('sinks').style.display = $('mode').value === 'downstream' ? '' : 'none' }
-    $('mode').addEventListener('change', sinkVis); sinkVis()
+    $('mode').addEventListener('change', () => {
+      if (pathMode()) {
+        if (!$('pathfrom').value && !$('pathto').value && $('spec').value) setSpecs($('spec').value.split(','))
+      } else if (!$('spec').value) {
+        const specs = [$('pathfrom').value, ...[...$('pathstops').querySelectorAll('.pathstopin')].map((el) => el.value), $('pathto').value]
+        if (specs.some((s) => s.trim())) $('spec').value = specs.map((s) => s.trim()).filter(Boolean).join(', ')
+      }
+      modeVis()
+    })
+    modeVis()
     if (STATIC) {
-      for (const id of ['mode', 'spec', 'sinks', 'minconf', 'go']) $(id).disabled = true
+      for (const id of ['mode', 'spec', 'pathfrom', 'pathto', 'addstop', 'sinks', 'minconf', 'go']) $(id).disabled = true
       $('home').removeAttribute('href')
       $('spec').value = STATIC.title
       if ([...$('mode').options].some((o) => o.value === STATIC.graph.meta.mode)) $('mode').value = STATIC.graph.meta.mode
+      modeVis()
       setData(STATIC.graph, STATIC.title)
       return
     }
     $('home').onclick = (e) => { e.preventDefault(); history.pushState(null, '', location.pathname + location.search); landing() }
-    window.addEventListener('popstate', () => { const h = readHash(); sinkVis(); if (h.getAll('spec').length) go(false); else landing() })
+    window.addEventListener('popstate', () => { const h = readHash(); if (h.getAll('spec').length) go(false); else landing() })
+    window.addEventListener('resize', fitChrome)
     $('go').onclick = () => go(); $('spec').oninput = suggest
     $('spec').onkeydown = (e) => { if (e.key === 'Enter') go() }
+    $('pathfrom').oninput = () => suggestField($('pathfrom'), $('suggfrom'))
+    $('pathto').oninput = () => suggestField($('pathto'), $('suggto'))
+    $('pathfrom').onkeydown = (e) => { if (e.key === 'Enter') go() }
+    $('pathto').onkeydown = (e) => { if (e.key === 'Enter') go() }
+    $('addstop').onclick = () => addStop()
     presetsP = getJSON('/api/presets').then((x) => x || [])
-    const h = readHash(); sinkVis()
+    const h = readHash()
     if (h.getAll('spec').length) go(false); else landing()
   }
   init()

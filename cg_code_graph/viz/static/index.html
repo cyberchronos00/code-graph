@@ -18,7 +18,13 @@
       <option value="path" title="one evidence path: source, [via…,] target">path</option>
       <option value="plan" title="planned-change overlay (plans/&lt;name&gt;.yaml)">plan</option>
     </select>
-    <div class="specbox"><input id="spec" aria-label="query spec" list="sugg" placeholder="Search a symbol, table, route…" title="spec(s), comma separated: Class::method, table.column, page:/route, connection:x, request_key:timezone; path: source, [via…,] target" autocomplete="off"><datalist id="sugg"></datalist></div>
+    <div class="specbox" id="specbox"><input id="spec" aria-label="query spec" list="sugg" placeholder="Search a symbol, table, route…" title="spec(s), comma separated: Class::method, table.column, page:/route, connection:x, request_key:timezone" autocomplete="off"><datalist id="sugg"></datalist></div>
+    <div class="pathbox" id="pathbox" hidden>
+      <label class="pathlab">From <input id="pathfrom" aria-label="path source" list="suggfrom" placeholder="source" autocomplete="off"><datalist id="suggfrom"></datalist></label>
+      <span id="pathstops"></span>
+      <button type="button" id="addstop" title="optional waypoint between source and target">Add stop</button>
+      <label class="pathlab">To <input id="pathto" aria-label="path target" list="suggto" placeholder="target" autocomplete="off"><datalist id="suggto"></datalist></label>
+    </div>
     <button id="go">Show</button>
   </div>
   <div class="grp filters">

@@ -43,8 +43,11 @@ PRESETS = [
 
 
 class App:
-    def __init__(self, db: str, roots: dict[str, str] | None = None, plans: str | None = None, presets: str | None = None):
+    def __init__(self, db: str, roots: dict[str, str] | None = None, plans: str | list[str] | None = None, presets: str | None = None):
         self.db = db
+        if plans is None:
+            from ..plans import resolve_plans_dir
+            plans = resolve_plans_dir(None, db)
         self.plans = plans
         self.presets_file = presets
         self.local = threading.local()
@@ -117,6 +120,33 @@ def menu(st: GraphStore, presets_file: str | None = None, plans: str | None = No
     return menu_
 
 
+def _api_error(app: App, path: str, qs: dict, exc: Exception) -> dict:
+    """JSON error for /api/*: message plus a mode hint when a single spec is a graph symbol."""
+    payload: dict = {"error": str(exc)}
+    if path != "/api/graph":
+        return payload
+    one = lambda k, d=None: (qs.get(k) or [d])[0]  # noqa: E731
+    mode = one("mode", "reaches")
+    specs = [s for s in (qs.get("spec") or []) if s]
+    from .. import plans as P
+    st = app.st()
+    if mode == "plan" and specs:
+        hint = P.plan_symbol_hint(st, specs[0])
+        if hint:
+            payload["hint"] = hint
+            payload["open_in_impact"] = specs[0]
+            if hint not in payload["error"]:
+                payload["error"] = f"{payload['error']}; {hint}"
+    elif mode == "path":
+        hint = P.path_symbol_hint(st, specs)
+        if hint:
+            payload["hint"] = hint
+            payload["open_in_impact"] = specs[0]
+            if hint not in payload["error"]:
+                payload["error"] = f"{payload['error']}; {hint}"
+    return payload
+
+
 def make_handler(app: App):
     class H(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):  # quiet
@@ -139,7 +169,7 @@ def make_handler(app: App):
                 except KeyError:
                     self._send(404, b'{"error":"not found"}')
                 except Exception as e:  # noqa: BLE001
-                    self._send(400, json.dumps({"error": str(e)}).encode())
+                    self._send(400, json.dumps(_api_error(app, u.path, parse_qs(u.query), e)).encode())
                 return
             rel = "index.html" if u.path in ("/", "") else u.path.lstrip("/")
             p = (STATIC / rel).resolve()
@@ -150,7 +180,7 @@ def make_handler(app: App):
     return H
 
 
-def serve(db: str, host="127.0.0.1", port=8177, roots: dict[str, str] | None = None, plans: str | None = None,
+def serve(db: str, host="127.0.0.1", port=8177, roots: dict[str, str] | None = None, plans: str | list[str] | None = None,
           presets: str | None = None):
     app = App(str(Path(db).resolve()), roots, plans, presets)
     httpd = ThreadingHTTPServer((host, port), make_handler(app))

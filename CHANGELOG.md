@@ -8,6 +8,10 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+### Fixed
+- Default plans folder is `plans/` in the indexed project root (each repo of a combined graph), never the installed package / site-packages. Plan-not-found names the searched path(s). (#238)
+- Viewer plan and path modes: a single graph symbol produces a mode hint and a one-click **open in impact** action. Path mode has From / To fields and optional stops; hash and copy-link keep every segment. (#238)
+
 ## [0.42.0] - 2026-12-19
 
 ### Fixed
