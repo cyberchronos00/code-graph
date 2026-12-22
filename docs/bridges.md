@@ -2,7 +2,8 @@
 
 A hybrid app calls native code by name. cg links each call to the Kotlin, Java, Swift or
 Objective-C handler on every platform, so `impact`, `downstream`, `tests` and `--platform`
-cross the bridge. Electron IPC and Tauri commands use the same endpoint model across processes.
+cross the bridge. Electron IPC, Tauri commands, Tauri events and Tauri channels use the same
+endpoint model across processes.
 
 ## Model
 
@@ -62,7 +63,8 @@ Process role replaces platform: Electron `main` / `preload` / `renderer`; Tauri 
 | `electron-ipc` | `endpoint:electron-ipc:settings:read` | `ipcRenderer.invoke` / `send`; `webContents.send` | `ipcMain.handle` / `on`; `ipcRenderer.on` |
 | `electron-preload` | `endpoint:electron-preload:api#readSettings` | `window.api.readSettings()` | `contextBridge.exposeInMainWorld('api', {readSettings})` |
 | `tauri` | `endpoint:tauri:greet`; plugins `endpoint:tauri:plugin:fs\|read_text_file` | `invoke('greet')` (`@tauri-apps/api` v1 or v2) | `#[tauri::command] fn greet` |
-| `tauri-event` | `endpoint:tauri-event:notes-changed` | `emit` / `emit_to` / `emit_str` / `emit_filter` with a literal name (Rust `app.emit("x", ..)`; webview `emit('x')`, `getCurrentWindow().emit('x')`, `emitTo(label, 'x')`) | `listen` / `listen_any` / `once` on the other side (a Rust closure or named fn, a webview callback) |
+| `tauri-event` | `endpoint:tauri-event:notes-changed` | `emit` / `emit_to` / `emit_str` / `emit_filter` with a literal name (Rust `app.emit("x", ..)`; webview `emit('x')`, `getCurrentWindow().emit('x')`, `emitTo(label, 'x')`); a helper that forwards its event-name parameter, called with a literal | `listen` / `listen_any` / `once` on the other side (a Rust closure or named fn, a webview callback); a listen helper called with a literal |
+| `tauri-channel` | `endpoint:tauri-channel:download#on_event` | `#[tauri::command]` argument `Channel<T>` that the core `send`s on | webview `new Channel()` / `onmessage`, passed to `invoke('download', { onEvent: channel })` |
 
 Channels are string literals, `const`s or enum members (
 `ipcMain.handle(IpcEvents.GET_FILES, fn)`). A project wrapper named after the Electron object (
@@ -85,7 +87,7 @@ a root `Cargo.toml` has its Rust core indexed from `<app>/src-tauri/Cargo.toml`.
 here means some other channel or command is received in this repo, but not this one. There is no
 `missing_on`. The module nodes of the files taking part get `attrs.process` (main, preload,
 renderer, webview, core), and the edges carry `attrs.process` of their side. Endpoint
-`transport` is `ipc` for `electron-ipc` / `tauri` / `tauri-event` and `local` for `electron-preload`.
+`transport` is `ipc` for `electron-ipc` / `tauri` / `tauri-event` / `tauri-channel` and `local` for `electron-preload`.
 
 A process role can be declared instead of inferred: `.cg.yaml` `platforms.processes` maps a
 glob to `main`, `preload`, `renderer`, `webview`, `core` or `worker`. In an app with IPC
@@ -104,12 +106,26 @@ platforms:
 Tauri events go both ways (core → webview and webview → core). The receiver is the callback
 when the listener names a function (`app.listen_any("sync", on_sync)`, `listen('x', onX)`),
 else the function or component that registers the listener. `tauri://` events (`tauri://focus`,
-`tauri://resize`) are emitted by Tauri itself and get no `no_sender`. Event names passed in a
-variable (`window.emit(event_name, ..)`, a `listen(eventName, ..)` helper) are not followed; while
-the repo has any, its literal names get no `no_receiver` / `no_sender` (`attrs.dynamic_names`,
-`stats.bridges.tauri.event_dynamic_names`). Webview files are scanned when they import
+`tauri://resize`) are emitted by Tauri itself and get no `no_sender`. A project helper that
+forwards its event-name parameter (`fn notify(app, name: &str) { app.emit(name, ..) }`,
+`const on = (name, cb) => listen(name, cb)`, `function emitEvent(name, payload) { emit(name, payload) }`)
+is expanded at call sites that pass a string literal: those sites become `tauri-event` senders
+or receivers (`via` is `notify -> emit`). A call site whose name is not a literal stays dynamic
+and unlinked. While the repo still has a dynamic name, its literal names get no `no_receiver` /
+`no_sender` (`attrs.dynamic_names`, `stats.bridges.tauri.event_dynamic_names`). `emit_to` /
+`emit_str_to` record the target on the send edge (`attrs.target.kind`: `Any`, `App`, `Window`,
+`Webview`, `WebviewWindow`, `AnyLabel`, or `label`, with `attrs.target.label` when the label
+is a literal), including `EventTarget::Any` and the other `EventTarget` values. `emit_filter` / `emit_str_filter` take the event name first and
+record `attrs.target.kind = filter`. Webview files are scanned when they import
 `@tauri-apps/api` or use `window.__TAURI__`. `.svelte` components are read like `.vue` ones:
 their `<script>` blocks and `on*={...}` handler attributes, with references on the component node.
+
+Tauri IPC channels (`tauri::ipc::Channel<T>`) stream from a command to the webview. The
+endpoint is `endpoint:tauri-channel:<command>#<arg>` using the Rust argument name; a JS
+camelCase key (`onEvent`) maps onto `on_event`. The sender is the core function that calls
+`arg.send(..)`; the receiver is the named `onmessage` handler, else the function that creates
+the `Channel` and passes it to `invoke`. A Channel argument that never `send`s is not an
+endpoint.
 
 ```text
 $ cg bridges --protocol tauri --db out/app.db      # tests/bridge_fixtures/tauri_app
@@ -183,7 +199,8 @@ listed at the end as `unresolved` (`stats.bridges.dynamic`: a count and up to 20
   in another file (unless this file creates exactly one).
 - Java is indexed by the language plugin; bridge registration is still a separate scan. Objective-C is scanned for registrations only.
 - Electron `MessagePort`, `utilityProcess`, preload listeners mapped through a renderer lookup
-  table. Tauri event names forwarded through helpers, `Channel<T>`, and Svelte template code
-  other than `on*` handler attributes (`{#each}`, `{expr}`, `bind:`). Plain-HTML frontends.
+  table. Tauri helper forwarding deeper than the helper's own call sites, a Channel stored and
+  sent from another function, and Svelte template code other than `on*` handler attributes
+  (`{#each}`, `{expr}`, `bind:`). Plain-HTML frontends.
 
 Public-app results: [web / native bridges](validation-log.md#web--native-bridges).

@@ -33,7 +33,12 @@ Process protocols (one app, two processes; receivers carry attrs.process instead
                      #[tauri::command] fn in the Rust core; check unregistered: not listed in generate_handler!
   tauri-event        endpoint:tauri-event:<name>; emit / emit_to / emit_str / emit_filter with a literal name (Rust
                      `app.emit("x", ..)`, webview `emit('x')`, `getCurrentWindow().emit('x')`, `emitTo(label, 'x')`)
-                     -> listen / listen_any / once (Rust closures, webview callbacks); `tauri://` names are Tauri's own
+                     -> listen / listen_any / once (Rust closures, webview callbacks); `tauri://` names are Tauri's own.
+                     A helper that forwards its event-name parameter (`fn notify(app, name) { app.emit(name, ..) }`,
+                     `const on = (name, cb) => listen(name, cb)`) is expanded at call sites that pass a literal.
+  tauri-channel      endpoint:tauri-channel:<command>#<arg>; `#[tauri::command] fn cmd(..., arg: Channel<T>)` sends with
+                     `arg.send(..)`; the webview creates `new Channel()`, sets `onmessage`, and passes it to
+                     `invoke('cmd', { arg: channel })` (JS camelCase keys match the Rust argument).
 no_receiver for these: the other side is in the repo (some channel / command is received) but not this one.
 """
 from __future__ import annotations
@@ -60,6 +65,7 @@ PROTOCOLS = {
     "tauri": "Tauri command (invoke('cmd') -> #[tauri::command] fn cmd registered in generate_handler!)",
     "tauri-event": "Tauri event (emit / emit_to('name') in Rust or the webview -> listen / once('name') on the other "
                    "side; `tauri://` events are emitted by Tauri itself)",
+    "tauri-channel": "Tauri IPC channel (command argument Channel<T>: Rust send -> webview Channel.onmessage)",
     "react-native-event": "React Native event (native sendEvent / RCTDeviceEventEmitter.emit / sendEventWithName / Expo "
                           "sendEvent -> NativeEventEmitter / DeviceEventEmitter addListener in JS)",
     "capacitor-event": "Capacitor plugin event (native notifyListeners('evt') -> Plugin.addListener('evt') in JS)",
@@ -69,8 +75,9 @@ PROTOCOLS = {
 # native -> app events: the JS listener is the receiver; no_sender only where the repo sends some event natively
 EVENT_PROTOCOLS = ("react-native-event", "capacitor-event")
 # protocols between processes of one app (no per-platform receivers)
-PROCESS_PROTOCOLS = ("electron-ipc", "electron-preload", "tauri", "tauri-event")
-TRANSPORT = {"electron-ipc": "ipc", "tauri": "ipc", "tauri-event": "ipc", "electron-preload": "local"}
+PROCESS_PROTOCOLS = ("electron-ipc", "electron-preload", "tauri", "tauri-event", "tauri-channel")
+TRANSPORT = {"electron-ipc": "ipc", "tauri": "ipc", "tauri-event": "ipc", "tauri-channel": "ipc",
+             "electron-preload": "local"}
 MOBILE = ("android", "ios", "macos")
 APP_LANGS = ("dart", "ts")          # the app side of a bridge (receivers there: a native -> app call)
 # Capacitor Plugin / CAPPlugin base-class methods: handled by the bridge on every platform unless a plugin overrides them
@@ -1167,16 +1174,34 @@ def tauri_receivers(project, builder) -> dict:
     return {"commands": n, "registered": len(registered)} if n else {}
 
 
-TAURI_EV_RS_SEND = re.compile(r"\.\s*(emit|emit_str|emit_all)\s*\(\s*\"([^\"]+)\"|"
-                              r"\.\s*(emit_to|emit_str_to|emit_filter|emit_str_filter)\s*\(\s*(?:[^,()]|\([^()]*\))+,\s*\"([^\"]+)\"")
+TAURI_EV_RS_CALL = re.compile(r"\.\s*(emit|emit_str|emit_all|emit_to|emit_str_to|emit_filter|emit_str_filter)\s*\(")
 TAURI_EV_RS_RECV = re.compile(r"\.\s*(listen|listen_any|once|once_any)\s*\(\s*\"([^\"]+)\"\s*,\s*(?:move\s*)?(\|[^|]*\||[A-Za-z_][\w:]*)?")
 TAURI_EV_JS_SEND = re.compile(r"""(?<![\w$])(?:\.\s*)?(emit)\s*\(\s*(['"`])([^'"`$\n]+)\2|"""
                               r"""(?<![\w$])(?:\.\s*)?(emitTo)\s*\(\s*[^,()]+,\s*(['"`])([^'"`$\n]+)\5""")
 TAURI_EV_JS_RECV = re.compile(r"""(?<![\w$])(?:\.\s*)?(listen|once)\s*(?:<[^>()]*>)?\s*\(\s*(['"`])([^'"`$\n]+)\2\s*,\s*([A-Za-z_$][\w$]*)?""")
-TAURI_EV_DYN_SEND = re.compile(r"""(?<![\w$])(?:\.\s*)?(?:emit|emit_str|emit_all)\s*\(\s*&?[A-Za-z_$][\w$.]*\s*[,)]""")
-TAURI_EV_DYN_RECV = re.compile(r"""(?<![\w$])(?:\.\s*)?(?:listen|listen_any|once)\s*(?:<[^>()]*>)?\s*\(\s*&?[A-Za-z_$][\w$.]*\s*,""")
+TAURI_EV_DYN_SEND = re.compile(r"""(?<![\w$])(?:\.\s*)?(?:emit|emit_str|emit_all|emit_to|emit_str_to|emit_filter|emit_str_filter)\s*\(""")
+TAURI_EV_DYN_RECV = re.compile(r"""(?<![\w$])(?:\.\s*)?(?:listen|listen_any|once|once_any)\s*(?:<[^>()]*>)?\s*\(""")
+TAURI_EV_JS_DYN_SEND = re.compile(r"""(?<![\w$])(?:\.\s*)?(?:emit|emitTo)\s*\(""")
+TAURI_EV_JS_DYN_RECV = re.compile(r"""(?<![\w$])(?:\.\s*)?(?:listen|once)\s*(?:<[^>()]*>)?\s*\(""")
 _JS_TOKEN = re.compile(r"""'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`|//[^\n]*|/\*.*?\*/""", re.S)
 JS_LIKE = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte")
+_RS_STR = re.compile(r'^"([^"]*)"$')
+_JS_STR = re.compile(r"""^(['"`])([^'"`$\n]+)\1$""")
+_IDENT = re.compile(r"^&?(?:[A-Za-z_][\w]*)$")
+_JS_IDENT = re.compile(r"^[A-Za-z_$][\w$]*$")
+_RS_FN = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_]\w*)\s*(?:<[^;{]*>)?\s*\(")
+_JS_FN = re.compile(
+    r"(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(|"
+    r"(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\s*)?\(")
+_TAURI_CMD_FN = re.compile(r"#\[\s*(?:tauri::)?command\b")
+_CHANNEL_TY = re.compile(r"\b(?:tauri\s*::\s*)?(?:ipc\s*::\s*)?Channel\b")
+_EVENT_TARGET_KIND = {
+    "Any": "Any", "any": "Any", "App": "App", "app": "App",
+    "AnyLabel": "AnyLabel", "labeled": "AnyLabel",
+    "Window": "Window", "window": "Window",
+    "Webview": "Webview", "webview": "Webview",
+    "WebviewWindow": "WebviewWindow", "webview_window": "WebviewWindow",
+}
 
 
 def _innermost(builder, by_file: dict, rel: str, line: int) -> str | None:
@@ -1208,11 +1233,184 @@ def _uses_tauri(root: Path, depth: int = 4) -> bool:
     return False
 
 
+def _match_delim(src: str, open_pos: int) -> int:
+    """Index of the closer matching src[open_pos] (`(`, `{`, `[`), or -1. Strings already kept by the comment strip."""
+    opener = src[open_pos]
+    closer = {"(": ")", "{": "}", "[": "]"}.get(opener)
+    if not closer:
+        return -1
+    depth, i, n = 0, open_pos, len(src)
+    while i < n:
+        c = src[i]
+        if c in "'\"`":
+            q, i = c, i + 1
+            while i < n and src[i] != q:
+                i += 2 if src[i] == "\\" else 1
+            i += 1
+            continue
+        if c == opener:
+            depth += 1
+        elif c == closer:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _split_args(src: str, open_pos: int) -> list[str] | None:
+    """Top-level arguments of the call whose `(` is at open_pos, stripped; None if the call is unbalanced."""
+    close = _match_delim(src, open_pos)
+    if close < 0:
+        return None
+    args, start, depth, i = [], open_pos + 1, 0, open_pos + 1
+    while i < close:
+        c = src[i]
+        if c in "'\"`":
+            q, i = c, i + 1
+            while i < close and src[i] != q:
+                i += 2 if src[i] == "\\" else 1
+            i += 1
+            continue
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == "," and depth == 0:
+            args.append(src[start:i].strip())
+            start = i + 1
+        i += 1
+    tail = src[start:close].strip()
+    if tail or args:
+        args.append(tail)
+    return args
+
+
+def _lit_name(expr: str, rust: bool) -> str | None:
+    e = expr.strip()
+    m = (_RS_STR if rust else _JS_STR).match(e)
+    if not m:
+        return None
+    return m.group(1) if rust else m.group(2)
+
+
+def _ident_name(expr: str, rust: bool) -> str | None:
+    e = expr.strip()
+    if rust:
+        e = e[1:] if e.startswith("&") else e
+        e = e[:-9] if e.endswith(".as_str()") else e
+        e = e[:-8] if e.endswith(".as_ref()") else e
+    return e if (_IDENT if rust else _JS_IDENT).match(e) else None
+
+
+def _param_names(params: str, rust: bool) -> list[str]:
+    names = []
+    for raw in _split_args("(" + params + ")", 0) or []:
+        p = raw.strip()
+        if not p or p in ("self", "&self", "&mut self", "mut self"):
+            continue
+        if rust:
+            p = re.sub(r"^mut\s+", "", p)
+            names.append(p.split(":", 1)[0].strip())
+        else:
+            p = re.sub(r"^\.\.\.", "", p)
+            names.append(re.split(r"[:=]", p, 1)[0].strip())
+    return [n for n in names if n]
+
+
+def _event_target(expr: str) -> dict:
+    """Scope of an emit_to / emit_str_to first argument: kind Any / App / Window / ... and a label when it is a literal."""
+    e = re.sub(r"\s+", " ", expr.strip())
+    lit = _lit_name(e, True) or _lit_name(e, False)
+    if lit is not None:
+        return {"kind": "label", "label": lit}
+    m = re.match(r"(?:tauri\s*::\s*)?EventTarget\s*::\s*(\w+)(?:\s*(?:\{(.*)\}|\((.*)\)))?$", e)
+    if not m:
+        return {"kind": "expr", "expr": e[:80]}
+    kind = _EVENT_TARGET_KIND.get(m.group(1), m.group(1))
+    out: dict = {"kind": kind}
+    body = (m.group(2) or m.group(3) or "").strip()
+    if body:
+        lab = None
+        lm = re.search(r"""(?:label\s*:\s*)?(?:\"([^\"]+)\"|'([^']+)')""", body)
+        if lm:
+            lab = lm.group(1) or lm.group(2)
+        if lab:
+            out["label"] = lab
+    return out
+
+
+def _enclosing_fn(src: str, pos: int, rust: bool):
+    """Innermost function around pos: (name, param names, decl start, body start, body end) or None."""
+    rx = _RS_FN if rust else _JS_FN
+    best = None
+    for m in rx.finditer(src, 0, pos):
+        name = m.group(1) if rust else (m.group(1) or m.group(2))
+        if not name or name in ("if", "for", "while", "match", "loop", "switch", "catch"):
+            continue
+        open_pos = src.find("(", m.start())
+        if open_pos < 0 or open_pos >= pos:
+            continue
+        close = _match_delim(src, open_pos)
+        if close < 0:
+            continue
+        params = _param_names(src[open_pos + 1:close], rust)
+        rest = src[close + 1:]
+        if rust:
+            brace = rest.find("{")
+            if brace < 0:
+                continue
+            body_start = close + 1 + brace
+            body_end = _match_delim(src, body_start)
+        else:
+            arrow = re.match(r"\s*(?::[^=]+)?\s*=>\s*", rest)
+            if arrow:
+                after = close + 1 + arrow.end()
+                if after < len(src) and src[after] == "{":
+                    body_start, body_end = after, _match_delim(src, after)
+                else:
+                    nl = src.find("\n", after)
+                    body_start, body_end = after, (nl if nl >= 0 else len(src))
+            else:
+                brace = rest.find("{")
+                if brace < 0:
+                    continue
+                body_start = close + 1 + brace
+                body_end = _match_delim(src, body_start)
+        if body_end < 0 or not (body_start <= pos <= body_end):
+            continue
+        best = (name, params, m.start(), body_start, body_end)
+    return best
+
+
+def _is_tauri_command(src: str, decl_start: int) -> bool:
+    window = src[max(0, decl_start - 240):decl_start]
+    return bool(_TAURI_CMD_FN.search(window))
+
+
+def _tauri_src(root: Path, rel: str, raw: str) -> str | None:
+    if rel.endswith(".rs"):
+        if "emit" not in raw and "listen" not in raw and "once" not in raw and "Channel" not in raw:
+            return None
+        src = strip_comments(raw)
+        return src if re.search(r"\btauri\b", src) else None
+    if rel.endswith(".d.ts") or not rel.endswith(JS_LIKE):
+        return None
+    if "@tauri-apps/api" not in raw and "__TAURI__" not in raw:
+        return None
+    return _JS_TOKEN.sub(lambda m: m.group(0) if m.group(0)[0] in "'\"`" else re.sub(r"[^\n]", " ", m.group(0)), raw)
+
+
+def _camel_to_snake(name: str) -> str:
+    return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).replace("-", "_").lower()
+
+
 def tauri_events(project, builder) -> dict:
-    """Tauri events (#111): a literal event name emitted on one side (Rust core or webview) and listened to on the
-    other -> SENDS_TO / RECEIVED_BY over endpoint:tauri-event:<name>. The receiver is the named callback when the
-    listener passes a function by name, else the function that registers the listener. Names built at run time
-    (`window.emit(event_name, ..)`) are not followed."""
+    """Tauri events (#111, #223): a literal event name emitted on one side (Rust core or webview) and listened to on
+    the other -> SENDS_TO / RECEIVED_BY over endpoint:tauri-event:<name>. The receiver is the named callback when the
+    listener passes a function by name, else the function that registers the listener. A helper that forwards its
+    event-name parameter is expanded at call sites that pass a literal. Names built at run time stay dynamic.
+    emit_to / emit_filter record the target scope on the send edge."""
     root = Path(project.root)
     if not _uses_tauri(root):
         return {}
@@ -1226,9 +1424,7 @@ def tauri_events(project, builder) -> dict:
         for n in ns:
             if n.kind in ("function", "method"):
                 named[f].setdefault(n.name.rsplit("::", 1)[-1].rsplit(".", 1)[-1], n.id)
-    sent = recv = 0
-    dyn = {"send": 0, "recv": 0}           # names passed in a variable: a helper forwards them (`listen(eventName, ..)`)
-    eps = set()
+    files: dict[str, tuple[str, bool]] = {}
     for rel in sorted(by_file):
         is_rs = rel.endswith(".rs")
         if not (is_rs or rel.endswith(JS_LIKE)) or rel.endswith(".d.ts"):
@@ -1237,54 +1433,386 @@ def tauri_events(project, builder) -> dict:
             raw = (root / rel).read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if is_rs:
-            if "emit" not in raw and "listen" not in raw and "once" not in raw:
+        src = _tauri_src(root, rel, raw)
+        if src is None:
+            continue
+        files[rel] = (src, is_rs)
+
+    helpers: dict[str, dict] = {}          # unique helper name -> {idx, kind, via, file, lang}
+    helper_spans: dict[str, list] = defaultdict(list)   # file -> [(body_start, body_end, param)]
+    ambiguous = set()
+    for rel, (src, is_rs) in files.items():
+        rust = is_rs
+        dyn_rx = TAURI_EV_DYN_SEND if rust else TAURI_EV_JS_DYN_SEND
+        dyn_recv = TAURI_EV_DYN_RECV if rust else TAURI_EV_JS_DYN_RECV
+        for kind, rx in (("send", dyn_rx), ("recv", dyn_recv)):
+            for m in rx.finditer(src):
+                open_pos = src.find("(", m.start())
+                args = _split_args(src, open_pos) if open_pos >= 0 else None
+                if not args:
+                    continue
+                via = m.group(0)
+                via = re.search(r"(emit\w*|listen\w*|once\w*)", via).group(1)
+                name_arg = args[0]
+                if rust and via in ("emit_to", "emit_str_to") and len(args) > 1:
+                    name_arg = args[1]
+                elif not rust and via == "emitTo" and len(args) > 1:
+                    name_arg = args[1]
+                ident = _ident_name(name_arg, rust)
+                if not ident:
+                    continue
+                enc = _enclosing_fn(src, m.start(), rust)
+                if not enc or ident not in enc[1] or _is_tauri_command(src, enc[2]):
+                    continue
+                hname, params = enc[0], enc[1]
+                rec = {"idx": params.index(ident), "kind": kind, "via": via, "file": rel, "lang": "rust" if rust else "js",
+                       "param": ident}
+                helper_spans[rel].append((enc[3], enc[4], ident, kind))
+                if hname in helpers and (helpers[hname]["file"] != rel or helpers[hname]["idx"] != rec["idx"]
+                                         or helpers[hname]["kind"] != kind):
+                    ambiguous.add(hname)
+                else:
+                    helpers[hname] = rec
+    for name in ambiguous:
+        helpers.pop(name, None)
+    if helpers:
+        hx_names = re.compile(r"(?<![\w$])(?:" + "|".join(map(re.escape, sorted(helpers))) + r")\s*\(")
+        for rel in sorted(by_file):
+            if rel in files:
                 continue
-            src = strip_comments(raw)
-            if not re.search(r"\btauri\b", src):
+            is_rs = rel.endswith(".rs")
+            if not (is_rs or rel.endswith(JS_LIKE)) or rel.endswith(".d.ts"):
                 continue
-        else:
-            if "@tauri-apps/api" not in raw and "__TAURI__" not in raw:
+            try:
+                raw = (root / rel).read_text(encoding="utf-8", errors="replace")
+            except OSError:
                 continue
-            src = _JS_TOKEN.sub(lambda m: m.group(0) if m.group(0)[0] in "'\"`" else re.sub(r"[^\n]", " ", m.group(0)), raw)
+            if not hx_names.search(raw):
+                continue
+            src = strip_comments(raw) if is_rs else _JS_TOKEN.sub(
+                lambda m: m.group(0) if m.group(0)[0] in "'\"`" else re.sub(r"[^\n]", " ", m.group(0)), raw)
+            files[rel] = (src, is_rs)
+
+    def _in_helper(rel: str, pos: int, ident: str | None, kind: str) -> bool:
+        if not ident:
+            return False
+        return any(a <= pos <= b and p == ident and k == kind for a, b, p, k in helper_spans.get(rel, ()))
+
+    sent = recv = 0
+    dyn = {"send": 0, "recv": 0}
+    eps = set()
+    helper_calls = defaultdict(int)
+
+    def _mark_builtin(nid, name):
+        if name.startswith("tauri://"):
+            builder.nodes[nid].attrs["builtin"] = True
+
+    def _send(name, who, rel, ln, side, via, extra=None):
+        nonlocal sent
+        nid = protocol_send(builder, "tauri-event", name, None, who, rel, ln, "exact", process=side, via=via,
+                            **(extra or {}))
+        _mark_builtin(nid, name)
+        eps.add(nid)
+        sent += 1
+
+    def _recv(name, h, rel, ln, side, via):
+        nonlocal recv
+        nid = protocol_receive(builder, "tauri-event", name, None, h, rel, ln, "exact", process=side, via=via)
+        _mark_builtin(nid, name)
+        eps.add(nid)
+        recv += 1
+
+    for rel, (src, is_rs) in files.items():
         side = "core" if is_rs else "webview"
-        lines = lambda pos: src.count("\n", 0, pos) + 1          # noqa: E731
-        dyn["send"] += len(TAURI_EV_DYN_SEND.findall(src))
-        dyn["recv"] += len(TAURI_EV_DYN_RECV.findall(src))
-        for m in (TAURI_EV_RS_SEND if is_rs else TAURI_EV_JS_SEND).finditer(src):
-            name = (m.group(2) or m.group(4)) if is_rs else (m.group(3) or m.group(6))
-            ln = lines(m.start())
-            who = _innermost(builder, by_file, rel, ln)
-            if not who or not name:
-                continue
-            nid = protocol_send(builder, "tauri-event", name, None, who, rel, ln, "exact", process=side,
-                                via=(m.group(1) or m.group(3)) if is_rs else (m.group(1) or m.group(4)))
-            if name.startswith("tauri://"):
-                builder.nodes[nid].attrs["builtin"] = True
-            eps.add(nid)
-            sent += 1
-        for m in (TAURI_EV_RS_RECV if is_rs else TAURI_EV_JS_RECV).finditer(src):
-            name = m.group(2) if is_rs else m.group(3)
-            cb = (m.group(3) or "") if is_rs else (m.group(4) or "")
-            ln = lines(m.start())
-            h = named[rel].get(cb.rsplit("::", 1)[-1]) if cb and not cb.startswith("|") else None
-            h = h or _innermost(builder, by_file, rel, ln)
-            if not h:
-                continue
-            nid = protocol_receive(builder, "tauri-event", name, None, h, rel, ln, "exact", process=side,
-                                   via=m.group(1))
-            if name.startswith("tauri://"):
-                builder.nodes[nid].attrs["builtin"] = True
-            eps.add(nid)
-            recv += 1
+        lines = lambda pos, s=src: s.count("\n", 0, pos) + 1          # noqa: E731
+        if is_rs:
+            for m in TAURI_EV_RS_CALL.finditer(src):
+                via = m.group(1)
+                args = _split_args(src, m.end() - 1)
+                if not args:
+                    continue
+                extra = {}
+                if via in ("emit", "emit_str", "emit_all"):
+                    name_expr = args[0]
+                elif via in ("emit_to", "emit_str_to"):
+                    if len(args) < 2:
+                        continue
+                    extra["target"] = _event_target(args[0])
+                    name_expr = args[1]
+                else:
+                    name_expr = args[0]
+                    extra["target"] = {"kind": "filter"}
+                name = _lit_name(name_expr, True)
+                ident = _ident_name(name_expr, True)
+                if name:
+                    ln = lines(m.start())
+                    who = _innermost(builder, by_file, rel, ln)
+                    if who:
+                        _send(name, who, rel, ln, side, via, extra)
+                elif ident and _in_helper(rel, m.start(), ident, "send"):
+                    continue
+                elif ident or name_expr:
+                    dyn["send"] += 1
+            for m in TAURI_EV_RS_RECV.finditer(src):
+                name, cb = m.group(2), m.group(3) or ""
+                ln = lines(m.start())
+                h = named[rel].get(cb.rsplit("::", 1)[-1]) if cb and not cb.startswith("|") else None
+                h = h or _innermost(builder, by_file, rel, ln)
+                if h:
+                    _recv(name, h, rel, ln, side, m.group(1))
+            for m in TAURI_EV_DYN_RECV.finditer(src):
+                args = _split_args(src, src.find("(", m.start()))
+                if not args:
+                    continue
+                if _lit_name(args[0], True):
+                    continue
+                ident = _ident_name(args[0], True)
+                if ident and _in_helper(rel, m.start(), ident, "recv"):
+                    continue
+                dyn["recv"] += 1
+        else:
+            for m in TAURI_EV_JS_SEND.finditer(src):
+                name = m.group(3) or m.group(6)
+                ln = lines(m.start())
+                who = _innermost(builder, by_file, rel, ln)
+                extra = {}
+                if m.group(4) == "emitTo":
+                    args = _split_args(src, src.find("(", m.start()))
+                    if args:
+                        extra["target"] = _event_target(args[0])
+                if who and name:
+                    _send(name, who, rel, ln, side, m.group(1) or m.group(4), extra)
+            for m in TAURI_EV_JS_RECV.finditer(src):
+                name, cb = m.group(3), m.group(4) or ""
+                ln = lines(m.start())
+                h = named[rel].get(cb) if cb else None
+                h = h or _innermost(builder, by_file, rel, ln)
+                if h:
+                    _recv(name, h, rel, ln, side, m.group(1))
+            for m in TAURI_EV_JS_DYN_SEND.finditer(src):
+                args = _split_args(src, src.find("(", m.start()))
+                if not args:
+                    continue
+                via = "emitTo" if "emitTo" in m.group(0) else "emit"
+                name_expr = args[1] if via == "emitTo" and len(args) > 1 else args[0]
+                if _lit_name(name_expr, False):
+                    continue
+                ident = _ident_name(name_expr, False)
+                if ident and _in_helper(rel, m.start(), ident, "send"):
+                    continue
+                dyn["send"] += 1
+            for m in TAURI_EV_JS_DYN_RECV.finditer(src):
+                args = _split_args(src, src.find("(", m.start()))
+                if not args:
+                    continue
+                if _lit_name(args[0], False):
+                    continue
+                ident = _ident_name(args[0], False)
+                if ident and _in_helper(rel, m.start(), ident, "recv"):
+                    continue
+                dyn["recv"] += 1
+
+        if helpers:
+            hx = re.compile(r"(?<![\w$])(" + "|".join(map(re.escape, sorted(helpers))) + r")\s*\(")
+            for m in hx.finditer(src):
+                hname = m.group(1)
+                rec = helpers[hname]
+                pre = src[max(0, m.start() - 24):m.start()]
+                if re.search(r"\b(?:fn|function|const|let|var)\s+$", pre):
+                    continue
+                args = _split_args(src, m.end() - 1)
+                if not args or rec["idx"] >= len(args):
+                    continue
+                helper_calls[hname] += 1
+                expr = args[rec["idx"]]
+                rust_call = rec["lang"] == "rust"
+                name = _lit_name(expr, rust_call) or _lit_name(expr, not rust_call)
+                ln = lines(m.start())
+                if not name:
+                    dyn["send" if rec["kind"] == "send" else "recv"] += 1
+                    continue
+                via = f"{hname} -> {rec['via']}"
+                if rec["kind"] == "send":
+                    who = _innermost(builder, by_file, rel, ln)
+                    if who:
+                        _send(name, who, rel, ln, side, via)
+                else:
+                    cb = ""
+                    if rec["idx"] + 1 < len(args):
+                        cb = args[rec["idx"] + 1].strip()
+                    h = named[rel].get(cb.rsplit("::", 1)[-1].rsplit(".", 1)[-1]) if cb and _JS_IDENT.match(cb.split("::")[-1] if cb else "") else None
+                    if not h and cb and re.fullmatch(r"[A-Za-z_][\w:]*", cb):
+                        h = named[rel].get(cb.rsplit("::", 1)[-1])
+                    h = h or _innermost(builder, by_file, rel, ln)
+                    if h:
+                        _recv(name, h, rel, ln, side, via)
+
+    for hname, rec in helpers.items():
+        if helper_calls[hname] == 0:
+            dyn["send" if rec["kind"] == "send" else "recv"] += 1
+
     if dyn["send"] or dyn["recv"]:
-        # the other side may be one of those: no no_receiver / no_sender claim for the literal names
         for nid in eps:
             builder.nodes[nid].attrs["dynamic_names"] = dict(dyn)
     out = {"event_sends": sent, "event_listeners": recv}
     if dyn["send"] or dyn["recv"]:
         out["event_dynamic_names"] = dyn
     return out if sent or recv else {}
+
+
+def tauri_channels(project, builder) -> dict:
+    """Tauri IPC channels (#223): a `#[tauri::command]` argument of type `Channel<T>` whose body calls `.send`, linked
+    to the webview `new Channel()` / `onmessage` passed into `invoke('cmd', { arg: channel })`. Endpoint
+    `tauri-channel:<command>#<arg>` (the Rust argument name; JS camelCase keys map onto it)."""
+    root = Path(project.root)
+    if not _uses_tauri(root):
+        return {}
+    by_file: dict[str, list] = defaultdict(list)
+    kinds = ("function", "method", "component", "page", "layout", "module", "file", "closure")
+    for n in builder.nodes.values():
+        if n.file and n.kind in kinds:
+            by_file[n.file].append(n)
+    named: dict[str, dict[str, str]] = defaultdict(dict)
+    rust_fns: dict[str, dict[str, str]] = defaultdict(dict)
+    for f, ns in by_file.items():
+        for n in ns:
+            if n.kind in ("function", "method"):
+                named[f].setdefault(n.name.rsplit("::", 1)[-1].rsplit(".", 1)[-1], n.id)
+                if n.lang == "rust":
+                    rust_fns[f].setdefault(n.name.rsplit("::", 1)[-1], n.id)
+    cmds: dict[str, list] = defaultdict(list)     # command -> [(arg, file, line, sender)]
+    sent = recv = 0
+    for rel in sorted(by_file):
+        if not rel.endswith(".rs"):
+            continue
+        try:
+            raw = (root / rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if "Channel" not in raw or "command" not in raw:
+            continue
+        src = strip_comments(raw)
+        if not re.search(r"\btauri\b", src):
+            continue
+        lines = lambda pos, s=src: s.count("\n", 0, pos) + 1          # noqa: E731
+        for m in TAURI_CMD.finditer(src):
+            cmd = m.group(2)
+            fn_at = src.find("fn", m.start())
+            open_pos = src.find("(", fn_at)
+            close = _match_delim(src, open_pos) if open_pos >= 0 else -1
+            if close < 0:
+                continue
+            params = src[open_pos + 1:close]
+            ch_args = []
+            for part in _split_args("(" + params + ")", 0) or []:
+                if ":" not in part or not _CHANNEL_TY.search(part.split(":", 1)[1]):
+                    continue
+                arg = re.sub(r"^mut\s+", "", part.split(":", 1)[0].strip())
+                if arg:
+                    ch_args.append(arg)
+            if not ch_args:
+                continue
+            brace = src.find("{", close)
+            body_end = _match_delim(src, brace) if brace >= 0 else -1
+            body = src[brace:body_end + 1] if body_end >= 0 else src[close:]
+            aliases = {a: {a} for a in ch_args}
+            for a in ch_args:
+                for am in re.finditer(r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*=\s*" + re.escape(a) + r"(?:\.clone\(\))?\s*;", body):
+                    aliases[a].add(am.group(1))
+            sender = rust_fns[rel].get(cmd) or _innermost(builder, by_file, rel, lines(m.start()))
+            if not sender:
+                continue
+            for a in ch_args:
+                sends = []
+                for alias in aliases[a]:
+                    sends += list(re.finditer(r"\b" + re.escape(alias) + r"\s*\.\s*send\s*\(", body))
+                if not sends:
+                    continue
+                ln = lines(brace + sends[0].start()) if brace >= 0 else lines(m.start())
+                who = _innermost(builder, by_file, rel, ln) or sender
+                protocol_send(builder, "tauri-channel", cmd, a, who, rel, ln, "exact", process="core", via="Channel.send")
+                cmds[cmd].append(a)
+                sent += 1
+
+    invoke_rx = re.compile(r"""(?<![\w$])(?:\.\s*)?invoke\s*(?:<[^>()]*>)?\s*\(\s*(['"`])([^'"`$\n]+)\1\s*,""")
+    for rel in sorted(by_file):
+        if rel.endswith(".rs") or rel.endswith(".d.ts") or not rel.endswith(JS_LIKE):
+            continue
+        try:
+            raw = (root / rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if "Channel" not in raw or "invoke" not in raw:
+            continue
+        src = _tauri_src(root, rel, raw)
+        if src is None:
+            continue
+        lines = lambda pos, s=src: s.count("\n", 0, pos) + 1          # noqa: E731
+        channels: dict[str, dict] = {}     # var -> {handler, line}
+        for m in re.finditer(r"(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*new\s+Channel\b", src):
+            var = m.group(1)
+            # `new Channel<T>(handler)` / `new Channel()`
+            ctor = re.search(r"new\s+Channel\s*(?:<[^>]*>)?\s*\(", src[m.start():m.start() + 80])
+            handler = None
+            ln = lines(m.start())
+            if ctor:
+                args = _split_args(src, m.start() + ctor.end() - 1)
+                if args and args[0]:
+                    handler = args[0]
+            channels[var] = {"handler": handler, "line": ln}
+        for m in re.finditer(r"([A-Za-z_$][\w$]*)\s*\.\s*onmessage\s*=\s*([^;\n]+)", src):
+            var = m.group(1)
+            channels.setdefault(var, {"handler": None, "line": lines(m.start())})
+            channels[var]["handler"] = m.group(2).strip()
+            channels[var]["line"] = lines(m.start())
+        for m in invoke_rx.finditer(src):
+            cmd = m.group(2)
+            known = set(cmds.get(cmd, ()))
+            if not known:
+                continue
+            obj_at = src.find("{", m.end() - 1)
+            if obj_at < 0 or obj_at > m.end() + 40:
+                continue
+            obj_end = _match_delim(src, obj_at)
+            if obj_end < 0:
+                continue
+            body = src[obj_at + 1:obj_end]
+            for part in _split_args("{" + body + "}", 0) or []:
+                if not part:
+                    continue
+                if ":" in part:
+                    key, val = part.split(":", 1)
+                    key, val = key.strip().strip("'\""), val.strip()
+                else:
+                    key = val = part.strip()
+                arg = key if key in known else _camel_to_snake(key)
+                if arg not in known:
+                    continue
+                ch = channels.get(val)
+                inline = re.match(r"new\s+Channel\b", val)
+                if not ch and not inline:
+                    continue
+                handler_expr = None
+                ln = lines(m.start())
+                if inline:
+                    ctor = re.search(r"new\s+Channel\s*(?:<[^>]*>)?\s*\(", val)
+                    if ctor:
+                        cargs = _split_args(val, ctor.end() - 1)
+                        if cargs and cargs[0]:
+                            handler_expr = cargs[0]
+                elif ch:
+                    handler_expr = ch.get("handler")
+                    ln = ch.get("line") or ln
+                cb = None
+                if handler_expr and _JS_IDENT.match(handler_expr):
+                    cb = named[rel].get(handler_expr)
+                h = cb or _innermost(builder, by_file, rel, ln)
+                if not h:
+                    continue
+                protocol_receive(builder, "tauri-channel", cmd, arg, h, rel, lines(m.start()), "exact",
+                                 process="webview", via="Channel.onmessage")
+                recv += 1
+    return {"channel_sends": sent, "channel_receivers": recv} if sent or recv else {}
 
 
 def apply(project, builder, scanned=None, sends_only: bool = False) -> dict:
@@ -1295,6 +1823,9 @@ def apply(project, builder, scanned=None, sends_only: bool = False) -> dict:
     ev = tauri_events(project, builder)
     if ev:
         tauri = {**(tauri or {}), **ev}
+    ch = tauri_channels(project, builder)
+    if ch:
+        tauri = {**(tauri or {}), **ch}
     st0 = {"tauri": tauri} if tauri else {}
     st = _apply(project, builder, scanned, sends_only, mark, BIG, Cond, _plat_atom)
     if st0 or st:

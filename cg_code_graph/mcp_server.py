@@ -1416,12 +1416,13 @@ def bridges(pattern: str | None = None, protocol: str | None = None, unmatched: 
     that no native code receives (no_receiver), native methods nothing sends (no_sender) and modules implemented outside
     the repo (external). Desktop process boundaries too: Electron IPC channels (endpoint:electron-ipc:<channel>,
     ipcRenderer.invoke / send / webContents.send -> ipcMain.handle / on, ipcRenderer.on), the context bridge
-    (endpoint:electron-preload:<key>#<member>) and Tauri commands (endpoint:tauri:<command>, invoke -> #[tauri::command]);
+    (endpoint:electron-preload:<key>#<member>), Tauri commands (endpoint:tauri:<command>, invoke -> #[tauri::command]),
+    Tauri events (endpoint:tauri-event:<name>) and Tauri IPC channels (endpoint:tauri-channel:<command>#<arg>);
     their receivers carry the process role (main / preload / renderer / webview / core). Native -> JS events
     (react-native-event, capacitor-event) and Cordova actions (cordova) too; calls with a dynamic name are listed as
     unresolved. pattern: endpoint name, substring or glob; protocol: capacitor | capacitor-event | cordova |
-    react-native | react-native-event | flutter | flutter-event | pigeon | electron-ipc | electron-preload | tauri;
-    unmatched: only endpoints with a check."""
+    react-native | react-native-event | flutter | flutter-event | pigeon | electron-ipc | electron-preload | tauri |
+    tauri-event | tauri-channel; unmatched: only endpoints with a check."""
     from .bridges import bridges as _br, render_bridges
     return render_bridges(_br(_st(), pattern, protocol=protocol, unmatched=unmatched))
 
