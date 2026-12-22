@@ -9,6 +9,7 @@ commands, output and the graph schema; such changes are listed under **Changed**
 ## [Unreleased]
 
 ### Fixed
+- Python `cg affected`: a test-client request matches only the routes of the client's app (fixture / `TestClient(app)` binding when known; otherwise routes of another test function or another application root are dropped). The same method and path on two apps are two route nodes. Resolved route decorators (`Scaffold.route` / `.get` / `.post`) no longer `REFERENCES_FN` every view they registered, so a test that registers its own route does not reach every other view. (#221)
 - Default plans folder is `plans/` in the indexed project root (each repo of a combined graph), never the installed package / site-packages. Plan-not-found names the searched path(s). (#238)
 - Viewer plan and path modes: a single graph symbol produces a mode hint and a one-click **open in impact** action. Path mode has From / To fields and optional stops; hash and copy-link keep every segment. (#238)
 

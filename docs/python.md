@@ -67,7 +67,7 @@ A decorator registration or `registry[key] = fn` whose caller is outside the gra
 | `module:pkg.mod`, `function:pkg.fn`, `method:pkg.Class.method`, `class:pkg.Class` | the declaration |
 | `script:<module>`, `script:console_scripts:<name>`, `script:<group>:<name>` | a program entry ([below](#entry-points-and-function-references)) |
 | `field:<Class>.<attr>` | a stored attribute ([below](#stored-attributes)) |
-| `route:GET /api/v1/items/{id}` | FastAPI, Starlette, or Flask. A host is part of the id: `route:GET / @api.example.org`, `route:GET / @api.*`. The displayed name stays `GET /` |
+| `route:GET /api/v1/items/{id}` | FastAPI, Starlette, or Flask. A host is part of the id: `route:GET / @api.example.org`, `route:GET / @api.*`. When two apps share a method and path, the id also carries `@app:<chain>`. The displayed name stays `GET /` |
 | `test:<module>.<Class>.<method>` | a pytest or unittest case (`attrs.params` on a parameterised case) |
 
 ## Stored attributes
@@ -109,6 +109,8 @@ A function used as a value gets `REFERENCES_FN` from the function, method, class
 | `callback` | `executor.submit(job)`, `sorted(items, key=by_name)`, `Thread(target=worker)`, `signal.connect(receiver)` |
 | `assignment` | `handler = on_create`, `self.hook = fallback` |
 | `decorator` | a local `@retry` references the function it wraps |
+
+A resolved route or callback registration method (`route`, `get`, `post`, `before_request`, `errorhandler`, …) does not `REFERENCES_FN` the views it decorated. The route or framework edge already wires them, and walking the decorator from one registration call would otherwise reach every other view.
 
 A call through that table (`HANDLERS[kind](e)`, `for check in CHECKS`) is `CALLS` with `via="collection"` at `resolved`, one edge per function the table can hold.
 Elements are followed through copies, `list()` / `sorted()`, filtering comprehensions, and a helper that returns the collection or a constant key of it. Those steps chain.
@@ -166,6 +168,7 @@ A Flask subclass defined inside a function is a factory. Paths come from literal
 A router or blueprint no app includes keeps its routes with `mounted: false` and no entry point.
 A `for` over a literal list of `(path, view)` is unrolled, one registration per element.
 `host` and `subdomain` are route attributes and part of the node id, so the same method and path on two hosts are two nodes.
+The same method and path on two apps (a library's own tests and an `examples/<name>` app, or two inline apps) are also two nodes (`route:GET / @app:<chain>`), so a test client does not land on every `GET /` in the repository.
 `add_url_rule(..., endpoint="index")` without a view takes `@app.endpoint("index")`, `view_functions["index"]`, or another rule with that endpoint (`endpoint_alias`).
 A blueprint registered twice (`name=`, another `url_prefix`) gets both sets of routes.
 
@@ -182,7 +185,7 @@ Access for `cg routes --unguarded`:
 Checks written in the handler body are not guards.
 
 `TestClient(app)`, `app.test_client()`, and fixtures that return one link to the route (`TEST_HTTP`), so `cg tests <handler>` lists them.
-When several routes fit, cg narrows by the request host (`subdomain=`, `base_url=`, a `Host` header, an absolute URL), then by routes the same test function registered, then the same module.
+When several routes fit, cg narrows by the request host (`subdomain=`, `base_url=`, a `Host` header, an absolute URL), then by the client's app (`TestClient(app)`, `app.test_client()`, or the fixture that returns one), then by routes the same test function registered, then the same module. When the client's app is unknown, routes registered in a different test function and routes of a separate application root are dropped.
 A request that still has more than three candidates is dropped. An all-parameter route needs one literal segment unless that test registered it.
 `app.dependency_overrides[dep] = fake` (in the test, a fixture it uses, or at module level) sets `dependency_overrides` on the edge.
 

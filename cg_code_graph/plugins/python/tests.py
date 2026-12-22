@@ -707,6 +707,98 @@ class PyTests:
                            and self.is_client(sub.value, ctx, depth) for sub in walk_body(fx.node))
         return cache[fx.id]
 
+    def client_app_id(self, recv, ctx, depth=0) -> str | None:
+        """App identity of a test client (#221): `TestClient(app)`, `app.test_client()`, a local, or a fixture."""
+        if recv is None or depth > 4:
+            return None
+        from .plugin import dotted, walk_body
+        if isinstance(recv, ast.Call):
+            fd = dotted(recv.func) or ""
+            last = fd.rsplit(".", 1)[-1]
+            if last == "test_client" and isinstance(recv.func, ast.Attribute):
+                return self.expr_app_id(recv.func.value, ctx, depth + 1)
+            if last.endswith("Client") and recv.args:
+                return self.expr_app_id(recv.args[0], ctx, depth + 1)
+            return None
+        if isinstance(recv, ast.Name) and ctx.func is not None:
+            lv = self.prog.local_vars(ctx).get(recv.id, ())
+            for val, _ann, kind in lv:
+                if kind in ("assign", "with") and val is not None:
+                    got = self.client_app_id(val, ctx, depth + 1)
+                    if got:
+                        return got
+            if any(kind == "param" for _v, _a, kind in lv):
+                fx = self.lookup_fixture(recv.id, self.scope_chain(ctx.func.cls, ctx.func.module), skip=ctx.func)
+                if fx is not None:
+                    fctx = self.Ctx(fx.module, fx, fx.cls)
+                    for sub in walk_body(fx.node):
+                        if isinstance(sub, (ast.Return, ast.Yield)) and sub.value is not None:
+                            got = self.client_app_id(sub.value, fctx, depth + 1)
+                            if got:
+                                return got
+                    # `def client(app): return app.test_client()` — the fixture's `app` param is the app fixture
+                    for pn in self.requested(fx.node):
+                        afx = self.lookup_fixture(pn, self.scope_chain(fx.cls, fx.module), skip=fx)
+                        if afx is not None:
+                            got = self.fixture_app_id(afx, depth + 1)
+                            if got:
+                                return got
+        if isinstance(recv, ast.Attribute) and isinstance(recv.value, ast.Name) and recv.value.id in ("self", "cls"):
+            return None     # Django / DRF `self.client`: one URLconf, narrowed by app root below
+        return self.expr_app_id(recv, ctx, depth + 1)
+
+    def fixture_app_id(self, fx, depth=0) -> str | None:
+        from .plugin import walk_body
+        ctx = self.Ctx(fx.module, fx, fx.cls)
+        for sub in walk_body(fx.node):
+            if isinstance(sub, (ast.Return, ast.Yield)) and sub.value is not None:
+                got = self.expr_app_id(sub.value, ctx, depth + 1)
+                if got:
+                    return got
+                if isinstance(sub.value, ast.Call):
+                    # `return create_app()`
+                    got = self.expr_app_id(sub.value, ctx, depth + 1)
+                    if got:
+                        return got
+        return f"{fx.module.name}.{fx.qual}.{fx.name}"
+
+    def expr_app_id(self, e, ctx, depth=0) -> str | None:
+        """Chain token of an application object, matching `router_chain` / route attrs.app."""
+        if e is None or depth > 4:
+            return None
+        from .plugin import dotted
+        if isinstance(e, ast.Call):
+            # `create_app()` / `Flask(__name__)`: the factory or the assigned local
+            fn = self.prog.infer(e.func, ctx) if hasattr(self.prog, "infer") else None
+            if fn and fn[0] in ("func", "bound"):
+                return self.fixture_app_id(fn[1], depth + 1) if getattr(fn[1], "qual", None) else None
+            return None
+        if isinstance(e, ast.Name):
+            if ctx.func is not None:
+                lv = self.prog.local_vars(ctx).get(e.id, ())
+                for val, _ann, kind in lv:
+                    if kind in ("assign", "with") and isinstance(val, ast.Call):
+                        # local `app = Flask(__name__)` / `app = create_app()`
+                        return f"{ctx.mod.name}.{ctx.func.qual}.{e.id}"
+                    if kind in ("assign", "with") and isinstance(val, ast.Name):
+                        got = self.expr_app_id(val, ctx, depth + 1)
+                        if got:
+                            return got
+                if any(kind == "param" for _v, _a, kind in lv):
+                    fx = self.lookup_fixture(e.id, self.scope_chain(ctx.func.cls, ctx.func.module), skip=ctx.func)
+                    if fx is not None:
+                        return self.fixture_app_id(fx, depth + 1)
+                    return f"{ctx.mod.name}.{ctx.func.qual}.{e.id}"
+            r = self.prog.resolve_name(ctx.mod, e.id)
+            if r and r[0] == "var":
+                return f"{r[1].name}.{r[2]}"
+            if r and r[0] == "func":
+                return self.fixture_app_id(r[1], depth + 1)
+        if isinstance(e, ast.Attribute):
+            d = dotted(e)
+            return d
+        return None
+
     def url_values(self, e, ctx, depth=0) -> list[tuple]:
         """[("path", "/books/{pk}/") | ("name", "shop:book-detail")] for a URL expression; [] when unknown."""
         if e is None or depth > 6:
@@ -823,7 +915,8 @@ class PyTests:
                 if not self.is_client(sub.func.value, ctx):
                     continue
                 vals = self.url_values(ua, ctx)
-                self.pending.append((f, verb, vals, sub.lineno, f"{_text(sub.func, 40)}", self.request_host(sub, ctx, ua)))
+                self.pending.append((f, verb, vals, sub.lineno, f"{_text(sub.func, 40)}", self.request_host(sub, ctx, ua),
+                                     self.client_app_id(sub.func.value, ctx)))
 
     @staticmethod
     def _overrides_in(node) -> list[str]:
@@ -909,6 +1002,77 @@ class PyTests:
             return same_fn
         return {r["id"] for r in cands if r.get("file") == f.file}
 
+    def nested_roots(self) -> list[str]:
+        cache = self.__dict__.get("_nested_roots")
+        if cache is not None:
+            return cache
+        try:
+            roots = self.prog.root_plan._nested_projects()
+        except Exception:  # noqa: BLE001
+            roots = []
+        self._nested_roots = roots
+        return roots
+
+    def app_root_of(self, path: str | None) -> str:
+        """Nested project that owns `path` (`examples/kiosk`), or '' for the indexed root."""
+        if not path:
+            return ""
+        best = ""
+        for pd in self.nested_roots():
+            if path == pd or path.startswith(pd + "/"):
+                if len(pd) > len(best):
+                    best = pd
+        return best
+
+    @staticmethod
+    def route_of_app(route: dict, rapp: str) -> bool:
+        if not route or not rapp:
+            return False
+        if route.get("app") == rapp:
+            return True
+        chain = route.get("chain") or []
+        return rapp in chain or any(c == rapp or c.endswith("." + rapp) or rapp.endswith("." + c) for c in chain if c)
+
+    def registered_in_other_test(self, f, route: dict) -> bool:
+        """True when every registration of this route sits in a different test function than `f`."""
+        rid = route.get("id")
+        if not rid:
+            return False
+        sites = [(e.file, e.line or 0) for e in self.b.edges.values() if e.kind == "ROUTES_TO" and e.src == rid]
+        if not sites:
+            rf = route.get("file")
+            sites = [(rf, route.get("line") or 0)] if rf else []
+        if not sites:
+            return False
+        node = getattr(f, "node", None)
+        lo, hi = getattr(node, "lineno", 0), getattr(node, "end_lineno", 0) or 0
+        own = False
+        foreign_test = False
+        for file, line in sites:
+            if file == f.file and lo <= line <= hi:
+                own = True
+                break
+            if file in self.test_files:
+                foreign_test = True
+            else:
+                return False     # an application registration: not "only another test"
+        return foreign_test and not own
+
+    def route_fits_test(self, f, route: dict, rapp: str | None) -> bool:
+        """Keep routes of the client's app; otherwise drop other tests' routes and other application roots (#221)."""
+        if not route:
+            return False
+        # a fresh fixture app per test: another test's `@app.route("/")` is not this client's route
+        if self.registered_in_other_test(f, route):
+            return False
+        if rapp and self.route_of_app(route, rapp):
+            return True
+        rroot = self.app_root_of(route.get("file"))
+        troot = self.app_root_of(f.file)
+        if rroot != troot:
+            return False
+        return True
+
     @staticmethod
     def host_fits(route: dict, rh: tuple | None) -> bool:
         if rh is None:
@@ -933,12 +1097,13 @@ class PyTests:
                 # a prefix cg could not evaluate (f'{settings.BASE_PATH}...'): tests usually run with it empty
                 uris.append(("without unresolved prefix", "/" + a["uri"][4:].lstrip("/")))
             routes.append({"id": nid, "uri": a["uri"], "method": a["method"], "uris": uris, "host": a.get("host"),
-                           "subdomain": a.get("subdomain"), "file": n.file, "line": n.line or 0})
+                           "subdomain": a.get("subdomain"), "file": n.file, "line": n.line or 0,
+                           "app": a.get("app"), "chain": a.get("router_chain") or a.get("urlconf_chain") or []})
             if a.get("name"):
                 by_name[a["name"]].append(n)
         unmatched = []
         by_id = {r["id"]: r for r in routes}
-        for f, verb, vals, line, via, rhost in self.pending:
+        for f, verb, vals, line, via, rhost, rapp in self.pending:
             st["requests"] += 1
             if not vals:
                 st["url_unknown"] += 1
@@ -990,11 +1155,22 @@ class PyTests:
                 if fit and len(fit) < len(res["matched"]):        # same path on several hosts: the request's host
                     st["host_narrowed"] += 1
                     res["matched"] = fit
+                if rapp:
+                    owned = [mm for mm in res["matched"] if self.route_of_app(by_id.get(mm["route"], {}), rapp)]
+                    if owned:
+                        if len(owned) < len(res["matched"]):
+                            st["client_app_narrowed"] = st.get("client_app_narrowed", 0) + 1
+                        res["matched"] = owned
                 if len(res["matched"]) > 1:
                     near = self.nearest_routes(f, [by_id.get(mm["route"], {}) for mm in res["matched"]])
                     if near and len(near) < len(res["matched"]):
                         st["app_narrowed"] += 1
                         res["matched"] = [mm for mm in res["matched"] if mm["route"] in near]
+                if res["matched"]:
+                    kept = [mm for mm in res["matched"] if self.route_fits_test(f, by_id.get(mm["route"], {}), rapp)]
+                    if len(kept) < len(res["matched"]):
+                        st["foreign_routes_dropped"] = st.get("foreign_routes_dropped", 0) + 1
+                    res["matched"] = kept
                 if len(res["matched"]) > 3 and all(mm["confidence"] == HEURISTIC for mm in res["matched"]):
                     res["matched"] = []
                 ovr = self.overrides_for(f) if res["matched"] else []
