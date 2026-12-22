@@ -199,6 +199,30 @@ def route_guards(attrs: dict, mw_edges: list[dict], is_auth) -> list[dict]:
         a = json.loads(e.get("attrs") or "{}")
         nm = a.get("name") or Q.short_id(e["dst"])
         add(nm, "middleware", f"USES_MIDDLEWARE {e['dst']}", display=Q.short_id(e["dst"]) if "#" in e["dst"] else nm)
+    if wh.get("verified") and wh.get("check"):
+        # a webhook receiver whose own middleware computes the provider signature (#189): that check is the
+        # secret check already listed as "webhook signature", not a user auth guard. A signing guard that calls
+        # a verifier in another file stays [auth] when it rejects 401 / 403.
+        chk = str(wh["check"]).rpartition(":")[0].replace("\\", "/")
+        own = set()
+        for e in mw_edges:
+            dst = e["dst"]
+            if "#" in dst:
+                f, _, sym = dst.split("#", 1)[1].partition("#")
+                if f == chk:
+                    own.add(sym.rsplit(".", 1)[-1].lower())
+            elif "::" in dst:
+                cls = dst.split(":", 1)[1].rsplit("::", 1)[0]
+                if chk.rsplit("/", 1)[-1].rsplit(".", 1)[0].lower() == cls.rsplit("\\", 1)[-1].lower():
+                    own.add((json.loads(e.get("attrs") or "{}").get("alias") or "").lower())
+                    own.add(cls.rsplit("\\", 1)[-1].lower())
+        own.discard("")
+        for g in out:
+            nm = g["name"].lower()
+            if g["auth"] and (g.get("checks") or {}).get("scheme") == "hmac" and any(o == nm or o in nm for o in own):
+                g["auth"] = False
+                g.pop("auth_by", None)
+                g["secret"] = True
     return out
 
 

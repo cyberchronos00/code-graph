@@ -8,6 +8,11 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-22
+
+### Fixed
+- `cg routes`: a webhook receiver whose own middleware verifies the provider's HMAC signature is SECRET-CHECKED again, not `[auth]`, even though that check rejects with 401 (#189 follow-up). A signing guard that calls a verifier in another file still counts as auth.
+
 ### Added
 - Signed service-to-service calls (#189): Elysia / Express-style guards and Laravel middleware record every reject status (`checks.rejects`), the request headers they read (`checks.headers`, including a helper one call down), `checks.scheme: hmac` when they compute `createHmac` / `hash_hmac` / `crypto.subtle.sign` and compare it with a header, and `timestamp` / `nonce` replay checks. Only 401 / 403 mark `[auth]`. TypeScript `fetch` / axios and PHP `withHeaders` store literal header names on `HTTP_CALLS` as `attrs.headers`, with `signed: hmac` when a value comes from an HMAC. `cg routes` prints `rejects 401/503; headers …; hmac`; `cg api-calls` prints `headers: … (hmac)`. `cg link` reports `missing_header` (low) when a matched call omits a header the route guard requires. Canonical signing strings are not compared.
 - Elysia hooks and Express / Hono middleware that skip paths themselves (`if (!pathname.startsWith('/orders')) return`, `pathname === '/health'`, `url.includes`, regex `.test`, a literal or same-file `const` array `.includes(pathname)`) guard only the routes whose path matches. A path check that cannot be evaluated statically stays on every route in scope with `attrs.guard_scope: "unknown"`; `cg routes` marks that guard `may not apply` (#186).
