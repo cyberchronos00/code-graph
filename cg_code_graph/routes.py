@@ -334,10 +334,14 @@ def _through_dispatch(gc, eids: list[int], start: str) -> bool:
 
 
 def unrolled_marker(u) -> str:
-    """`  (unrolled: $genre = 'fiction')` for a Laravel route registered in a loop over literal data (#184)."""
+    """`  (unrolled: $genre = 'fiction')` for a route registered in a loop over literal data (#184, #220)."""
     if not isinstance(u, dict) or not isinstance(u.get("binding"), dict):
         return ""
-    parts = [f"${k} = {v!r}" if isinstance(v, str) else f"${k} = {json.dumps(v)}" for k, v in u["binding"].items()]
+    php = str(u.get("file") or "").endswith(".php")
+    parts = []
+    for k, v in u["binding"].items():
+        key = f"${k}" if php else k
+        parts.append(f"{key} = {v!r}" if isinstance(v, str) else f"{key} = {json.dumps(v)}")
     return f"  (unrolled: {', '.join(parts)})" if parts else "  (unrolled)"
 
 

@@ -1041,6 +1041,346 @@ export function collectFrameworkFacts(X) {
     }
     ts.forEachChild(sf, v)
   }
+
+  // ---------- #220: unroll Express-style routes registered in loops over literal data ----------
+  const ROUTE_LOOP_MAX = 64
+  const LOOP_VERBS = new Set([...ROUTE_VERBS, 'on', 'route'])
+  const routeLoops = {}
+
+  const isConstDecl = d => ts.isVariableDeclaration(d) && d.parent && ts.isVariableDeclarationList(d.parent) &&
+    (d.parent.flags & ts.NodeFlags.Const)
+  function sameFileConstInit(id) {
+    if (!id || !ts.isIdentifier(id)) return null
+    let d
+    try { d = origDecl(checker.getSymbolAtLocation(id)) } catch { return null }
+    if (!d || !isConstDecl(d) || !d.initializer) return null
+    if (d.getSourceFile() !== id.getSourceFile()) return null
+    return unwrap(d.initializer)
+  }
+  function literalArrayOf(expr, env) {
+    expr = unwrap(expr)
+    if (!expr) return null
+    if (ts.isIdentifier(expr) && env && env.has(expr.text)) expr = unwrap(env.get(expr.text))
+    if (ts.isIdentifier(expr)) expr = sameFileConstInit(expr)
+    if (!expr || !ts.isArrayLiteralExpression(expr)) return null
+    const items = []
+    for (const el of expr.elements) {
+      if (ts.isSpreadElement(el) || ts.isOmittedExpression(el)) return null
+      const x = unwrap(el)
+      if (ts.isObjectLiteralExpression(x) || ts.isStringLiteralLike(x) || ts.isNumericLiteral(x) ||
+          ts.isNoSubstitutionTemplateLiteral(x)) items.push(x)
+      else if (ts.isIdentifier(x) || ts.isPropertyAccessExpression(x)) items.push(x)  // handler / method names
+      else return null
+    }
+    return items
+  }
+  function propInit(obj, key) {
+    obj = unwrap(obj)
+    if (!obj || !ts.isObjectLiteralExpression(obj) || key == null) return null
+    for (const p of obj.properties) {
+      if (ts.isPropertyAssignment(p) && p.name.getText().replace(/^['"`]|['"`]$/g, '') === key) return unwrap(p.initializer)
+      if (ts.isShorthandPropertyAssignment(p) && p.name.text === key) return p.name
+      if (ts.isMethodDeclaration(p) && p.name && p.name.getText() === key) return p
+    }
+    return null
+  }
+  function boundAst(e, env) {
+    e = unwrap(e)
+    if (!e || !env) return null
+    if (ts.isIdentifier(e) && env.has(e.text)) return unwrap(env.get(e.text))
+    if (ts.isPropertyAccessExpression(e)) {
+      const base = boundAst(e.expression, env) || (ts.isIdentifier(unwrap(e.expression)) && env.has(unwrap(e.expression).text)
+        ? unwrap(env.get(unwrap(e.expression).text)) : null)
+      return base ? propInit(base, e.name.text) : null
+    }
+    if (ts.isElementAccessExpression(e) && e.argumentExpression) {
+      const base = boundAst(e.expression, env)
+      const key = evalBoundStr(e.argumentExpression, env)
+      if (base && key && key.vals.length === 1 && !/\u0001/.test(key.vals[0])) return propInit(base, key.vals[0])
+    }
+    return null
+  }
+  function evalBoundStr(e, env, depth = 0) {
+    e = unwrap(e)
+    const R = (vals, conf = 'exact') => ({ vals, conf })
+    if (!e || depth > 12) return R(['\u0001?\u0002'], 'resolved')
+    const sub = boundAst(e, env)
+    if (sub && sub !== e) return evalBoundStr(sub, env, depth + 1)
+    if (ts.isStringLiteralLike(e) || ts.isNumericLiteral(e)) return R([e.text])
+    if (ts.isTemplateExpression(e)) {
+      let vals = [e.head.text], conf = 'exact'
+      for (const sp of e.templateSpans) {
+        const v = evalBoundStr(sp.expression, env, depth + 1)
+        if (v.conf !== 'exact') conf = 'resolved'
+        const next = []
+        for (const a of vals) for (const b of v.vals) next.push(a + b + sp.literal.text)
+        vals = next.slice(0, 8)
+      }
+      return R(vals, conf)
+    }
+    if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      const a = evalBoundStr(e.left, env, depth + 1), b = evalBoundStr(e.right, env, depth + 1)
+      const next = []
+      for (const x of a.vals) for (const y of b.vals) next.push(x + y)
+      return R(next.slice(0, 8), a.conf === 'exact' && b.conf === 'exact' ? 'exact' : 'resolved')
+    }
+    return evalStr(e)
+  }
+  function describeEnv(e, env, depth = 0) {
+    e = unwrap(e)
+    if (!e) return null
+    const sub = boundAst(e, env)
+    if (sub && sub !== e) return describeEnv(sub, env, depth)
+    if (isStrish(e) || ts.isTemplateExpression(e) || (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.PlusToken)) {
+      const v = evalBoundStr(e, env)
+      if (v.vals.length && v.vals.every(x => !/\u0001/.test(x)))
+        return v.vals.length === 1 ? { s: render(v.vals[0]), conf: v.conf } : { ss: v.vals.map(render), conf: v.conf }
+    }
+    if (ts.isArrayLiteralExpression(e)) return { arr: e.elements.slice(0, 80).map(x => ts.isSpreadElement(x) ? { spread: describeEnv(x.expression, env, depth + 1) } : describeEnv(x, env, depth + 1)) }
+    if (ts.isObjectLiteralExpression(e)) {
+      const o = {}
+      for (const p of e.properties.slice(0, 60)) {
+        if (ts.isPropertyAssignment(p)) o[p.name.getText().replace(/^['"`]|['"`]$/g, '')] = describeEnv(p.initializer, env, depth + 1)
+        else if (ts.isShorthandPropertyAssignment(p)) o[p.name.text] = describeEnv(p.name, env, depth + 1)
+      }
+      return { obj: o, line: lineOf(e) }
+    }
+    return describe(e, depth)
+  }
+  function bindingOf(ast) {
+    ast = unwrap(ast)
+    if (!ast) return null
+    if (ts.isStringLiteralLike(ast) || ts.isNoSubstitutionTemplateLiteral(ast)) return ast.text
+    if (ts.isNumericLiteral(ast)) return Number(ast.text)
+    if (ts.isIdentifier(ast)) return ast.text
+    if (ts.isObjectLiteralExpression(ast)) {
+      const o = {}
+      for (const p of ast.properties) {
+        if (ts.isPropertyAssignment(p)) o[p.name.getText().replace(/^['"`]|['"`]$/g, '')] = bindingOf(p.initializer)
+        else if (ts.isShorthandPropertyAssignment(p)) o[p.name.text] = p.name.text
+        else if (ts.isMethodDeclaration(p) && p.name) o[p.name.getText()] = p.name.getText()
+      }
+      return o
+    }
+    return text(ast, 60)
+  }
+  function bindParam(param, item, env) {
+    const next = new Map(env)
+    if (!param) return next
+    const name = param.name
+    if (ts.isIdentifier(name)) { next.set(name.text, item); return next }
+    if (ts.isObjectBindingPattern(name)) {
+      for (const el of name.elements) {
+        if (!ts.isIdentifier(el.name)) return null
+        const key = (el.propertyName && (ts.isIdentifier(el.propertyName) || ts.isStringLiteralLike(el.propertyName)))
+          ? (ts.isIdentifier(el.propertyName) ? el.propertyName.text : el.propertyName.text) : el.name.text
+        const init = propInit(item, key)
+        if (!init) return null
+        next.set(el.name.text, init)
+      }
+      return next
+    }
+    if (ts.isArrayBindingPattern(name)) {
+      const arr = unwrap(item)
+      if (!arr || !ts.isArrayLiteralExpression(arr)) return null
+      let i = 0
+      for (const el of name.elements) {
+        if (ts.isOmittedExpression(el)) { i++; continue }
+        if (!ts.isIdentifier(el.name) || i >= arr.elements.length) return null
+        next.set(el.name.text, unwrap(arr.elements[i++]))
+      }
+      return next
+    }
+    return null
+  }
+  function callbackOf(loop) {
+    // for (const x of ITER) BODY  |  ITER.forEach/map(cb)
+    if (ts.isForOfStatement(loop)) {
+      const init = loop.initializer
+      let param = null
+      if (ts.isVariableDeclarationList(init) && init.declarations[0]) param = init.declarations[0]
+      return { iter: loop.expression, param, body: loop.statement, kind: 'for' }
+    }
+    if (ts.isCallExpression(loop)) {
+      const c = unwrap(loop.expression)
+      if (!ts.isPropertyAccessExpression(c) || !['forEach', 'map'].includes(c.name.text) || !loop.arguments[0]) return null
+      const cb = unwrap(loop.arguments[0])
+      if (!ts.isArrowFunction(cb) && !ts.isFunctionExpression(cb)) return { iter: c.expression, param: null, body: null, kind: c.name.text, named: true }
+      return { iter: c.expression, param: cb.parameters[0] || null, body: cb.body, kind: c.name.text }
+    }
+    return null
+  }
+  function methodOfCall(node, env) {
+    const c = unwrap(node.expression)
+    if (ts.isPropertyAccessExpression(c)) return { method: c.name.text, recv: unwrap(c.expression) }
+    if (ts.isElementAccessExpression(c) && c.argumentExpression) {
+      const v = evalBoundStr(c.argumentExpression, env)
+      if (v.vals.length === 1 && !/\u0001/.test(v.vals[0])) return { method: String(v.vals[0]).toLowerCase(), recv: unwrap(c.expression) }
+    }
+    return null
+  }
+  function pathLooksHttp(arg, env) {
+    if (!arg) return false
+    const v = evalBoundStr(arg, env)
+    return v.vals.some(s => s && !/\u0001/.test(s) && (s.startsWith('/') || s.startsWith('*') || s.startsWith(':')))
+  }
+  function looksLikeRouteCall(node, env) {
+    if (!ts.isCallExpression(node)) return false
+    const info = methodOfCall(node, env)
+    if (!info || !LOOP_VERBS.has(info.method)) return false
+    const m = info.method
+    if (m === 'route' && node.arguments[0] && ts.isObjectLiteralExpression(unwrap(node.arguments[0]))) return true
+    if (m === 'route' && node.arguments[0]) {
+      const d = describeEnv(node.arguments[0], env, 1)
+      if (d && d.obj && (d.obj.method || d.obj.url || d.obj.path)) return true
+    }
+    if (m === 'on') return node.arguments.length >= 3
+    if (m === 'route' && node.arguments.length === 1 && !pathLooksHttp(node.arguments[0], env) &&
+        !(describeEnv(node.arguments[0], env, 1) || {}).obj) return false
+    return node.arguments.length >= 1 && (pathLooksHttp(node.arguments[0], env) || m === 'route')
+  }
+  function bodyHasRouteCall(body) {
+    let hit = false
+    const walk = n => {
+      if (hit || !n) return
+      if (ts.isCallExpression(n)) {
+        const c = unwrap(n.expression)
+        if (ts.isPropertyAccessExpression(c) && (LOOP_VERBS.has(c.name.text) || c.name.text === 'use')) hit = true
+        if (ts.isElementAccessExpression(c)) hit = true
+      }
+      ts.forEachChild(n, walk)
+    }
+    walk(body)
+    return hit
+  }
+  function emitUnrolledCall(node, env, sf, r, loopRec, binding) {
+    const info = methodOfCall(node, env)
+    if (!info || !looksLikeRouteCall(node, env)) return
+    const m = info.method
+    let base = info.recv
+    const chain = []
+    while (ts.isCallExpression(base) && ts.isPropertyAccessExpression(unwrap(base.expression)) && chain.length < 24) {
+      const bc = unwrap(base.expression)
+      const bn = bc.name.text
+      if (ROUTE_VERBS.has(bn) || ['route', 'use', 'basePath', 'prefix', 'on'].includes(bn)) {
+        chain.unshift({ method: bn, args: base.arguments.slice(0, 1).map(a => describeEnv(a, env, 2)), line: lineOf(bc.name, sf) })
+        base = unwrap(bc.expression)
+      } else if (CHAIN_SKIP.has(bn)) base = unwrap(bc.expression)
+      else break
+    }
+    let owner
+    if (ts.isCallExpression(base) || ts.isNewExpression(base)) {
+      let top = node
+      while (top.parent && ts.isPropertyAccessExpression(top.parent) && top.parent.expression === top && top.parent.parent && ts.isCallExpression(top.parent.parent)) top = top.parent.parent
+      const od = top.parent && (ts.isVariableDeclaration(top.parent) || ts.isExportAssignment(top.parent) || ts.isPropertyDeclaration(top.parent)) ? top.parent : null
+      const ok = od && keyOfDecl(od)
+      if (ok) { owner = ok; addInstance(ok, od) }
+    }
+    const real = realFile(sf), fid = fileNode.get(real)
+    calls.push({ src: enclosingFnNode(node) || fid, file: r, line: lineOf(node, sf), method: m, recv: describe(base, 0),
+      chain: chain.length ? chain : undefined, recv_text: text(base, 60),
+      args: node.arguments.slice(0, 16).map(a => describeEnv(a, env, 0)), owner,
+      unrolled_from: { file: r, line: loopRec.line, binding } })
+  }
+  function walkLoopBody(body, env, combos, sf, r, loopRec, binding) {
+    if (!body) return
+    const visit = n => {
+      if (!n) return
+      const nested = callbackOf(n)
+      if (nested && (ts.isForOfStatement(n) || ts.isCallExpression(n))) {
+        unrollOne(n, env, combos, sf, r, binding)
+        return
+      }
+      if (ts.isCallExpression(n) && looksLikeRouteCall(n, env)) emitUnrolledCall(n, env, sf, r, loopRec, binding)
+      ts.forEachChild(n, visit)
+    }
+    visit(body)
+  }
+  function unrollOne(loop, env, combos, sf, r, outerBinding) {
+    const info = callbackOf(loop)
+    if (!info) return
+    if (!info.body && !info.named) return
+    if (!bodyHasRouteCall(info.body || loop)) return
+    const rec = { line: lineOf(loop, sf), end: sf.getLineAndCharacterOfPosition(loop.end).line + 1,
+      unrolled: false, reason: null }
+    const items = info.iter ? literalArrayOf(info.iter, env) : null
+    if (info.named) rec.reason = 'loop callback not inline'
+    else if (!items) rec.reason = 'iterable not literal'
+    else if (!info.param) rec.reason = 'loop variable is missing'
+    else if (items.length * combos > ROUTE_LOOP_MAX) rec.reason = 'more than ' + ROUTE_LOOP_MAX + ' combinations'
+    const binds = []
+    if (!rec.reason) {
+      for (const item of items) {
+        const b = bindParam(info.param, item, env)
+        if (!b) { rec.reason = 'loop variable is destructured'; break }
+        binds.push({ env: b, item })
+      }
+    }
+    ;(routeLoops[r] ||= []).push(rec)
+    if (rec.reason) return
+    rec.unrolled = true
+    const innerCombos = combos * Math.max(1, items.length)
+    for (const { env: env2, item } of binds) {
+      const binding = { ...(outerBinding || {}), ...bindingFromParam(info.param, item) }
+      walkLoopBody(info.body, env2, innerCombos, sf, r, rec, binding)
+    }
+  }
+  function bindingFromParam(param, item) {
+    const out = {}
+    if (!param) return out
+    if (ts.isIdentifier(param.name)) { out[param.name.text] = bindingOf(item); return out }
+    if (ts.isObjectBindingPattern(param.name)) {
+      for (const el of param.name.elements) {
+        if (!ts.isIdentifier(el.name)) continue
+        const key = el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName.text : el.name.text
+        out[el.name.text] = bindingOf(propInit(item, key))
+      }
+    }
+    if (ts.isArrayBindingPattern(param.name)) {
+      const arr = unwrap(item)
+      let i = 0
+      for (const el of param.name.elements) {
+        if (ts.isOmittedExpression(el)) { i++; continue }
+        if (ts.isIdentifier(el.name) && arr && ts.isArrayLiteralExpression(arr) && arr.elements[i])
+          out[el.name.text] = bindingOf(arr.elements[i])
+        i++
+      }
+    }
+    return out
+  }
+  function isLoopNode(n) {
+    if (ts.isForOfStatement(n)) return true
+    if (ts.isCallExpression(n)) {
+      const c = unwrap(n.expression)
+      return ts.isPropertyAccessExpression(c) && (c.name.text === 'forEach' || c.name.text === 'map')
+    }
+    return false
+  }
+  for (const sf of sourceFiles) {
+    if (SFC_RE.test(realFile(sf))) continue
+    const r = rel(realFile(sf))
+    const visit = n => {
+      if (isLoopNode(n)) {
+        // only outermost loops here; nested ones are unrolled from the parent body
+        let nested = false
+        for (let p = n.parent; p; p = p.parent) if (isLoopNode(p) && callbackOf(p) && bodyHasRouteCall((callbackOf(p) || {}).body || p)) { nested = true; break }
+        if (!nested) unrollOne(n, new Map(), 1, sf, r, null)
+        return
+      }
+      ts.forEachChild(n, visit)
+    }
+    ts.forEachChild(sf, visit)
+  }
+  const recordedSpans = []
+  for (const [file, loops] of Object.entries(routeLoops))
+    for (const lp of loops) recordedSpans.push({ file, line: lp.line, end: lp.end })
+  if (recordedSpans.length) {
+    const inSpan = (c, spans) => spans.some(s => s.file === c.file && c.line >= s.line && c.line <= s.end)
+    const kept = calls.filter(c => c.unrolled_from || !inSpan(c, recordedSpans))
+    calls.length = 0
+    calls.push(...kept)
+  }
+
   return { classes, calls, member_calls: memberCalls, instances, modules, env, config_defs: configDefs, provide_objs: provideObjs, bind_calls: bindCalls, elysia_models: elysiaModels, budget_left: budget,
-    mcp, mcp_servers: mcpServers, clients }
+    mcp, mcp_servers: mcpServers, clients, route_loops: routeLoops }
 }

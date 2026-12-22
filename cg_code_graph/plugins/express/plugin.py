@@ -71,6 +71,8 @@ class ExpressPlugin(FrameworkPlugin):
         if not F:
             return {**st, "status": "no facts"}
         self.b, self.F, self.root = b, F, project.root
+        for f, loops in (F.get("route_loops") or {}).items():
+            b.route_loops[f] = loops
         self._route_keys = None
         self.I = F.get("instances") or {}
         calls = F.get("calls") or []
@@ -558,6 +560,9 @@ class ExpressPlugin(FrameworkPlugin):
                     if any("{" in s and not re.fullmatch(r"\{\w+\*?\??\}", s) for s in uri.split("/") if s) or "{regex}" in uri:
                         conf = "heuristic"
                     ra = {**attrs, "router": (self.I.get(k) or {}).get("name") or c.get("recv_text"), "router_framework": fw}
+                    if isinstance(c.get("unrolled_from"), dict):
+                        u = c["unrolled_from"]
+                        ra["unrolled_from"] = {"file": u.get("file") or c["file"], "line": u.get("line"), "binding": u.get("binding") or {}}
                     rpc = self._plugin_rpc(p)
                     if not mounted:
                         ra["unmounted"] = True

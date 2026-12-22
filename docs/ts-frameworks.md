@@ -77,7 +77,7 @@ stay HTTP routes and do not gain `plugin_rpc`. `elysia` is its own framework lab
 
 | feature | graph |
 |---|---|
-| routes | `.get` / `.post` / …, `.route(path).get`, `fastify.route`, `hono.on`. `:id` → `{id}`, `:p+` / `*name` → `{p*}`, `*` → `{p*?}` |
+| routes | `.get` / `.post` / …, `.route(path).get`, `fastify.route`, `hono.on`. `:id` → `{id}`, `:p+` / `*name` → `{p*}`, `*` → `{p*?}`. `for…of`, `.forEach` and `.map` over a literal array of strings or object literals (or a `const` array in the same file) are unrolled: the loop variable is substituted into a computed method (`router[r.method]`, `app[m]`), the path (property, template, `+`), middleware and handler, including Fastify `{ method, url, handler }`. Each route carries `attrs.unrolled_from` (`file`, `line`, `binding`); `cg routes` marks it `(unrolled: r = …)`. More than 64 combinations, or a loop over data cg cannot evaluate, stays an `express_loop_routes` blind spot |
 | mounting | `.use`, `lazyUse`, koa `.routes()`, `fastify.register({prefix})`, `hono.route`, `basePath`, `routes(app)` |
 | handlers | functions, `controller.method`, `exports.x`, wrappers (`asyncHandler`), lazy `require()` registries |
 | middleware | route middleware, `preHandler` / `onRequest`, fastify `addHook`, `.use` registered before the route in the same file, middleware passed with a mount → `attrs.middleware` + USES_MIDDLEWARE |
@@ -193,9 +193,10 @@ Overrides: `.cg.yaml` [`http_wrappers`](configuration.md#settings-accessors-and-
 
 ## Limitations
 
-- Paths built in a loop or from config become `{param}` or are missed. Custom decorators that
-  wrap `@Get` through `applyDecorators` are not routes (a blind spot in
-  [Completeness](completeness.md)).
+- Paths built from config become `{param}` or are missed. Express-style routes registered in a
+  loop over literal data are unrolled (see Express above); a loop cg cannot evaluate stays an
+  `express_loop_routes` blind spot. Custom decorators that wrap `@Get` through `applyDecorators`
+  are not routes (a blind spot in [Completeness](completeness.md)).
 - Nest tokens are global. Request-scoped providers are treated as singletons. `@OnJob` and other
   `SetMetadata` systems are not entry points.
 - Next `pageExtensions`, MDX-only pages, i18n `locales` and `generateStaticParams` are not

@@ -236,7 +236,7 @@ coverage note: 1 route registration cg does not model (Django urlpatterns built 
 - **Inline guards (Laravel).** Checks the handler runs before its own work are a separate line, not route middleware. `--json` adds `inline_guards`: `name`, `kind` (`policy`, `permission`, `secret`, `role`), `at`, `conditional`. `auth.extra_patterns` selects project method names when that method rejects, or when the caller aborts on its result. A conditional check stays listed and does not hide the route from `--unguarded`. See [PHP](php.md#inline-guards).
 - `search` matches the same guard names, including inline checks.
 - **Served paths (Laravel).** Routes of `routes/api.php` are listed under their API prefix (`/api/v1/orders`, or the `apiPrefix` from `bootstrap/app.php`); `route:` specs also accept the declared path. See [PHP](php.md#route-paths).
-- **Unrolled loops (Laravel).** A route registered in a loop over literal data is listed once per item and marked `(unrolled: $genre = 'fiction')`. See [PHP](php.md#routes-in-loops).
+- **Unrolled loops.** A route registered in a loop over literal data is listed once per item and marked `(unrolled: $genre = 'fiction')` for Laravel or `(unrolled: m = 'get')` for Express / Fastify / Koa / Hono. See [PHP](php.md#routes-in-loops) and [TypeScript / JavaScript frameworks](ts-frameworks.md#express-koa-fastify-hono-elysia).
 - **`--writes` and overrides.** A write is listed only when the route can dispatch to it: overrides outside the receiver's class chain (a known receiver type, `$this`, `parent::`) are not followed, as in `downstream`. A write reached only through an override hop whose receiver type is unknown is marked `via override` in `--json`.
 
 ```text

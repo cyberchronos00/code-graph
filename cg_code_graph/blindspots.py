@@ -26,7 +26,7 @@ KINDS = {
     "nest_wrapped_route_decorator": ("route", "typescript", "NestJS route decorator wrapped by applyDecorators / a decorator factory"),
     "django_dynamic_urlpatterns": ("route", "python", "Django urlpatterns built by a function call, comprehension or loop"),
     "django_unresolved_include": ("route", "python", "Django include() of a target cg could not resolve"),
-    "express_loop_routes": ("route", "typescript", "Express / Fastify / Koa / Hono routes registered in a loop or with a computed method"),
+    "express_loop_routes": ("route", "typescript", "Express / Fastify / Koa / Hono routes registered in a loop or with a computed method that cg could not unroll"),
     "laravel_loop_routes": ("route", "php", "Laravel Route:: calls inside a loop or a collection callback"),
     "python_decorator_routes": ("route", "python", "route decorator of a framework cg has no plugin for"),
     "python_decorator_registration": ("handler", "python", "function registered through a decorator no plugin models"),
@@ -189,12 +189,25 @@ def _server_project(root: Path) -> bool:
 JS_VERBS = r"(?:get|post|put|patch|delete|del|all|head|options|route|use|register)"
 
 
-def express_loop_routes(root: Path, files: list[str]) -> dict | None:
+def express_loop_routes(root: Path, files: list[str], builder=None) -> dict | None:
     """Routes registered inside a loop or callback over a list (`for (const r of routes) router[r.method](r.path, ...)`,
-    `['get', 'post'].forEach(...)`): Express-style plugins read literal registrations only."""
+    `['get', 'post'].forEach(...)`) that the Express plugin did not unroll.
+
+    Loops over literal data are unrolled (#220); the plugin records every loop it saw in
+    `builder.route_loops` ({file: [{line, end, unrolled, reason}]}). The ones it could not unroll are reported with
+    their reason (`iterable not literal`); the regex below still finds loops the plugin did not record."""
     hits = []
+    reasons: dict[str, str] = {}
+    known = getattr(builder, "route_loops", None) or {}
+    for rel, loops in known.items():
+        for lp in loops:
+            if not lp.get("unrolled"):
+                hits.append((rel, lp["line"]))
+                if lp.get("reason"):
+                    reasons[f"{rel}:{lp['line']}"] = lp["reason"]
     project = _server_project(root)
     for rel in files:
+        spans = [(lp["line"], lp.get("end") or lp["line"]) for lp in known.get(rel, [])]
         src = _read(root, rel)
         if not src or not (_JS_SERVER_IMPORT.search(src) or (project and re.search(r"\b(?:app|router|server|fastify)\b", src))):
             continue
@@ -206,15 +219,25 @@ def express_loop_routes(root: Path, files: list[str]) -> dict | None:
             if start < done_until:
                 continue  # nested loop of a loop already reported
             if reg.search(src, b0, b1):
-                hits.append((rel, _line(src, start)))
+                ln = _line(src, start)
+                if not any(lo <= ln <= hi for lo, hi in spans):
+                    hits.append((rel, ln))
                 done_until = b1
         # computed method outside a loop: router[method](path, handler)
         creg = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(names))) + r")\s*\[\s*(?!['\"`])[^\]\n]+\]\s*\(")
         for m in creg.finditer(src):
             ln = _line(src, m.start())
+            if any(lo <= ln <= hi for lo, hi in spans):
+                continue
             if not any(f == rel and abs(l0 - ln) <= 3 for f, l0 in hits):
                 hits.append((rel, ln))
-    return _finding("express_loop_routes", hits)
+    out = _finding("express_loop_routes", hits)
+    if out and reasons:
+        out["reasons"] = {k: reasons[k] for k in out["samples"] if k in reasons}
+        why = sorted(set(out["reasons"].values()))
+        if why:
+            out["what"] = f"{out['what']} ({'; '.join(why)})"
+    return out
 
 
 # ------------------------------------------------------------------------------------------- Laravel
@@ -565,7 +588,7 @@ def detect(root: str | Path, files_by_ext: dict[str, list[str]], builder=None, p
             out.append(r)
 
     run(nest_wrapped_route_decorators, root, js)
-    run(express_loop_routes, root, js)
+    run(express_loop_routes, root, js, builder)
     run(nuxt_unevaluable_import_dirs, root)
     run(vue_unresolved_navigation, builder)
     run(ts_unrecognised_http_client, root, js, builder)
