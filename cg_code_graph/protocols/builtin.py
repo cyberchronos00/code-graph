@@ -116,6 +116,11 @@ register(Protocol("intent-action", "ipc", "Android implicit intent by action: In
                   "manifest intent-filter or IntentFilter receivers", fanout=True, guards=True))
 register(Protocol("aidl", "ipc", "Android AIDL interface method <package.IFace>.<method>: proxy call -> the IFace.Stub "
                   "implementation"))
+register(Protocol("content", "ipc", "Android content provider authority: ContentResolver query / insert / update / "
+                  "delete / call of content://<authority> -> the manifest <provider>; exported / permission / "
+                  "readPermission / writePermission are guards", guards=True))
+register(Protocol("messenger", "ipc", "Android Messenger service: Messenger(binder).send(Message.obtain(..., WHAT)) -> "
+                  "the Service Handler.handleMessage branch for that WHAT", guards=True))
 
 # ---- XPC and Darwin notifications (#38 part 3, cg_code_graph/apple_ipc.py)
 register(Protocol("xpc", "ipc", "Apple XPC: NSXPCConnection(machServiceName: / serviceName:) -> NSXPCListener "
@@ -126,13 +131,14 @@ register(Protocol("darwin-notification", "ipc", "Darwin notify center: CFNotific
 # ---- Dart isolates (#38 part 3, cg_code_graph/dart_isolates.py)
 register(Protocol("isolate", "local", "Dart isolate on an in-repo entry function: Isolate.spawn / run / spawnUri and "
                   "compute -> the entry; the entry's SendPort.send / Isolate.exit -> the spawner's ReceivePort "
-                  "listener (<entry>:out)"))
+                  "listener (<entry>:out); the parent sending on the SendPort the entry returned -> the entry's "
+                  "ReceivePort listener (<entry>:in)"))
 
 # ---- child processes (#38 part 3, cg_code_graph/process_runs.py process_endpoints and cg_code_graph/local_ipc.py)
 register(Protocol("process", "ipc", "Child process running an in-repo program: endpoint:process:<program file or name>; "
                   "application code that starts it (subprocess / child_process / Command / Process.run) -> the "
-                  "program's entry, and Node fork / utilityProcess messages: child.send -> process.on('message') "
-                  "(<program>), process.send -> child.on('message') (<program>:out)"))
+                  "program's entry, and Node fork / utilityProcess / cluster.fork messages: child.send -> "
+                  "process.on('message') (<program>), process.send -> child.on('message') (<program>:out)"))
 
 # ---- raw sockets (#39, cg_code_graph/sockets.py): endpoint:tcp:<port> / endpoint:udp:<port> (env:<KEY> without a value)
 register(Protocol("tcp", "tcp", "Raw TCP socket: connect -> listener on the same port (listen / bind vs connect; "

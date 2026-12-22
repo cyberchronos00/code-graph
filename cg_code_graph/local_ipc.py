@@ -31,7 +31,7 @@
 Message types are heuristic (a sender whose type is unknown reaches only `*` listeners). Electron / Tauri IPC and
 web-to-native bridges are cg_code_graph/bridges.py; Unix sockets, named pipes and D-Bus cg_code_graph/local_sockets.py, Android
 intents cg_code_graph/android_ipc.py, process starts cg_code_graph/process_runs.py (Node fork / utilityProcess messages:
-`forks` here, protocol `process`; worker_threads `parentPort` joins `worker`).
+`forks` here, protocol `process`; `cluster.fork` messages: `clusters`; worker_threads `parentPort` joins `worker`).
 """
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ JS_EXT = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", 
 JS_TYPEOF = {"string", "number", "object", "undefined", "function", "boolean", "bigint", "symbol"}
 TYPE_KEYS = ("type", "action", "event", "kind", "messageType", "cmd", "command")
 WORKER_NEW = re.compile(r"\bnew\s+(Shared)?Worker\s*\(")
-# Node child_process.fork / Electron utilityProcess.fork (not cluster.fork, which re-runs the same program)
+# Node child_process.fork / Electron utilityProcess.fork (cluster.fork re-runs the same script: `clusters`)
 PARENT_PORT_ON = re.compile(r"""(?<![\w$.])parentPort\s*[?!]?\.\s*(?:on|once|addListener)\s*\(\s*['"]message['"]\s*,\s*""")
 PARENT_PORT_POST = re.compile(r"""(?<![\w$.])parentPort\s*[?!]?\.\s*postMessage\s*\(""")
 FORK = re.compile(r"(?:(?<![\w$.])|\b(?:child_process|childProcess|cp)\s*\.\s*)fork\s*\(|\butilityProcess\s*\.\s*fork\s*\(")
@@ -113,13 +113,14 @@ class LocalIpc(Scan):
             t = self.s.text(f)
             if t and any(k in t for k in ("postMessage", "onMessage", "sendMessage", "connect", "onmessage", "Worker",
                                           "BroadcastChannel", "serviceWorker", "'message'", '"message"', "fork",
-                                          "parentPort")):
+                                          "parentPort", "cluster")):
                 if max((len(x) for x in t[:200000].split("\n")), default=0) > 3000:
                     continue                        # minified / bundled
                 texts[f] = t
         self.texts = texts
         self.workers(texts)
         self.forks(texts)
+        self.clusters(texts)
         self.service_workers(texts)
         self.channels(texts)
         self.windows(texts)
@@ -460,6 +461,113 @@ class LocalIpc(Scan):
                 if not self.s.masked(script, m.start()):
                     self.send("process", script + ":out", self.fn_at(script, m.start()), script, m.start(), EXACT,
                               "process.send")
+
+    def clusters(self, texts):
+        """Node `cluster.fork()`: the primary and the workers run the same script. `process:<file>` is
+        primary -> worker (`worker.send` / `cluster.workers[id].send` -> `process.on('message')`);
+        `process:<file>:out` is worker -> primary (`process.send` -> `worker.on('message')` /
+        `cluster.on('message')`)."""
+        cluster_imp = re.compile(r"""['"](?:node:)?cluster['"]""")
+        fork_rx = re.compile(r"\bcluster\s*\.\s*fork\s*\(|(?<![\w$.])fork\s*\(")
+        split_rx = re.compile(
+            r"\bif\s*\(\s*(!?)\s*(?:cluster\s*\.\s*)?(isPrimary|isMaster|isWorker)\s*\)")
+        for f, src in texts.items():
+            if not cluster_imp.search(src) or "fork" not in src:
+                continue
+            forks = [m for m in fork_rx.finditer(src)
+                     if not self.s.masked(f, m.start())
+                     and (m.group(0).startswith("cluster") or not re.search(
+                         r"""['"](?:node:)?child_process['"]""", src))]
+            if not forks:
+                continue
+            primary, worker = self._cluster_sides(src, split_rx)
+            if not primary and not worker:
+                self.miss("cluster_split_unresolved", f"{f}")
+                continue
+            fn = self.fn_at(f, forks[0].start())
+            if fn:
+                protocol_send(self.b, "process", f, fn, f, self.s.line_of(f, forks[0].start()), EXACT,
+                              test=self.is_test(f, fn), role="spawn", how="cluster.fork")
+                entry = self.module_of(f)
+                if entry:
+                    self.recv("process", f, entry, f, 0, EXACT, "program entry")
+            workers = set()
+            for m in forks:
+                var = self.lhs(src, m.start())
+                if var:
+                    workers.add(var)
+            send_rx = re.compile(
+                r"(?<![\w$.])(?:cluster\s*\.\s*workers\s*(?:\[[^\]]+\]|\.\s*\w+)|"
+                + ("(?:" + "|".join(re.escape(v) for v in sorted(workers)) + ")" if workers else r"(?!)")
+                + r")\s*[?!]?\s*\.\s*send\s*\(")
+            on_rx = re.compile(
+                r"(?<![\w$.])(?:cluster|"
+                + ("(?:" + "|".join(re.escape(v) for v in sorted(workers)) + ")" if workers else r"(?!)")
+                + r")\s*[?!]?\s*\.\s*(?:on|once|addListener)\s*\(\s*['\"]message['\"]\s*,")
+            for m in send_rx.finditer(src):
+                if self.s.masked(f, m.start()) or not self._in_ranges(m.start(), primary):
+                    continue
+                self.send("process", f, self.fn_at(f, m.start()), f, m.start(), EXACT,
+                          "cluster.workers.send" if "workers" in m.group(0) else "worker.send")
+            for m in on_rx.finditer(src):
+                if self.s.masked(f, m.start()) or not self._in_ranges(m.start(), primary):
+                    continue
+                cb = next(self.listeners(src, re.compile(re.escape(m.group(0))), m.start(), m.end()), (m.start(), ""))[1]
+                h, _b = self.body_of(f, src, m.start(), cb)
+                how = "cluster.on('message')" if m.group(0).lstrip().startswith("cluster") else "worker.on('message')"
+                self.recv("process", f + ":out", h, f, m.start(), EXACT, how)
+            on_proc = re.compile(
+                r"""(?<![\w$.])process\s*\.\s*(?:on|once|addListener)\s*\(\s*['"]message['"]\s*,\s*""")
+            for pos, cb in self.listeners(src, on_proc):
+                if self.s.masked(f, pos) or not self._in_ranges(pos, worker):
+                    continue
+                h, _b = self.body_of(f, src, pos, cb)
+                self.recv("process", f, h, f, pos, EXACT, "process.on('message')")
+            for m in re.finditer(r"(?<![\w$.])process\s*\.\s*send\s*\??\.?\s*\(", src):
+                if not self.s.masked(f, m.start()) and self._in_ranges(m.start(), worker):
+                    self.send("process", f + ":out", self.fn_at(f, m.start()), f, m.start(), EXACT, "process.send")
+            self.st["cluster_scripts"] += 1
+
+    @staticmethod
+    def _in_ranges(pos, ranges):
+        return any(lo <= pos < hi for lo, hi in ranges)
+
+    def _cluster_sides(self, src, split_rx):
+        """Byte ranges of the primary and worker branches of `if (cluster.isPrimary)` / `isWorker`."""
+        primary, worker = [], []
+        for m in split_rx.finditer(src):
+            negated, flag = bool(m.group(1)), m.group(2)
+            is_primary_test = flag in ("isPrimary", "isMaster")
+            then_primary = is_primary_test != negated
+            j = m.end()
+            while j < len(src) and src[j] in " \t\n":
+                j += 1
+            if j < len(src) and src[j] == "{":
+                then_end = _call_end(src, j)
+                then = (j, then_end)
+            else:
+                nl = src.find("\n", j)
+                then_end = len(src) if nl < 0 else nl
+                then = (j, then_end)
+            (primary if then_primary else worker).append(then)
+            k = then_end
+            while k < len(src) and src[k] in " \t\n":
+                k += 1
+            if src[k:k + 4] == "else":
+                k += 4
+                while k < len(src) and src[k] in " \t\n":
+                    k += 1
+                if k < len(src) and src[k] == "{":
+                    els_end = _call_end(src, k)
+                    els = (k, els_end)
+                elif src[k:k + 2] == "if":
+                    continue
+                else:
+                    nl = src.find("\n", k)
+                    els_end = len(src) if nl < 0 else nl
+                    els = (k, els_end)
+                (worker if then_primary else primary).append(els)
+        return primary, worker
 
     def worker_side(self, file, name, how):
         src = self.s.text(file)

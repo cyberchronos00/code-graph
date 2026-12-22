@@ -1,4 +1,4 @@
-"""Android IPC between components (#38 part 3): explicit and implicit intents and AIDL services.
+"""Android IPC between components (#38 part 3, follow-ups #154): intents, AIDL, content providers, Messenger.
 
   intent         endpoint:intent:<component class>   senders: `Intent(ctx, Foo::class.java)` / `new Intent(ctx,
                                  Foo.class)`, `setClass(ctx, Foo::class.java)`, `ComponentName(ctx, Foo::class.java)` and
@@ -14,6 +14,14 @@
   aidl           endpoint:aidl:<package.IFace>.<method>   the methods of each `.aidl` interface: implementations in
                                  `object : IFace.Stub()` / `class X : IFace.Stub()` / `extends IFace.Stub` receive;
                                  calls of those methods in other code that names `IFace` send.
+  content        endpoint:content:<authority>        `<provider android:authorities>` (`;`-separated) receives
+                                 `contentResolver.query` / `insert` / `update` / `delete` / `call` of a
+                                 `content://<authority>` URI (`Uri.parse`, `Uri.withAppendedPath`, `ContentUris`,
+                                 a literal). Guards: `exported`, `permission`, `readPermission`, `writePermission`.
+  messenger      endpoint:messenger:<service>        a Service whose `onBind` returns `Messenger(handler).binder`;
+                                 clients `Messenger(binder).send(Message.obtain(null, WHAT))`. Receivers: the
+                                 `Handler.handleMessage` `when (msg.what)` / `switch (msg.what)` branches when WHAT
+                                 is a literal or constant (`<service>#<WHAT>`), else `handleMessage`.
 """
 from __future__ import annotations
 
@@ -31,8 +39,14 @@ JVM_EXT = (".kt", ".java")
 ANS = "{http://schemas.android.com/apk/res/android}"
 ENTRY = {"receiver": ("onReceive",), "service": ("onStartCommand", "onBind", "onHandleIntent", "onHandleWork", "onMessageReceived",
                                            "onNewToken", "onCreate"),
-         "activity": ("onCreate", "onNewIntent"), "activity-alias": ("onCreate",), "provider": ("onCreate",)}
-SUPER = (("receiver", r"BroadcastReceiver"), ("service", r"Service|JobIntentService"), ("activity", r"Activity"))
+         "activity": ("onCreate", "onNewIntent"), "activity-alias": ("onCreate",), "provider": ("query", "onCreate")}
+SUPER = (("receiver", r"BroadcastReceiver"), ("service", r"Service|JobIntentService"), ("activity", r"Activity"),
+         ("provider", r"ContentProvider"))
+CONTENT_OPS = ("query", "insert", "update", "delete", "call")
+CONTENT_URI = re.compile(r"""content://([A-Za-z0-9._][A-Za-z0-9._-]*)""")
+CR_CALL = re.compile(r"(?:contentResolver|getContentResolver\s*\(\s*\)|\b\w*[Rr]esolver)\s*"
+                     r"(?:\.\s*|\?\.\s*)(query|insert|update|delete|call)\s*\(")
+WHAT_LIT = re.compile(r"^-?\d+$")
 CLS = r"(\w+)(?:::class\.java|\.class)"
 CONSUMERS = re.compile(r"\b(startActivity|startActivityForResult|startService|startForegroundService|bindService|"
                        r"sendBroadcast|sendOrderedBroadcast|PendingIntent(?:Compat)?\.get(?:Activity|Service|ForegroundService|Broadcast)|"
@@ -71,7 +85,12 @@ class AndroidIpc(Scan):
             if "Intent" in src or "ComponentName" in src:
                 self.intents(f, src)
         self.manifests()
+        for f in self.jvm:
+            src = self.s.text(f) or ""
+            if "content://" in src or "contentResolver" in src or "ContentResolver" in src or "getContentResolver" in src:
+                self.content_calls(f, src)
         self.aidl()
+        self.messengers()
         out = {k: v for k, v in self.st.items() if v}
         if out and self.samples:
             out["samples"] = dict(self.samples)
@@ -284,7 +303,7 @@ class AndroidIpc(Scan):
             app = root.find("application")
             if app is None:
                 continue
-            for tag in ("receiver", "service", "activity", "activity-alias"):
+            for tag in ("receiver", "service", "activity", "activity-alias", "provider"):
                 for el in app.findall(tag):
                     nm = el.get(ANS + "name") or ""
                     if not nm:
@@ -297,20 +316,55 @@ class AndroidIpc(Scan):
                         c = self.short.get(nm.rsplit(".", 1)[-1]) or []
                         fq = c[0] if len(c) == 1 else None
                     exp = el.get(ANS + "exported")
+                    perm = el.get(ANS + "permission") or app.get(ANS + "permission")
+                    read_p = el.get(ANS + "readPermission")
+                    write_p = el.get(ANS + "writePermission")
                     exposure = {"exported": exp == "true" if exp in ("true", "false") else bool(filters),
-                                "permission": el.get(ANS + "permission") or app.get(ANS + "permission")}
+                                "permission": perm}
+                    if read_p:
+                        exposure["readPermission"] = read_p
+                    if write_p:
+                        exposure["writePermission"] = write_p
                     # guards (`cg protocols` flags `unguarded`): another app can start an exported component
                     # unless a permission protects it
-                    exposure["guards"] = ([f"permission {exposure['permission']}"] if exposure["permission"] else
-                                          [] if exposure["exported"] else ["not exported"])
+                    guards = []
+                    if perm:
+                        guards.append(f"permission {perm}")
+                    if read_p:
+                        guards.append(f"readPermission {read_p}")
+                    if write_p:
+                        guards.append(f"writePermission {write_p}")
+                    if not guards:
+                        guards = [] if exposure["exported"] else ["not exported"]
+                    exposure["guards"] = guards
                     if any(a.get(ANS + "name") == "android.intent.action.MAIN" for f_ in filters for a in f_.findall("action")):
                         del exposure["guards"]      # the launcher activity: public by design, not checked
                     if fq and tag != "activity-alias":
                         self.exposure.setdefault(fq, exposure)
-                    self.mf.append((rel, text, tag, nm, fq, acts, exposure))
+                    auths = []
+                    if tag == "provider":
+                        raw = el.get(ANS + "authorities") or ""
+                        auths = [a.strip() for a in raw.split(";") if a.strip()]
+                    self.mf.append((rel, text, tag, nm, fq, acts, exposure, auths))
 
     def manifests(self):
-        for rel, text, tag, nm, fq, acts, exposure in self.mf:
+        self.authorities = {}                      # authority -> (fq, exposure, manifest, line)
+        for rel, text, tag, nm, fq, acts, exposure, auths in self.mf:
+            if tag == "provider":
+                start = self.manifest_pos(text, nm)
+                line = text.count("\n", 0, start) + 1
+                for a in auths:
+                    self.authorities[a] = (fq, exposure, rel, line)
+                    h = self.provider_entry(fq, "query") if fq else None
+                    if h is None:
+                        self.miss("manifest_provider_unresolved", f"{rel} {nm} {a}")
+                        continue
+                    if ("rp", a, h) not in self.done and not self.is_test(rel, h):
+                        self.done.add(("rp", a, h))
+                        protocol_receive(self.b, "content", a, h, rel, line, EXACT,
+                                         how="AndroidManifest <provider>", component="provider",
+                                         authority=a, **exposure)
+                        self.st["content_providers"] += 1
             if not acts:
                 continue
             h = self.entry(fq) if fq else None
@@ -394,7 +448,256 @@ class AndroidIpc(Scan):
                                   test=self.is_test(f, fn), role="invoke", how="AIDL proxy call")
                     self.st["aidl_calls"] += 1
 
+    # ---------------------------------------------------------------- content providers
+    def provider_entry(self, fq, op):
+        for m in (op, "query", "onCreate"):
+            nid = f"method:{fq}.{m}"
+            if nid in self.b.nodes:
+                return nid
+        return self.classes.get(fq)
+
+    def _uri_authority(self, f, src, pos, expr, depth=0):
+        """Authority of a `content://` URI expression: a literal, `Uri.parse`, `withAppendedPath`, `ContentUris`,
+        or a local assigned one of those earlier in the same function."""
+        e = (expr or "").strip()
+        if not e or depth > 3:
+            return None, None
+        m = CONTENT_URI.search(e)
+        if m:
+            return m.group(1), EXACT
+        w = re.search(r"(?:Uri\s*\.\s*)?(?:parse|withAppendedPath|withAppendedId)\s*\(([\s\S]+)\)|"
+                      r"ContentUris\s*\.\s*withAppendedId\s*\(([\s\S]+)\)", e)
+        if w:
+            inner = w.group(1) or w.group(2) or ""
+            from .brokers import _args
+            args = _args("(" + inner + ")", 0) if inner else []
+            for a in args:
+                auth, conf = self._uri_authority(f, src, pos, a, depth + 1)
+                if auth:
+                    return auth, conf
+        v, conf = self.value(f, pos, e)
+        if v:
+            m = CONTENT_URI.search(v)
+            if m:
+                return m.group(1), conf or RESOLVED
+        if re.fullmatch(r"[A-Za-z_]\w*", e):
+            fn, lo, hi = self.s.fn_bounds(f, pos)
+            window = src[lo:pos] if fn else src[max(0, pos - 800):pos]
+            ms = list(re.finditer(rf"\b(?:val|var|final)?\s*{re.escape(e)}\s*(?::\s*[\w.]+)?\s*=\s*([^;\n]+)", window))
+            if ms:
+                return self._uri_authority(f, src, pos, ms[-1].group(1), depth + 1)
+        return None, None
+
+    def content_calls(self, f, src):
+        from .brokers import _args
+        for m in CR_CALL.finditer(src):
+            if self.s.masked(f, m.start()):
+                continue
+            args = _args(src, m.end() - 1)
+            if not args:
+                continue
+            auth, conf = self._uri_authority(f, src, m.start(), args[0])
+            if not auth:
+                continue
+            if auth not in getattr(self, "authorities", {}):
+                if not PLATFORM.match(auth) and "." in auth:
+                    self.miss("content_authority_unknown", f"{f}:{self.s.line_of(f, m.start())} {auth}")
+                continue
+            fn = self.fn_at(f, m.start())
+            line = self.s.line_of(f, m.start())
+            if fn is None or ("sc", auth, fn, line) in self.done:
+                continue
+            self.done.add(("sc", auth, fn, line))
+            protocol_send(self.b, "content", auth, fn, f, line, conf or RESOLVED, test=self.is_test(f, fn),
+                          role="send", how=f"ContentResolver.{m.group(1)}", op=m.group(1))
+            self.st["content_calls"] += 1
+            fq, exposure, rel, _ln = self.authorities[auth]
+            h = self.provider_entry(fq, m.group(1)) if fq else None
+            if h and ("rp", auth, h) not in self.done and not self.is_test(self.b.nodes[h].file or rel, h):
+                self.done.add(("rp", auth, h))
+                hn = self.b.nodes[h]
+                protocol_receive(self.b, "content", auth, h, hn.file or rel, hn.line or 1, EXACT,
+                                 how=f"ContentProvider.{m.group(1)}", component="provider",
+                                 authority=auth, **exposure)
+                self.st["content_receivers"] += 1
+
+    # ---------------------------------------------------------------- Messenger services
+    def messengers(self):
+        """Services whose `onBind` returns a `Messenger` binder, and clients that `Messenger(binder).send`."""
+        services = {}                              # service fqn -> {handler, whats, exposure}
+        for fq, nid in self.classes.items():
+            n = self.b.nodes.get(nid)
+            if n is None or not n.file:
+                continue
+            if self.kind_of(fq) != "service" and (n.attrs or {}).get("android_component") != "service":
+                src0 = self.s.text(n.file) or ""
+                if not re.search(rf"\bclass\s+{re.escape(fq.rsplit('.', 1)[-1])}\b[^{{]*?(?::|extends)\s*[\w.]*Service\b", src0):
+                    continue
+            src = self.s.text(n.file) or ""
+            onbind = f"method:{fq}.onBind"
+            if onbind not in self.b.nodes:
+                continue
+            bn = self.b.nodes[onbind]
+            lines = src.splitlines()[(bn.line or 1) - 1:(bn.end_line or bn.line or 1)]
+            body = "\n".join(lines)
+            if "Messenger" not in body and "Messenger" not in src:
+                continue
+            if not re.search(r"\bMessenger\b", body) and not re.search(
+                    r"\bMessenger\b[\s\S]{0,200}\bonBind\b|\bonBind\b[\s\S]{0,400}\bMessenger\b", src):
+                continue
+            handler = self._messenger_handler(n.file, src, fq)
+            if handler is None:
+                continue
+            whats = self._handler_whats(handler)
+            services[fq] = {"handler": handler, "whats": whats, "file": n.file}
+            exposure = self.exposure.get(fq, {})
+            targets = [(f"{fq}#{w}", w) for w in whats] or [(fq, None)]
+            if not whats:
+                targets = [(fq, None)]
+            for ep, w in ([(f"{fq}#{w}", w) for w in sorted(whats)] if whats else [(fq, None)]):
+                h = handler
+                if ("rm", ep, h) not in self.done and not self.is_test(n.file, h):
+                    self.done.add(("rm", ep, h))
+                    hn = self.b.nodes[h]
+                    protocol_receive(self.b, "messenger", ep, h, hn.file, hn.line, EXACT,
+                                     how="Handler.handleMessage", component="service",
+                                     what=w, **exposure)
+                    self.st["messenger_receivers"] += 1
+            if whats and ("rm", fq, handler) not in self.done:
+                # keep a catch-all so a send whose WHAT is unknown still has a receiver
+                self.done.add(("rm", fq, handler))
+                hn = self.b.nodes[handler]
+                protocol_receive(self.b, "messenger", fq, handler, hn.file, hn.line, EXACT,
+                                 how="Handler.handleMessage", component="service", **exposure)
+        if not services:
+            return
+        bind_of = defaultdict(set)                 # client class fqn -> service fqns
+        for e in self.b.edges.values():
+            if e.kind not in ("SENDS_TO", "TEST_CALLS"):
+                continue
+            dst = e.dst or ""
+            if not dst.startswith("endpoint:intent:"):
+                continue
+            svc = dst.split(":", 2)[-1]
+            if svc not in services:
+                continue
+            srcn = self.b.nodes.get(e.src)
+            if srcn and srcn.fqn:
+                cls = srcn.fqn.rsplit(".", 1)[0] if srcn.kind == "method" else srcn.fqn
+                bind_of[cls].add(svc)
+        send_rx = re.compile(r"\bMessenger\s*\(|\.\s*send\s*\(\s*Message\s*\.\s*obtain\s*\(|"
+                             r"\b(?:messenger|msgService|serviceMessenger|mMessenger)\s*[?!]?\s*\.\s*send\s*\(")
+        obtain = re.compile(r"Message\s*\.\s*obtain\s*\(\s*[^,]+,\s*([^,)]+)")
+        for f in self.jvm:
+            src = self.s.text(f) or ""
+            if "Messenger" not in src:
+                continue
+            for m in re.finditer(r"\.\s*send\s*\(", src):
+                if self.s.masked(f, m.start()):
+                    continue
+                window = src[max(0, m.start() - 80):m.start() + 120]
+                if "Messenger" not in src[max(0, m.start() - 400):m.start() + 80] and "Message.obtain" not in window:
+                    if not re.search(r"messenger", src[max(0, m.start() - 40):m.start()], re.I):
+                        continue
+                from .brokers import _args
+                args = _args(src, m.end() - 1)
+                what = None
+                blob = (args[0] if args else "") + " " + window
+                om = obtain.search(blob) or obtain.search(src[m.start():m.start() + 160])
+                if om:
+                    what = self._what_value(f, m.start(), om.group(1))
+                fn = self.fn_at(f, m.start())
+                if fn is None:
+                    continue
+                cls = None
+                nfn = self.b.nodes.get(fn)
+                if nfn and nfn.fqn:
+                    cls = nfn.fqn.rsplit(".", 1)[0] if nfn.kind == "method" else None
+                targets = set()
+                if cls:
+                    targets |= bind_of.get(cls, set())
+                    # enclosing class of an anonymous ServiceConnection
+                    outer = cls.rsplit(".", 1)[0]
+                    if outer in bind_of:
+                        targets |= bind_of[outer]
+                if not targets:
+                    self.miss("messenger_service_unresolved", f"{f}:{self.s.line_of(f, m.start())}")
+                    continue
+                line = self.s.line_of(f, m.start())
+                for svc in targets:
+                    ep = f"{svc}#{what}" if what is not None and str(what) in {str(x) for x in services[svc]["whats"]} \
+                        else (f"{svc}#{what}" if what is not None and services[svc]["whats"] else svc)
+                    if what is not None and services[svc]["whats"] and what not in services[svc]["whats"] \
+                            and str(what) not in {str(x) for x in services[svc]["whats"]}:
+                        ep = f"{svc}#{what}"
+                    key = ("sm", ep, fn, line)
+                    if key in self.done:
+                        continue
+                    self.done.add(key)
+                    protocol_send(self.b, "messenger", ep, fn, f, line,
+                                  EXACT if what is not None else HEURISTIC,
+                                  test=self.is_test(f, fn), role="send", how="Messenger.send",
+                                  what=what)
+                    self.st["messenger_sends"] += 1
+                    if what is not None and ("rm", ep, services[svc]["handler"]) not in self.done:
+                        h = services[svc]["handler"]
+                        if not self.is_test(services[svc]["file"], h):
+                            self.done.add(("rm", ep, h))
+                            hn = self.b.nodes[h]
+                            protocol_receive(self.b, "messenger", ep, h, hn.file, hn.line, EXACT,
+                                             how="Handler.handleMessage", component="service",
+                                             what=what, **self.exposure.get(svc, {}))
+
+    def _messenger_handler(self, file, src, fq):
+        hid = f"method:{fq}.handleMessage"
+        if hid in self.b.nodes:
+            return hid
+        # Handler as a nested / anonymous class of the service
+        for nid, n in self.b.nodes.items():
+            if n.kind == "method" and n.file == file and n.name == "handleMessage" and (n.fqn or "").startswith(fq + "."):
+                return nid
+        return None
+
+    def _handler_whats(self, handler):
+        n = self.b.nodes.get(handler)
+        if n is None or not n.file:
+            return set()
+        src = self.s.text(n.file) or ""
+        lines = src.splitlines()[(n.line or 1) - 1:(n.end_line or n.line or 1)]
+        body = "\n".join(lines)
+        if not re.search(r"\b(?:when|switch)\s*\(\s*[\w.]*\bwhat\b", body):
+            return set()
+        whats = set()
+        for m in re.finditer(r"(?m)^\s*(?:case\s+)?(-?\d+|[A-Z][A-Z0-9_]{1,}|[\w.]+\.[A-Z][A-Z0-9_]+)\s*(?:->|:)", body):
+            v = self._what_value(n.file, n.line or 1, m.group(1))
+            if v is not None:
+                whats.add(v)
+        return whats
+
+    def _what_value(self, file, pos, expr):
+        e = (expr or "").strip().rstrip(",")
+        if WHAT_LIT.fullmatch(e):
+            return int(e)
+        v, _c = self.value(file, pos, e)
+        if v is not None and WHAT_LIT.fullmatch(str(v).strip()):
+            return int(str(v).strip())
+        # Kotlin / Java integer constant: `const val MSG = 1` / `static final int MSG = 1`
+        name = e.rsplit(".", 1)[-1]
+        if re.fullmatch(r"[A-Za-z_]\w*", name):
+            t = self.s.text(file) or ""
+            ms = re.findall(rf"\b(?:const\s+val|val|var|static\s+final\s+int|int)\s+{re.escape(name)}\s*=\s*(-?\d+)", t)
+            if len(set(ms)) == 1:
+                return int(ms[0])
+            for ff in self.jvm:
+                if ff == file:
+                    continue
+                tt = self.s.text(ff) or ""
+                ms = re.findall(rf"\b(?:const\s+val|static\s+final\s+int)\s+{re.escape(name)}\s*=\s*(-?\d+)", tt)
+                if len(set(ms)) == 1:
+                    return int(ms[0])
+        return None
+
 
 def apply(project, builder, sock=None) -> dict:
-    """Android intents and AIDL (#38 part 3)."""
+    """Android intents, AIDL, content providers and Messenger (#38 part 3, #154)."""
     return AndroidIpc(project, builder, sock).run()
