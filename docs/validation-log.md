@@ -1589,6 +1589,14 @@ NAVIGATES_TO edges.
 | immich `server/` (c5e06dc), TypeScript | 15/20 before, 20/20 after the fix | The 5 misses all went through `OVERRIDDEN_BY` from a base class's `static create(...)` factory to subclass instance `create` methods. An instance method no longer overrides a static one (v0.23.6); re-sampled with the same seed: 20/20 (service → repository calls, DTO mappers, Kysely helpers, table types used by test factories) |
 | flask (d73fa1c), Python | 9/20 | 11 misses. 10 go through a test-client request (`client.get("/")`) that matches `GET /` routes of other tests' inline apps and of the `examples/` apps. 3 (one of them on its own) go from `Scaffold.route` / `.get` / `.post` through a decorator reference to every view decorated with it. Filed as #221 |
 
+## `cg affected` hand-check after #221
+
+Same method as #199. Flask `d73fa1c` was not fetchable from a shallow clone of `https://github.com/pallets/flask`; the re-check used current HEAD `49943b5`. 20 non-test files sampled with seed 199 from the 24 files that reported at least one test; one reported test picked at random from `cg affected <file> --json`; path read against the source. A pair is valid when the test reaches a symbol in the changed file.
+
+| corpus (revision) | valid | notes |
+|---|---|---|
+| flask (`49943b5`), Python | 20/20 | Tutorial tests stay on `flaskr` (`test_login` → `GET /` → `blog.index`; `test_create` → `POST /create`; `test_register` → `get_db`; `test_logout` → `create_app`; `test_author_required` → `AuthActions.login` → `POST /auth/login`). `examples/javascript/js_example/views.py` is covered only by `test_add` (`POST /add`). Library files are reached through the `app` fixture (`Flask.__init__` → `AppGroup`, `JSONProvider`, `App.config`), `@app.route` (`Scaffold.route`), `session_transaction` (`save_session`, `Response`), `test_request_context` (`EnvironBuilder`), `_async_app` (`Blueprint`, `View.as_view`), and direct calls (`has_level_handler`, `JSONTag`). Original false pairs no longer hold: `test_original_win` `TEST_HTTP`s only its own `GET /`; `test_reuse_client` has no `TEST_HTTP` (empty fixture app, request expects 404); `Scaffold.route` / `.get` / `.post` have no decorator `REFERENCES_FN`. |
+
 ## Swift selector narrowing (#218)
 
 Heuristic mode, tree-sitter-swift 0.7.4, same clones as the Swift sections above, 0.23.5 → 0.23.6. A local assigned from a project function or static factory with a declared project return type (`let b = makeBridge()`, `let c = Cache.shared()`) now has that type, and a selector whose only visible declaring type is one project type binds by name instead of as a candidate (members that are `private` / `fileprivate`, or belong to a file-private type, are visible only in their own file).
