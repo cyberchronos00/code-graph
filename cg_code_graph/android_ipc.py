@@ -109,7 +109,7 @@ class AndroidIpc(Scan):
 
     def resolve_class(self, f, src, name):
         """The in-repo class `name` refers to in file `f` (import, same package, else a unique short name)."""
-        m = re.search(rf"(?m)^import\s+([\w.]+)\.{name}\s*;?\s*$", src)
+        m = re.search(rf"(?m)^import\s+([\w.]+)\.{re.escape(name)}\s*;?\s*$", src)
         if m:
             return f"{m.group(1)}.{name}" if f"{m.group(1)}.{name}" in self.classes else None
         p = re.search(r"(?m)^package\s+([\w.]+)", src)
@@ -128,7 +128,7 @@ class AndroidIpc(Scan):
             return k
         src = self.s.text(n.file) or ""
         short = fq.rsplit(".", 1)[-1]
-        m = re.search(rf"\bclass\s+{short}\b[^{{]*?(?::|extends)\s*([\w.]+)", src)
+        m = re.search(rf"\bclass\s+{re.escape(short)}\b[^{{]*?(?::|extends)\s*([\w.]+)", src)
         if m:
             for kind, rx in SUPER:
                 if re.search(rx, m.group(1)):
@@ -403,13 +403,13 @@ class AndroidIpc(Scan):
             return
         for f in self.jvm:
             src = self.s.text(f) or ""
-            names = [n for n in ifaces if re.search(rf"\b{n}\b", src)]
+            names = [n for n in ifaces if re.search(rf"\b{re.escape(n)}\b", src)]
             if not names:
                 continue
             impl_spans = []
             for n in names:
                 fq, meths = ifaces[n]
-                for st in re.finditer(rf"(?::\s*|extends\s+){n}\.Stub\b(?:\s*\(\s*\))?[^{{]*\{{", src):
+                for st in re.finditer(rf"(?::\s*|extends\s+){re.escape(n)}\.Stub\b(?:\s*\(\s*\))?[^{{]*\{{", src):
                     lo, depth, j = st.end(), 1, st.end()
                     while j < len(src) and depth:
                         depth += {"{": 1, "}": -1}.get(src[j], 0)
@@ -426,7 +426,7 @@ class AndroidIpc(Scan):
                                 self.st["aidl_methods"] += 1
             for n in names:
                 fq, meths = ifaces[n]
-                if not re.search(rf"\b{n}\b(?!\.Stub\s*\(\s*\))(?![\w.]*\s*\{{)", src):
+                if not re.search(rf"\b{re.escape(n)}\b(?!\.Stub\s*\(\s*\))(?![\w.]*\s*\{{)", src):
                     continue
                 rx = re.compile(r"(?<![\w])(" + "|".join(sorted(meths, key=len, reverse=True)) + r")\s*\(")
                 for c in rx.finditer(src):

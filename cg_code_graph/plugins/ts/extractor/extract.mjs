@@ -1193,7 +1193,7 @@ function hocBody(init, sf, depth = 0) {
   init = unwrap(init)
   if (!init || depth > 4) return null
   if (isFn(init) || ts.isFunctionDeclaration(init)) return init
-  if (ts.isIdentifier(init)) return localFn(sf, init.text)
+  if (ts.isIdentifier(init)) return depth > 0 ? localFn(sf, init.text) : null   // a bare identifier is only the inner component of an HOC call
   if (!ts.isCallExpression(init) || !hocCallee(init.expression)) return wrappedFn(init, depth)
   for (const a of init.arguments) {
     const w = hocBody(a, sf, depth + 1)
