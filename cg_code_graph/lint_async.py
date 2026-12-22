@@ -377,6 +377,7 @@ def incomplete_cache_key(st: GraphStore, include_tests: bool = False) -> list[di
     out = []
     fns = st.q("""SELECT id, fqn, file, line, end_line FROM nodes WHERE kind IN ('function','method')
                   AND file IS NOT NULL AND end_line > line ORDER BY file, line""")
+    spans = [(f["id"], f["file"], f["line"], f["end_line"]) for f in fns]
     for fn in fns:
         if not root or (not include_tests and TEST_PATH_RE.search(f"{fn['file']}:")):
             continue
@@ -387,10 +388,13 @@ def incomplete_cache_key(st: GraphStore, include_tests: bool = False) -> list[di
         sig = "\n".join(body[:3])
         sig = sig[sig.find("("):] if "(" in sig else ""
         params = _idents(_split_args(sig[1:]) and ",".join(re.sub(r"[:=].*", "", a, flags=re.S) for a in _split_args(sig[1:])) or "")
-        # instance fields used without `self.` / `this.` (Swift, Kotlin): the READS_PROP edges bind them
-        own = {e["dst"].rsplit(".", 1)[-1] for e in st.q("SELECT dst, attrs FROM edges WHERE kind = 'READS_PROP' AND src = ?",
-                                                         (fn["id"],))
-               if json.loads(e["attrs"] or "{}").get("receiver") in (None, "self", "this")}
+        # instance fields used without `self.` / `this.` (Swift, Kotlin) and Compose local state (`receiver: local`):
+        # the READS_PROP edges bind them. Nested functions attribute local-state reads to the enclosing composable,
+        # so a read on a line inside this function counts even when `src` is the outer function (#235).
+        own = {e["dst"].rsplit(".", 1)[-1] for e in st.q(
+            """SELECT dst, attrs FROM edges WHERE kind = 'READS_PROP' AND (src = ? OR (file = ? AND line BETWEEN ? AND ?))""",
+            (fn["id"], fn["file"], fn["line"], fn["end_line"]))
+               if json.loads(e["attrs"] or "{}").get("receiver") in (None, "self", "this", "local")}
         text = "\n".join(body)
         # ... unless the field is an object the function calls (`client.get(…)`, `mediaLoader.load(…)`): a dependency,
         # not an input of the cached value
@@ -404,6 +408,10 @@ def incomplete_cache_key(st: GraphStore, include_tests: bool = False) -> list[di
                 s = rx.search(t)
                 if not s or not re.fullmatch(CACHE_NAME, s.group("c").split(".")[-1] or ""):
                     continue
+                ln = fn["line"] + off
+                if any(oid != fn["id"] and ofile == fn["file"] and olo > fn["line"] and ohi <= fn["end_line"]
+                       and olo <= ln <= ohi for oid, ofile, olo, ohi in spans):
+                    continue                    # a nested function reports its own store
                 if "args" in s.groupdict() and s.group("args") is not None:
                     a = _split_args(s.group("args"))
                     if len(a) < 2:
@@ -500,16 +508,24 @@ def echo_suppression(st: GraphStore, include_tests: bool = False, patterns: list
                     targets.setdefault(w["dst"], []).append(f"{r['file']}:{w['line']}")
         for t, sup in targets.items():
             bad = []
+            suppressed = set(sup)
             for r in st.q("SELECT e.src, e.file, e.line, n.line AS fl FROM edges e JOIN nodes n ON n.id = e.src "
                           "WHERE e.kind = 'WRITES_PROP' AND e.dst = ?", (t,)):
-                if not keep(r) or r["src"] in setters or r["src"] in observers:
+                if not keep(r):
+                    continue
+                at = f"{r['file']}:{r['line']}"
+                if at in suppressed:
                     continue
                 ls = _lines(root, r["file"], cache)
                 if not ls or r["line"] > len(ls):
                     continue
                 how = _async_callback(ls, r, r["fl"] or 1)
+                # Compose local-state writes share the composable as `src` with the setter and the observer.
+                # Skip a non-async write that belongs to those, and keep an async write that has no guard (#235).
+                if not how and (r["src"] in setters or r["src"] in observers):
+                    continue
                 if how:
-                    bad.append({"at": f"{r['file']}:{r['line']}", "how": how, "code": ls[r["line"] - 1].strip()[:110]})
+                    bad.append({"at": at, "how": how, "code": ls[r["line"] - 1].strip()[:110]})
             if patterns is not None:
                 patterns.append((g, t, len(sites), len(sup), len(bad)))
             if bad:

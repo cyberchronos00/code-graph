@@ -1062,8 +1062,13 @@ class KotlinPlugin(LanguagePlugin):
                 self._value_ref(c, kf, owner, decl)
             if (self.props_by_name or self.field_names) and ty in ("navigation_expression", "identifier"):
                 self._prop_ref(c, kf, owner, decl)
-            if (self.props_by_name or self.field_names) and ty == "string_literal":
-                self._template_idents(c, kf, owner, decl)
+            if (self.props_by_name or self.field_names) and ty in (
+                    "string_literal", "multiline_string_literal", "interpolation"):
+                # `$count` is string_content in a one-line literal and an `interpolation` in `"""..."""`.
+                # `${items.size}` / `${cart.total}` are interpolations whose identifier / navigation children
+                # are visited below (#235).
+                if ty != "interpolation":
+                    self._template_idents(c, kf, owner, decl)
             if ty == "property_declaration" and (kf.rel, c.start_byte) in self.prop_at:
                 d = self.prop_at[(kf.rel, c.start_byte)]
                 self._refs(c, kf, d.id, d, {"prefix": "", "guards": [], "routing": False})
@@ -1420,8 +1425,9 @@ class KotlinPlugin(LanguagePlugin):
             self.frefs.append((owner, nm, rv, c.start_point[0] + 1, kf, decl, w))
 
     def _template_idents(self, c, kf: KFile, owner: str, decl: Decl | None):
-        """`$count` inside a string (`"$count of $total"`) reads that name (#235). `${count}` is an identifier
-        node and is visited on its own; `\\$count` is not a template."""
+        """`$count` inside a string (`"$count of $total"`) reads that name (#235). `${count}` and
+        `${items.size}` are identifier / navigation nodes inside `interpolation` and are visited on
+        their own; `\\$count` is not a template."""
         raw = self.t(c)
         if "$" not in raw:
             return

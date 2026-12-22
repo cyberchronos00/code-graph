@@ -280,6 +280,23 @@ def roundtrip(st: GraphStore, spec: str, include_tests: bool = False) -> dict:
     for r in Q.prop_access(st, spec, "READS_PROP"):
         if include_tests or not r.get("test"):
             res["reads"].append(_read_site(st, src, r))
+    shares = Q.shares_storage(st, spec)
+    if shares:
+        res["shares_storage"] = shares
+        # a partner field's writes / reads are the same persisted value under another type (#235)
+        for sh in shares:
+            partner = sh["partner"]
+            pspec = partner[len("field:"):] if partner.startswith("field:") else partner
+            for r in Q.prop_access(st, pspec, "WRITES_PROP"):
+                if include_tests or not r.get("test"):
+                    w = _write_site(st, src, r, prop, globs)
+                    w["shared_from"] = partner
+                    res["writes"].append(w)
+            for r in Q.prop_access(st, pspec, "READS_PROP"):
+                if include_tests or not r.get("test"):
+                    x = _read_site(st, src, r)
+                    x["shared_from"] = partner
+                    res["reads"].append(x)
     res["findings"] = _pair(src, res["writes"], res["reads"], prop)
     for x in res["writes"]:
         x.pop("_span", None)
@@ -381,15 +398,19 @@ def render(res: dict) -> str:
     if not res["fields"]:
         return f"no stored property {res['spec']!r} in the graph (try `cg search {res['spec'].split('.')[-1]}`)."
     out = [f"roundtrip {res['spec']} ({', '.join(res['fields'])}) — heuristic; lossy names: {', '.join(res['lossy_sources'])}"]
+    if res.get("shares_storage"):
+        out += Q.shares_storage_lines(res["shares_storage"])
     out.append(f"writes ({len(res['writes'])}):")
     for w in res["writes"]:
         lz = w["lossy"]
+        shared = f"  shared {w['shared_from']}" if w.get("shared_from") else ""
         out.append(f"  {w['writer']}  @{w['at']}" + (f"  LOSSY {'/'.join(lz['calls'])} via {lz['how']} @{lz['at']}"
                                                      + (f" bounds {_fmt(lz['bounds'])}" if lz.get("bounds") else "")
-                                                     if lz else "  not narrowed"))
+                                                     if lz else "  not narrowed") + shared)
     out.append(f"reads ({len(res['reads'])}):")
     for x in res["reads"]:
-        out.append(f"  {x['reader']}  @{x['at']}" + (f"  SEEDS {x['seeds']}" if x["seeds"] else ""))
+        shared = f"  shared {x['shared_from']}" if x.get("shared_from") else ""
+        out.append(f"  {x['reader']}  @{x['at']}" + (f"  SEEDS {x['seeds']}" if x["seeds"] else "") + shared)
     if res["findings"]:
         out.append(f"findings ({len(res['findings'])}, heuristic):")
         for f in res["findings"]:

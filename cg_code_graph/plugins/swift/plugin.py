@@ -67,6 +67,54 @@ BRANCH_STOP = frozenset({"function_declaration", "init_declaration", "class_decl
 VERBS = {"get", "post", "put", "delete", "patch", "head", "options"}
 TEST_IMPORTS = {"XCTest", "Testing"}
 TEST_PATH = re.compile(r"(^|/)(Tests?|\w+Tests|\w+UITests)/|Tests?\.swift$")
+
+
+def storage_key(decl_text: str, wrapper: str) -> str | None:
+    """The persisted key of `@AppStorage` / `@SceneStorage`.
+
+    `@AppStorage("k")`, `@AppStorage("k", store: defaults)`, `@AppStorage(store: defaults, "k")`,
+    `@AppStorage(wrappedValue: v, "k")` and `@AppStorage(wrappedValue: v, key: "k")` all yield `k`.
+    A non-literal key is left unset."""
+    m = re.search(rf"@{wrapper}\s*\(", decl_text)
+    if not m:
+        return None
+    i, depth, start = m.end(), 1, m.end()
+    while i < len(decl_text) and depth:
+        ch = decl_text[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        i += 1
+    args = decl_text[start:i - 1]
+    labeled = re.search(r'\bkey\s*:\s*"([^"]+)"', args)
+    if labeled:
+        return labeled.group(1)
+    parts, cur, d, in_str = [], "", 0, False
+    for ch in args:
+        if ch == '"' and (not cur or cur[-1] != "\\"):
+            in_str = not in_str
+        if not in_str:
+            if ch in "([{":
+                d += 1
+            elif ch in ")]}":
+                d -= 1
+            elif ch == "," and d == 0:
+                parts.append(cur)
+                cur = ""
+                continue
+        cur += ch
+    if cur.strip():
+        parts.append(cur)
+    unlabeled = []
+    for p in parts:
+        p = p.strip()
+        if not p or re.match(r"[A-Za-z_]\w*\s*:", p):
+            continue
+        sm = re.fullmatch(r'"([^"]+)"', p)
+        if sm:
+            unlabeled.append(sm.group(1))
+    return unlabeled[-1] if unlabeled else None
 TEMPLATE = re.compile(r"\\\(([^()]*(?:\([^()]*\)[^()]*)*)\)")
 LIFECYCLE = re.compile(r"^(application\w*|scene\w*|sceneDid\w*|sceneWill\w*|viewDidLoad|viewWillAppear|viewDidAppear|"
                        r"userNotificationCenter|perform|handle|body)$")
@@ -1068,10 +1116,10 @@ class SwiftPlugin(LanguagePlugin):
         if wrappers:
             a["wrapper"] = wrappers[0]
             if wrappers[0] in ("AppStorage", "SceneStorage"):     # the UserDefaults / scene key it persists under
-                m = re.search(r'@(?:AppStorage|SceneStorage)\s*\(\s*"([^"]+)"', self.t(c))
-                if m:
-                    a["key"] = m.group(1)
-                    a["_store"] = (wrappers[0], m.group(1))
+                store_key = storage_key(self.t(c), wrappers[0])
+                if store_key:
+                    a["key"] = store_key
+                    a["_store"] = (wrappers[0], store_key)
         if sf.test:
             a["test"] = True
         store = a.pop("_store", None)

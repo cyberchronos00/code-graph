@@ -477,6 +477,9 @@ def _resolve_direct_one(st: GraphStore, spec: str) -> list[str]:
                     (spec, "%." + _like(spec), "%:" + _like(spec)))
         if rows:
             return [r["id"] for r in rows]
+        fields = prop_fields(st, spec)          # `ThemeA.theme` / `Home.count` when no method has that name (#235)
+        if fields:
+            return fields
         rows = st.q("SELECT id FROM nodes WHERE id=?", (f"column:{spec}",))
         if rows:
             return [rows[0]["id"]]
@@ -1638,6 +1641,9 @@ DATA_TARGET = ("external:", "connection:", "table:", "column:")
 # a constant / enum case: the code that reads it (READS_CONST; the older USES_VALUE of the other languages) counts as its callers
 CONST_TARGET = ("constant:", "enum_case:")
 CONST_READS = ["READS_CONST", "USES_VALUE"]
+# a stored property / Compose local: readers, writers, and fields that share an @AppStorage key (#235)
+FIELD_TARGET = ("field:",)
+FIELD_USE = ["READS_PROP", "WRITES_PROP", "SHARES_STORAGE"]
 
 
 def impact_connections(st: GraphStore, targets: list[str]) -> list[dict]:
@@ -1766,6 +1772,8 @@ def _impact(st: GraphStore, spec: str, min_conf: str, platform: str | None, excl
         kinds = kinds + ["USES_I18N"]   # the components / pages showing a translation key are its callers (#182)
     if any(t.startswith(CONST_TARGET) for t in targets):
         kinds = kinds + CONST_READS      # a constant's readers are its callers
+    if any(t.startswith(FIELD_TARGET) for t in targets):
+        kinds = kinds + FIELD_USE        # readers / writers of the field, and SHARES_STORAGE partners (#235)
     si = _has_class_target(targets)
     rel = override_relations(st, targets, min_conf)
     below = override_seeds(st, spec, targets, min_conf)
@@ -1832,6 +1840,9 @@ def _impact(st: GraphStore, spec: str, min_conf: str, platform: str | None, excl
     conns = impact_connections(st, targets)
     if conns:
         out["connections"] = conns
+    shares = shares_storage(st, targets)
+    if shares:
+        out["shares_storage"] = shares
     groups = _table_impact_groups(st, targets, out["callers"], paths, kinds, min_conf, si, platform)
     if groups:
         out.update(groups)
@@ -1883,7 +1894,8 @@ def override_lines(res: dict, limit: int = 8) -> list[str]:
 
 
 def prop_fields(st: GraphStore, spec: str) -> list[str]:
-    """Stored-property field nodes for `Type.prop` / `field:Type.prop` / a qualified `Module.Type.prop` (#88)."""
+    """Stored-property field nodes for `Type.prop` / `field:Type.prop` / a qualified `Module.Type.prop` (#88).
+    Compose local state (`property: state`) is included so `cg readers Home.count` finds it (#235)."""
     spec = spec[len("field:"):] if spec.startswith("field:") else spec
     spec = spec[len("property:"):] if spec.startswith("property:") else spec
     if ("." not in spec and "::" not in spec) or spec.startswith(("table:", "column:")):
@@ -1894,9 +1906,38 @@ def prop_fields(st: GraphStore, spec: str) -> list[str]:
     cls, _, prop = spec.replace("::$", "::").replace("::", ".").rpartition(".")
     php = f"{cls}::${prop.lstrip('$')}"
     return [r["id"] for r in st.q("""SELECT id FROM nodes WHERE kind IN ('field', 'property')
-                                     AND attrs LIKE '%"property": "stored"%'
+                                     AND (attrs LIKE '%"property": "stored"%' OR attrs LIKE '%"property": "state"%')
                                      AND (fqn=? OR fqn LIKE ? OR fqn=? OR fqn LIKE ?) ORDER BY id""",
                                   (spec, f"%.{spec}", php, f"%\\{php}"))]
+
+
+def shares_storage(st: GraphStore, targets: list[str] | str) -> list[dict]:
+    """`SHARES_STORAGE` partners of stored-property fields named by `targets` or a `Type.prop` spec (#235)."""
+    fids = prop_fields(st, targets) if isinstance(targets, str) else [t for t in targets if t.startswith("field:")]
+    if not fids:
+        return []
+    q = ",".join("?" * len(fids))
+    out, seen = [], set()
+    for r in st.q(f"""SELECT e.src, e.dst, e.file, e.line, e.attrs FROM edges e
+                      WHERE e.kind='SHARES_STORAGE' AND e.src IN ({q}) ORDER BY e.src, e.dst""", fids):
+        key = (r["src"], r["dst"])
+        if key in seen:
+            continue
+        seen.add(key)
+        a = json.loads(r["attrs"] or "{}")
+        out.append({"field": r["src"], "partner": r["dst"], "wrapper": a.get("wrapper"), "key": a.get("key"),
+                    "file": r["file"], "line": r["line"]})
+    return out
+
+
+def shares_storage_lines(rows: list[dict]) -> list[str]:
+    """CLI lines: `shares storage: AppStorage \"theme\" -> field:ThemeB.theme`."""
+    out = []
+    for r in rows:
+        wrap = r.get("wrapper") or "storage"
+        key = r.get("key") or "?"
+        out.append(f"shares storage: {wrap} \"{key}\" -> {r['partner']}  @{r['file']}:{r['line']}")
+    return out
 
 
 def prop_access(st: GraphStore, spec: str, kind: str) -> list[dict]:
