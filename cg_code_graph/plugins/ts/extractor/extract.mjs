@@ -898,8 +898,20 @@ function mcpRegInfo(node, sf) {
 }
 // Electron IPC / context bridge registrations whose inline handlers become function nodes:
 //   ipcMain.handle('ch', fn) / handleOnce / on / once, ipcRenderer.on('ch', fn) / once  -> label `ipcMain.handle('ch')`
+//   webContents.ipc.handle('ch', fn) / on / once (per-window IpcMain)                   -> label `webContents.ipc.handle('ch')`
 //   contextBridge.exposeInMainWorld('api', { ping: () => ... })                       -> one node per member `api.ping`
 const IPC_RECV = new Map([['ipcMain', new Set(['handle', 'handleOnce', 'on', 'once'])], ['ipcRenderer', new Set(['on', 'once'])]])
+const WC_IPC_METHODS = new Set(['handle', 'handleOnce', 'on', 'once'])
+function webContentsIpcHost(obj) {
+  // `win.webContents.ipc` / `event.sender.ipc` / a WebContents-typed receiver
+  if (!obj || !ts.isPropertyAccessExpression(obj) || obj.name.text !== 'ipc') return null
+  const host = unwrap(obj.expression)
+  const hostName = host && (ts.isIdentifier(host) ? host.text : ts.isPropertyAccessExpression(host) ? host.name.text : null)
+  let typed = false
+  try { const t = host && checker.getTypeAtLocation(host); typed = !!(t && t.symbol && t.symbol.name === 'WebContents') } catch { }
+  if (typed || hostName === 'webContents' || hostName === 'sender') return hostName || 'webContents'
+  return null
+}
 function ipcCallInfo(node) {
   if (!ts.isCallExpression(node)) return null
   const c = unwrap(node.expression)
@@ -910,6 +922,13 @@ function ipcCallInfo(node) {
   const on = on0 && (IPC_RECV.has(on0) ? on0 : /^ipcMain[A-Z_]\w*$/.test(on0) ? 'ipcMain' : /^ipcRenderer[A-Z_]\w*$/.test(on0) ? 'ipcRenderer' : on0)
   if (!node.arguments[0]) return null
   const ch = ipcChan(node.arguments[0])        // a literal, a const, an enum member (IpcEvents.OPEN = 'open')
+  const wcHost = webContentsIpcHost(obj)
+  if (wcHost && WC_IPC_METHODS.has(c.name.text) && node.arguments.length >= 2) {
+    const chans = ch != null ? [ch] : ipcChanUnion(node.arguments[0])
+    if (!chans) return null
+    const lab = ch != null ? `'${ch}'` : unwrap(node.arguments[0]).getText().slice(0, 40)
+    return { kind: 'ipc', process: 'main', channels: chans, label: `webContents.ipc.${c.name.text}(${lab})`, wrapper: false, union: ch == null, webContentsIpc: true }
+  }
   if (on && IPC_RECV.has(on) && IPC_RECV.get(on).has(c.name.text) && node.arguments.length >= 2) {
     // a channel variable typed as a union of literals (`channel: IpcEvents` from a lookup table): every member
     const chans = ch != null ? [ch] : ipcChanUnion(node.arguments[0])
@@ -947,6 +966,110 @@ function ipcChanUnion(a) {
   return null
 }
 const exposedKeys = new Set()      // contextBridge.exposeInMainWorld keys (`window.api`)
+const preloadListeners = new Map() // `api#on` -> { forward: true } | { map: { 'run-fiddle': 'fiddle:run' } }
+function fnFromSymbol(sym) {
+  if (!sym) return null
+  if (sym.flags & ts.SymbolFlags.Alias) { try { sym = checker.getAliasedSymbol(sym) } catch { } }
+  for (const d of (sym && sym.declarations) || []) {
+    if (ts.isFunctionDeclaration(d) || ts.isMethodDeclaration(d)) return d
+    if ((ts.isVariableDeclaration(d) || ts.isPropertyAssignment(d)) && d.initializer) {
+      const init = unwrap(d.initializer)
+      if (isFn(init)) return init
+    }
+    if (ts.isShorthandPropertyAssignment(d)) {
+      try { return fnFromSymbol(checker.getShorthandAssignmentValueSymbol(d)) } catch { }
+    }
+  }
+  return null
+}
+function resolveFnDecl(id) {
+  if (!id) return null
+  try { return fnFromSymbol(checker.getSymbolAtLocation(id)) } catch { return null }
+}
+function exposedFn(p) {
+  if (!p) return null
+  if (ts.isMethodDeclaration(p)) return p
+  if (ts.isPropertyAssignment(p)) {
+    const init = unwrap(p.initializer)
+    if (isFn(init)) return init
+    if (init && ts.isIdentifier(init)) return resolveFnDecl(init)
+  }
+  if (ts.isShorthandPropertyAssignment(p)) {
+    try { return fnFromSymbol(checker.getShorthandAssignmentValueSymbol(p)) || resolveFnDecl(p.name) } catch { return resolveFnDecl(p.name) }
+  }
+  return null
+}
+function localInit(fn, name) {
+  if (!fn || !fn.body || !name) return null
+  let found = null
+  const v = n => {
+    if (found) return
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === name && n.initializer) { found = unwrap(n.initializer); return }
+    ts.forEachChild(n, v)
+  }
+  v(fn.body)
+  return found
+}
+function evalConstTable(expr) {
+  expr = unwrap(expr)
+  if (!expr) return null
+  if (ts.isIdentifier(expr)) {
+    try {
+      const d = (checker.getSymbolAtLocation(expr) || {}).valueDeclaration
+      if (d && ts.isVariableDeclaration(d) && d.initializer) expr = unwrap(d.initializer)
+    } catch { return null }
+  }
+  if (!expr || !ts.isObjectLiteralExpression(expr)) return null
+  const map = {}
+  for (const p of expr.properties) {
+    if (!ts.isPropertyAssignment(p) || !p.name) continue
+    const k = ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name) ? p.name.text : null
+    const v = k && ipcChan(p.initializer)
+    if (k && v) map[k] = v
+  }
+  return Object.keys(map).length ? map : null
+}
+function ipcListenWrapper(fn) {
+  // a preload member that forwards its first parameter into ipcRenderer.on / once, optionally through a const table
+  if (!fn || !fn.parameters || !fn.parameters[0] || !ts.isIdentifier(fn.parameters[0].name) || !fn.body) return null
+  const param = fn.parameters[0].name.text
+  let found = null
+  const fromParam = name => name === param || (() => {
+    const init = localInit(fn, name)
+    return !!(init && ts.isIdentifier(init) && init.text === param)
+  })()
+  const tableOf = a0 => {
+    a0 = unwrap(a0)
+    if (!a0) return null
+    if (ts.isIdentifier(a0)) {
+      const init = localInit(fn, a0.text)
+      if (init) a0 = init
+    }
+    if (!ts.isElementAccessExpression(a0)) return null
+    const idx = unwrap(a0.argumentExpression)
+    if (!idx || !ts.isIdentifier(idx) || !fromParam(idx.text)) return null
+    return evalConstTable(a0.expression)
+  }
+  const v = n => {
+    if (found || !ts.isCallExpression(n)) { if (!found) ts.forEachChild(n, v); return }
+    const c = unwrap(n.expression)
+    if (ts.isPropertyAccessExpression(c) && ['on', 'once'].includes(c.name.text) && n.arguments[0]) {
+      const obj = unwrap(c.expression)
+      const on = obj && (ts.isIdentifier(obj) ? obj.text : ts.isPropertyAccessExpression(obj) ? obj.name.text : '')
+      if (on === 'ipcRenderer' || /^ipcRenderer[A-Z_]\w*$/.test(on)) {
+        const a0 = unwrap(n.arguments[0])
+        if (a0 && ts.isIdentifier(a0) && fromParam(a0.text)) found = { forward: true }
+        else {
+          const map = tableOf(n.arguments[0])
+          if (map) found = { map }
+        }
+      }
+    }
+    if (!found) ts.forEachChild(n, v)
+  }
+  v(fn.body)
+  return found
+}
 // `wrap(async () => {...}, opts)` / `withA(withB(fn))`: the wrapped function literal (HOF wrappers: route handler
 // builders, asyncHandler, withAuth, ...)
 function wrappedFn(init, depth = 0) {
@@ -1479,6 +1602,8 @@ for (const sf of sourceFiles) {
             if (!pn) continue
             if (ts.isMethodDeclaration(p)) fns.push([p, `${ic.key}.${pn}`])
             else if (ts.isPropertyAssignment(p) && isFn(unwrap(p.initializer))) fns.push([unwrap(p.initializer), `${ic.key}.${pn}`])
+            const wrap = ipcListenWrapper(exposedFn(p))
+            if (wrap) preloadListeners.set(`${ic.key}#${pn}`, wrap)
           }
         }
         if (fns.length) {
@@ -2619,6 +2744,20 @@ function handlerNode(a) {
   }
   return null
 }
+function preloadListenCall(node, key, member, cur, r, line, testSf) {
+  // renderer `window.api.on('x', handler)` through a preload listener wrapper -> electron-ipc receiver of 'x'
+  const wrap = preloadListeners.get(`${key}#${member}`)
+  if (!wrap || testSf) return
+  const raw = node.arguments[0] ? ipcChan(node.arguments[0]) : null
+  if (raw == null) {
+    if (node.arguments[0]) bridgeDynamic.push({ file: r, line, protocol: 'electron-ipc', what: `${key}.${member}(<dynamic>)` })
+    return
+  }
+  const ch = wrap.map ? wrap.map[raw] : raw
+  if (!ch) return
+  const h = handlerNode(node.arguments[1]) || (cur && !cur.startsWith('module:') ? { id: cur, conf: 'heuristic' } : null)
+  if (h) bridgeReceivers.push({ protocol: 'electron-ipc', module: ch, method: null, handler: h.id, file: r, line, conf: wrap.map ? 'resolved' : h.conf, via: `${key}.${member}`, process: 'renderer' })
+}
 function ipcFacts(node, callee, cur, r, line) {
   const testSf = testFiles.has(realFile(node.getSourceFile())) || undefined
   if (ts.isPropertyAccessExpression(callee)) {
@@ -2646,10 +2785,10 @@ function ipcFacts(node, callee, cur, r, line) {
         if (c2) { bridges.push({ src: cur, file: r, line, protocol: 'electron-ipc', module: c2, method: null, conf: typed || wn === 'webContents' ? 'resolved' : 'heuristic', via: [`${tn || wn}.${m}`], process: 'main', test: testSf }); return }
       }
     }
-    // receivers: ipcMain.handle('ch', fn) / on / once, ipcRenderer.on('ch', fn)
+    // receivers: ipcMain.handle('ch', fn) / on / once, ipcRenderer.on('ch', fn), webContents.ipc.handle / on
     const info = ipcCallInfo(node)
     if (info && info.kind === 'ipc') {
-      const k = info.wrapper ? 'heuristic' : bridgeLib(obj, [info.process === 'main' ? 'ipcMain' : 'ipcRenderer'], ELECTRON)
+      const k = info.webContentsIpc ? 'resolved' : info.wrapper ? 'heuristic' : bridgeLib(obj, [info.process === 'main' ? 'ipcMain' : 'ipcRenderer'], ELECTRON)
       if (testSf) return            // a test registering a handler is not the app's receiver
       // a handler outside the project (`ipcMain.on('quit', app.quit)`): the function registering it receives
       const h = k && (handlerNode(node.arguments[1]) || (cur && !cur.startsWith('module:') ? { id: cur, conf: 'heuristic' } : null))
@@ -2681,6 +2820,7 @@ function ipcFacts(node, callee, cur, r, line) {
       const root = unwrap(obj.expression)
       if (root && ts.isIdentifier(root) && ['window', 'globalThis', 'self'].includes(root.text)) {
         bridges.push({ src: cur, file: r, line, protocol: 'electron-preload', module: obj.name.text, method: m, conf: 'resolved', via: [`${root.text}.${obj.name.text}`], process: 'renderer', test: testSf })
+        preloadListenCall(node, obj.name.text, m, cur, r, line, testSf)
         return
       }
     }

@@ -55,13 +55,14 @@ indexed. Receiver files are platform-specific, so `cg platforms` sees them.
 
 ## Electron and Tauri
 
-Process role replaces platform: Electron `main` / `preload` / `renderer`; Tauri `webview` /
+Process role replaces platform: Electron `main` / `preload` / `renderer` / `worker`; Tauri `webview` /
 `core`.
 
 | protocol | id | sender | receiver |
 |---|---|---|---|
-| `electron-ipc` | `endpoint:electron-ipc:settings:read` | `ipcRenderer.invoke` / `send`; `webContents.send` | `ipcMain.handle` / `on`; `ipcRenderer.on` |
+| `electron-ipc` | `endpoint:electron-ipc:settings:read` | `ipcRenderer.invoke` / `send`; `webContents.send` | `ipcMain.handle` / `on`; `webContents.ipc.handle` / `on`; `ipcRenderer.on`; a renderer `window.api.on('x', handler)` through a preload listener wrapper |
 | `electron-preload` | `endpoint:electron-preload:api#readSettings` | `window.api.readSettings()` | `contextBridge.exposeInMainWorld('api', {readSettings})` |
+| `electron-port` | `endpoint:electron-port:port-channel` and `port-channel:out` | `port.postMessage` after the port is handed over with `postMessage(channel, ..., [port])` | the other side's `port.on('message')` / `onmessage` / `addEventListener('message')` |
 | `tauri` | `endpoint:tauri:greet`; plugins `endpoint:tauri:plugin:fs\|read_text_file` | `invoke('greet')` (`@tauri-apps/api` v1 or v2) | `#[tauri::command] fn greet` |
 | `tauri-event` | `endpoint:tauri-event:notes-changed` | `emit` / `emit_to` / `emit_str` / `emit_filter` with a literal name (Rust `app.emit("x", ..)`; webview `emit('x')`, `getCurrentWindow().emit('x')`, `emitTo(label, 'x')`); a helper that forwards its event-name parameter, called with a literal | `listen` / `listen_any` / `once` on the other side (a Rust closure or named fn, a webview callback); a listen helper called with a literal |
 | `tauri-channel` | `endpoint:tauri-channel:download#on_event` | `#[tauri::command]` argument `Channel<T>` that the core `send`s on | webview `new Channel()` / `onmessage`, passed to `invoke('download', { onEvent: channel })` |
@@ -86,8 +87,28 @@ a plugin that is not in the repo is `external` (package `tauri-plugin-x`). A Tau
 a root `Cargo.toml` has its Rust core indexed from `<app>/src-tauri/Cargo.toml`. `no_receiver`
 here means some other channel or command is received in this repo, but not this one. There is no
 `missing_on`. The module nodes of the files taking part get `attrs.process` (main, preload,
-renderer, webview, core), and the edges carry `attrs.process` of their side. Endpoint
-`transport` is `ipc` for `electron-ipc` / `tauri` / `tauri-event` / `tauri-channel` and `local` for `electron-preload`.
+renderer, worker, webview, core), and the edges carry `attrs.process` of their side. Endpoint
+`transport` is `ipc` for `electron-ipc` / `electron-port` / `tauri` / `tauri-event` / `tauri-channel` and `local` for `electron-preload`.
+
+`webContents.ipc.handle` / `handleOnce` / `on` / `once` are per-window receivers of
+`ipcRenderer.invoke` / `send` on the same `electron-ipc` channel as `ipcMain`. A preload that
+exposes a listener wrapper (`on: (channel, cb) => ipcRenderer.on(channel, cb)`, or a const
+lookup table from a renderer event name onto the IPC channel) expands a renderer call with a
+literal channel (`window.api.on('theme:changed', handler)`, `api.addEventListener('run-fiddle',
+handler)`) onto that `electron-ipc` endpoint. A non-literal channel stays dynamic.
+
+A `MessageChannelMain` / `MessageChannel` port handed over with
+`webContents.postMessage('port-channel', null, [port2])` or
+`ipcRenderer.postMessage('port-channel', null, [port2])` links `port.postMessage` to the other
+process's message handler. `electron-port:<channel>` is recipient → creator;
+`<channel>:out` is creator → recipient. A `MessageChannel` that is never transferred on an
+Electron IPC channel is not an endpoint. A hand-off whose channel is not a literal stays
+dynamic.
+
+`utilityProcess.fork(path)` starts the child (`endpoint:process:<script>`). The parent's
+`child.postMessage` / `child.on('message')` link to the child's
+`process.parentPort.postMessage` / `process.parentPort.on('message')`. The child module's
+process role is `worker`.
 
 A process role can be declared instead of inferred: `.cg.yaml` `platforms.processes` maps a
 glob to `main`, `preload`, `renderer`, `webview`, `core` or `worker`. In an app with IPC
@@ -198,8 +219,7 @@ listed at the end as `unresolved` (`stats.bridges.dynamic`: a count and up to 20
 - A Java callback that forwards an event name, and a native `invokeMethod` on a channel created
   in another file (unless this file creates exactly one).
 - Java is indexed by the language plugin; bridge registration is still a separate scan. Objective-C is scanned for registrations only.
-- Electron `MessagePort`, `utilityProcess`, preload listeners mapped through a renderer lookup
-  table. Tauri helper forwarding deeper than the helper's own call sites, a Channel stored and
+- Tauri helper forwarding deeper than the helper's own call sites, a Channel stored and
   sent from another function, and Svelte template code other than `on*` handler attributes
   (`{#each}`, `{expr}`, `bind:`). Plain-HTML frontends.
 

@@ -61,7 +61,8 @@ register(Protocol("django-signal", "local", "Django signal (send -> @receiver)",
 for _n, _t, _d in (("capacitor", "local", "Capacitor plugin method"), ("react-native", "local", "React Native / Expo native module method"),
                    ("flutter", "local", "Flutter MethodChannel method"), ("flutter-event", "local", "Flutter EventChannel stream"),
                    ("pigeon", "local", "Pigeon API method"), ("electron-ipc", "ipc", "Electron IPC channel"),
-                   ("electron-preload", "local", "Electron context bridge member"), ("tauri", "ipc", "Tauri command")):
+                   ("electron-preload", "local", "Electron context bridge member"),
+                   ("electron-port", "ipc", "Electron MessagePort"), ("tauri", "ipc", "Tauri command")):
     register(Protocol(_n, _t, _d + " (`cg bridges`)", entry=False, source="bridges"))
 
 # ---- endpoint protocols (protocol_send / protocol_receive; matchers run at index and link time)

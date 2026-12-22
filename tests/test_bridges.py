@@ -305,8 +305,9 @@ def test_electron_ipc_and_context_bridge():
     # relay `ipcMain.on(name)` over IpcEvents[] is dropped (main receives these by name / only main sends them)
     run = ep["electron-ipc:fiddle:run"]
     assert senders(run) == {"function:src/main/lifecycle.ts#runFiddle"}
-    assert set(recv_all(run)) == {"function:src/preload/events.ts#addEventListener.ipcRenderer.on(channel)"}
-    assert run["receivers"][0]["confidence"] == "heuristic"
+    # renderer `window.fiddle.addEventListener('run-fiddle', ...)` maps through the preload table onto fiddle:run;
+    # the union-typed preload `ipcRenderer.on(channel)` is then dropped for this process (named receiver exists)
+    assert recv_all(run) == ["function:src/renderer/menu.ts#listen"]
     assert "function:src/preload/events.ts#addEventListener.ipcRenderer.on(channel)" in recv_all(ep["electron-ipc:theme:changed"])
     assert not any("ipc-manager.ts" in h for e in ep.values() for h in recv_all(e))
     # process roles on the module nodes
@@ -320,6 +321,74 @@ def test_electron_ipc_and_context_bridge():
     r = cli("bridges", "--db", str(db), "--protocol", "electron-ipc", "--unmatched")
     assert r.returncode == 0, r.stderr
     assert "electron-ipc:settings:missing" in r.stdout and "electron-ipc:settings:read" not in r.stdout
+
+
+@needs_ts
+def test_electron_ipc_part2_ports_utility_window_ipc_and_preload_maps():
+    """#224: MessagePort hand-off, utilityProcess roles, webContents.ipc, preload event maps."""
+    st, res, db = graph("electron_ipc2")
+    ep = endpoints(st)
+
+    # webContents.ipc.handle / handleOnce / on / once receive ipcRenderer.invoke / send
+    rd = ep["electron-ipc:win:read"]
+    assert senders(rd) == {"function:src/preload/preload.ts#read"}
+    assert recv_all(rd) == ["function:src/main/main.ts#registerWinIpc.webContents.ipc.handle('win:read')"]
+    assert recv_all(ep["electron-ipc:win:once"]) == [
+        "function:src/main/main.ts#registerWinIpc.webContents.ipc.handleOnce('win:once')"]
+    assert senders(ep["electron-ipc:win:save"]) == {"function:src/preload/preload.ts#save"}
+    assert recv_all(ep["electron-ipc:win:save"]) == ["function:src/main/main.ts#onWinSave"]
+    assert recv_all(ep["electron-ipc:win:ping"]) == ["function:src/main/main.ts#onWinPing"]
+
+    # preload event maps: literal renderer channel -> webContents.send; lookup table maps run-fiddle -> fiddle:run
+    theme = ep["electron-ipc:theme:changed"]
+    assert senders(theme) == {"function:src/main/main.ts#notifyTheme"}
+    assert recv_all(theme) == ["function:src/renderer/app.ts#onTheme"]
+    run = ep["electron-ipc:fiddle:run"]
+    assert senders(run) == {"function:src/main/main.ts#notifyMapped"}
+    assert recv_all(run) == ["function:src/renderer/app.ts#onRun"]
+    # non-literal channel and an unrelated `.on` stay unlinked
+    assert "function:src/renderer/app.ts#listenDynamic" not in recv_all(theme)
+    assert "function:src/renderer/app.ts#notAListener" not in recv_all(theme)
+    dyn = B.bridges(st, protocol="electron-ipc")["unresolved"]
+    assert any("api.on(<dynamic>)" in (d.get("what") or "") for d in dyn)
+
+    # MessagePort: main hands port2 to preload on port-channel; both directions
+    inbound = ep["electron-port:port-channel"]          # recipient -> creator
+    outbound = ep["electron-port:port-channel:out"]     # creator -> recipient
+    assert senders(inbound) == {"function:src/preload/preload.ts#ipcRenderer.on('port-channel')"}
+    assert recv_all(inbound) == ["function:src/main/main.ts#onMainPort"]
+    assert senders(outbound) == {"function:src/main/main.ts#openPort"}
+    assert recv_all(outbound) == ["function:src/preload/preload.ts#onPreloadPort"]
+    # preload -> main hand-off on port-from-renderer
+    back = ep["electron-port:port-from-renderer"]
+    back_out = ep["electron-port:port-from-renderer:out"]
+    assert senders(back) == {"function:src/main/main.ts#replyPort.ipcMain.on('port-from-renderer')"}
+    assert recv_all(back) == ["function:src/preload/preload.ts#onPreloadReply"]
+    assert senders(back_out) == {"function:src/preload/preload.ts#handPortToMain"}
+    assert recv_all(back_out) == ["function:src/main/main.ts#onMainReply"]
+    # a MessageChannel that is never handed over is not an endpoint; a non-literal hand-off stays dynamic
+    assert "function:src/main/main.ts#unusedPort" not in senders(outbound)
+    assert not any(k.startswith("electron-port:") and k not in {
+        "electron-port:port-channel", "electron-port:port-channel:out",
+        "electron-port:port-from-renderer", "electron-port:port-from-renderer:out"} for k in ep)
+    port_dyn = B.bridges(st, protocol="electron-port")["unresolved"]
+    assert any("postMessage(<dynamic>" in (d.get("what") or "") for d in port_dyn)
+
+    # utilityProcess: process endpoints link both ways; the child module is tagged worker
+    sends = {(r["src"], r["dst"]) for r in st.q("SELECT src, dst FROM edges WHERE kind='SENDS_TO'")}
+    recvs = {(r["src"], r["dst"]) for r in st.q("SELECT src, dst FROM edges WHERE kind='RECEIVED_BY'")}
+    assert ("function:src/main/main.ts#startUtility", "endpoint:process:src/utility/utility-child.ts") in sends
+    assert ("endpoint:process:src/utility/utility-child.ts", "function:src/utility/utility-child.ts#onParent") in recvs
+    assert ("function:src/utility/utility-child.ts#boot", "endpoint:process:src/utility/utility-child.ts:out") in sends
+    assert ("endpoint:process:src/utility/utility-child.ts:out", "function:src/main/main.ts#onUtility") in recvs
+    assert nattrs(st, "module:src/utility/utility-child.ts")["process"] == "worker"
+    assert nattrs(st, "module:src/main/main.ts")["process"] == "main"
+    assert nattrs(st, "module:src/preload/preload.ts")["process"] == "preload"
+    assert nattrs(st, "module:src/renderer/app.ts")["process"] == "renderer"
+
+    r = cli("bridges", "--db", str(db), "--protocol", "electron-port")
+    assert r.returncode == 0, r.stderr
+    assert "electron-port:port-channel" in r.stdout
 
 
 @needs_ts
