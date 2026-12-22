@@ -1,7 +1,10 @@
-"""Origin-aware route matching (#185)."""
+"""Origin-aware route matching (#185, #213)."""
+import json
+import sqlite3
+
 from cg_code_graph.core.model import Edge, Node
 from cg_code_graph.core.store import GraphStore
-from cg_code_graph.link import link_many, match_endpoint, suffix_candidates
+from cg_code_graph.link import link_many, match_endpoint, suffix_candidates, write_match_report
 
 
 def test_suffix_keeps_leading_literals():
@@ -78,3 +81,149 @@ def test_origin_with_a_matched_call_is_not_external(tmp_path):
     session = next(r for k, r in by.items() if k.endswith("/session"))
     assert books["matched"]
     assert not session["matched"] and session["reason"] != "external (other origin)"
+
+
+def _save(path, nodes, edges):
+    st = GraphStore.create(path)
+    st.write(nodes, edges)
+    st.db.close()
+
+
+def _route(method, uri, handler):
+    rid = f"route:{method} {uri}"
+    return (
+        [Node(id=rid, kind="route", name=f"{method} {uri}", file="routes.py", line=1,
+              attrs={"uri": uri, "method": method})],
+        [Edge(rid, handler, "ROUTES_TO", file="routes.py", line=1)],
+    )
+
+
+def _http(method, path, origin="{env.API_BASE_URL}"):
+    nid = f"http:{method} {path}"
+    return Node(id=nid, kind="http", name=f"{method} {path}", file="client.ts", line=2,
+                attrs={"method": method, "path": path, "origin_kind": "env", "origin": origin,
+                       "base": {"placeholder": origin}})
+
+
+def _client_graph(path, calls, origin="{env.API_BASE_URL}"):
+    nodes = [Node(id="function:load", kind="function", name="load", file="client.ts", line=1)]
+    edges = []
+    for i, (method, route) in enumerate(calls):
+        node = _http(method, route, origin)
+        nodes.append(node)
+        edges.append(Edge("function:load", node.id, "HTTP_CALLS", file="client.ts", line=2 + i))
+    _save(path, nodes, edges)
+
+
+def _server_graph(path, routes):
+    nodes, edges = [], []
+    for method, uri in routes:
+        handler = f"function:h_{method}_{uri.strip('/').replace('/', '_').replace('{', '').replace('}', '')}"
+        ns, es = _route(method, uri, handler)
+        nodes.extend(ns)
+        nodes.append(Node(id=handler, kind="function", name=handler.split(":", 1)[1], file="routes.py", line=2))
+        edges.extend(es)
+    _save(path, nodes, edges)
+
+
+def _by_path(res):
+    out = {}
+    for row in res["results"]:
+        ep = row["endpoint"]
+        path = ep.split(" ", 1)[-1] if " " in ep else ep
+        out[path] = row
+    return out
+
+
+def _match_edges(db):
+    con = sqlite3.connect(db)
+    rows = con.execute("SELECT src, dst, attrs FROM edges WHERE kind='MATCHES_ROUTE'").fetchall()
+    con.close()
+    return [(src, dst, json.loads(attrs or "{}")) for src, dst, attrs in rows]
+
+
+def test_generic_origin_learns_owner_from_agreeing_exact_matches(tmp_path):
+    """Exact matches of a generic origin that all land in one backend settle that origin's suffix calls there."""
+    orders = tmp_path / "orders-api.db"
+    billing = tmp_path / "billing-api.db"
+    web = tmp_path / "shop-web.db"
+    _server_graph(orders, [("GET", "/orders/{id}"), ("GET", "/api/carts")])
+    _server_graph(billing, [("GET", "/api/carts"), ("GET", "/invoices/{id}")])
+    _client_graph(web, [("GET", "/orders/{id}"), ("GET", "/carts")])
+    out = tmp_path / "ws.db"
+    res = link_many([("shop-web", str(web), "frontend"),
+                     ("orders-api", str(orders), "backend"),
+                     ("billing-api", str(billing), "backend")], str(out))
+    by = _by_path(res)
+    orders_hit = by["/orders/{id}"]
+    carts = by["/carts"]
+    assert orders_hit["matched"] and len(orders_hit["matched"]) == 1
+    assert orders_hit["matched"][0]["confidence"] in ("exact", "resolved")
+    assert carts["matched"] and len(carts["matched"]) == 1
+    assert "orders-api" in carts["matched"][0]["route"]
+    assert "billing-api" not in carts["matched"][0]["route"]
+    assert carts["origin_owner"] == "learned"
+    assert carts["origin_owner_repo"] == "orders-api"
+    assert orders_hit["origin_owner"] == "learned"
+    learned = [row for row in res["stats"].get("origin_owners") or [] if row["how"] == "learned"]
+    assert learned and learned[0]["owner"] == "orders-api" and learned[0]["client"] == "shop-web"
+    assert learned[0]["origin"] == "{env.API_BASE_URL}"
+    edges = _match_edges(out)
+    cart_edges = [e for e in edges if e[0].endswith("/carts") or e[0].endswith("GET /carts")]
+    assert cart_edges and cart_edges[0][2].get("origin_owner") == "learned"
+    assert cart_edges[0][2].get("origin_owner_repo") == "orders-api"
+    write_match_report(res, str(tmp_path / "link"))
+    report = (tmp_path / "link.md").read_text()
+    assert "origin owner: learned" in report
+
+
+def test_generic_origin_exact_matches_on_two_backends_learn_nothing(tmp_path):
+    orders = tmp_path / "orders-api.db"
+    billing = tmp_path / "billing-api.db"
+    web = tmp_path / "shop-web.db"
+    _server_graph(orders, [("GET", "/orders/{id}"), ("GET", "/api/carts")])
+    _server_graph(billing, [("GET", "/invoices/{id}"), ("GET", "/api/carts")])
+    _client_graph(web, [("GET", "/orders/{id}"), ("GET", "/invoices/{id}"), ("GET", "/carts")])
+    res = link_many([("shop-web", str(web), "frontend"),
+                     ("orders-api", str(orders), "backend"),
+                     ("billing-api", str(billing), "backend")], str(tmp_path / "ws.db"))
+    by = _by_path(res)
+    assert by["/orders/{id}"]["matched"] and by["/invoices/{id}"]["matched"]
+    carts = by["/carts"]
+    assert not carts["matched"]
+    assert "ambiguous" in (carts.get("reason") or "")
+    assert carts.get("origin_owner") != "learned"
+    assert not any(row.get("how") == "learned" for row in res["stats"].get("origin_owners") or [])
+
+
+def test_generic_origin_with_no_exact_match_learns_nothing(tmp_path):
+    orders = tmp_path / "orders-api.db"
+    billing = tmp_path / "billing-api.db"
+    web = tmp_path / "shop-web.db"
+    _server_graph(orders, [("GET", "/api/carts")])
+    _server_graph(billing, [("GET", "/api/carts")])
+    _client_graph(web, [("GET", "/carts")])
+    res = link_many([("shop-web", str(web), "frontend"),
+                     ("orders-api", str(orders), "backend"),
+                     ("billing-api", str(billing), "backend")], str(tmp_path / "ws.db"))
+    carts = _by_path(res)["/carts"]
+    assert not carts["matched"]
+    assert "ambiguous" in (carts.get("reason") or "")
+    assert carts.get("origin_owner") != "learned"
+    assert not any(row.get("how") == "learned" for row in res["stats"].get("origin_owners") or [])
+
+
+def test_single_backend_generic_origin_is_unchanged(tmp_path):
+    orders = tmp_path / "orders-api.db"
+    web = tmp_path / "shop-web.db"
+    _server_graph(orders, [("GET", "/orders/{id}"), ("GET", "/api/carts")])
+    _client_graph(web, [("GET", "/orders/{id}"), ("GET", "/carts")])
+    res = link_many([("shop-web", str(web), "frontend"),
+                     ("orders-api", str(orders), "backend")], str(tmp_path / "ws.db"))
+    by = _by_path(res)
+    assert by["/orders/{id}"]["matched"]
+    carts = by["/carts"]
+    assert carts["matched"] and len(carts["matched"]) == 1
+    assert carts["matched"][0]["confidence"] == "heuristic"
+    assert "origin_owner" not in carts
+    assert "origin_owners" not in res["stats"]

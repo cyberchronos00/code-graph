@@ -106,7 +106,7 @@ cg link --repo orders=out/orders.db:backend \
         --repo web=out/web.db:frontend --db out/graph.db
 ```
 
-Every repo's client calls are matched to routes on every other server, so a backend may call another backend. A frontend `links:` list limits which servers that app calls ([apps and workspace](configuration.md#apps-and-workspace)). Channels, protocols, payload checks and entry tagging run once on the combined graph. Stats include one row per client/server pair plus totals.
+Every repo's client calls are matched to routes on every other server, so a backend may call another backend. A frontend `links:` list limits which servers that app calls ([apps and workspace](configuration.md#apps-and-workspace)). When a generic origin's exact matches all land in one server, remaining calls of that origin are rematched against that server and stats / `--report` record `origin owner: learned` ([cross-repo link](architecture.md#cross-repo-link)). Channels, protocols, payload checks and entry tagging run once on the combined graph. Stats include one row per client/server pair plus totals.
 
 Webhook sections of the `--report` markdown (#152 part B):
 

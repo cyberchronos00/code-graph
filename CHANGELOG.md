@@ -8,6 +8,9 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+### Added
+- `cg link`: a generic origin such as `{env.API_BASE_URL}` whose unique exact matches from one client all land in the same server is treated as served by that server. Remaining heuristic, suffix, and ambiguous calls of that origin are rematched against it only, and the result reports `origin owner: learned`. Exact matches that disagree, or a generic origin with no exact match, stay as they were. Single-backend links are unchanged (#213).
+
 ### Fixed
 - Python `cg affected`: a test-client request matches only the routes of the client's app (fixture / `TestClient(app)` binding when known; otherwise routes of another test function or another application root are dropped). The same method and path on two apps are two route nodes. Resolved route decorators (`Scaffold.route` / `.get` / `.post`) no longer `REFERENCES_FN` every view they registered, so a test that registers its own route does not reach every other view. (#221)
 - Default plans folder is `plans/` in the indexed project root (each repo of a combined graph), never the installed package / site-packages. Plan-not-found names the searched path(s). (#238)
