@@ -167,6 +167,45 @@ A sender with no declared list keeps `{event}` (heuristic). Test files are not r
 
 **Drivers resolved at run time.** A route handler that calls `handleWebhook()` / `processWebhookRequest()` (also `processWebhook`, `handleWebhookRequest`, snake_case) on an object it does not name statically (`Gateway::driver($name)`, `$this->gateways[$row->gateway]`, a container-resolved interface) gets the implementations of that method: methods of that name in classes with an interface or base class that declares it, at most 12, plus what they call two levels down. Each gets a `heuristic` `ROUTES_TO` from the route (`via = driver`), and event comparisons inside them become `RECEIVED_BY` with `via = driver` (`heuristic`). A `constructEvent` or HMAC plus constant-time check inside an implementation marks the route verified with `how = "driver <Class>"` and `attrs.webhook.via = "driver"`; `attrs.webhook.drivers` lists the implementations. With no implementation in the repo the route is unchanged. One verifying driver marks the route verified even when another implementation does not check.
 
+## Job queues
+
+`cg_code_graph/jobs.py` (and `jobs_part2.py`) emit `endpoint:job:<framework>:<name>` and
+`endpoint:queue:<framework>/<queue>`. A send is `SENDS_TO`; the function that runs the task is
+`RECEIVED_BY`; a queue's link to the tasks routed to it is the non-propagating `QUEUE_ROUTES`.
+Django / Nest / Laravel `job` nodes keep their `DISPATCHES` and entries; the endpoint twin carries
+the cross-repo name. `cg link` pairs producer and worker repos by those ids.
+
+| framework | receivers | senders | queue |
+|---|---|---|---|
+| celery | `@app.task` / `@shared_task` (`name=`, `queue=`), Task subclasses | `.delay` / `.apply_async` / `.s` / `.si` / `send_task("name")`; `group` / `chain` / `chord` of those signatures; `queue=` on the signature, `.set(queue=)`, `apply_async(queue=)` | `queue=` / `task_routes`; default `celery` |
+| rq | `@job`, enqueued function | `Queue.enqueue`, `enqueue_call`, `@job` `.delay()` | `Queue("name")`; default `default` |
+| dramatiq | `@dramatiq.actor` (`actor_name=`, `queue_name=`) | `.send` / `.send_with_options`; an actor held on `self.<attr>` | `queue_name`; default `default` |
+| huey | `@huey.task` / `@huey.periodic_task` | calling the task, `task.schedule(...)` | default `huey` |
+| arq | `WorkerSettings.functions` | `redis.enqueue_job("name")` / `pool.enqueue_job("name")` | `_queue_name=`; default `arq:queue` |
+| bull | `new Worker` / `queue.process`, Nest `@Processor` / `@Process` / `WorkerHost`, `@OnJob`, `BaseTask` subclasses | `queue.add`, Nest `@InjectQueue` `queue.add` (also when the processor is in another repo), `jobRepository.queue({ name })`, `BaseTask.schedule` | `new Queue("name")` / `@Processor` / `@InjectQueue` |
+| graphile | `taskList` `{ name: handler }` | `addJob("name")` / `quickAddJob(..., "name")` | default `jobs` |
+| agenda | `agenda.define("name", handler)` | `agenda.now` / `schedule` / `every` | default `agenda` |
+| bee | `new Queue("name")` + `queue.process(handler)` | `queue.createJob(...).save()` | the Queue name |
+| laravel | `ShouldQueue` `handle()` | `Job::dispatch`, `Queue::push` / `Queue::pushOn`, `->onQueue` / `->onConnection`; queue names from `config()` / `env()` | `$queue` / `onQueue`; Horizon `defaults` then `environments` overlay |
+| messenger | `#[AsMessageHandler]`, `MessageHandlerInterface`, `services.yaml` `messenger.message_handler` | `$bus->dispatch(new Msg)`; `TransportNamesStamp`; `#[AsMessage("transport")]` | `messenger.yaml` routing / stamp / AsMessage |
+| apalis | `WorkerBuilder::new(...).build_fn(handler)` | `Storage::push` / `storage.push` | worker name; matched by job payload type |
+| jms | `@JmsListener(destination=)` | `jmsTemplate.convertAndSend` / `jmsTemplate.send` | the destination |
+
+Project wrappers: common shapes above are detected from source. Extra shapes go in `.cg.yaml`:
+
+```yaml
+jobs:
+  wrappers:
+    - {call: JobRunner.enqueue, framework: rq, arg: 1}
+    - {decorator: OnJob, framework: bull, name: name, queue: queue}
+    - {call: jobRepository.queue, framework: bull, name: name, queue: queue}
+```
+
+Worker processes come from Procfile, compose, systemd, supervisor and scripts (`celery worker -Q`,
+`rq worker`, `dramatiq -Q`, `queue:work`, `messenger:consume`, `huey_consumer`, `arq`,
+`graphile-worker`). A custom CLI or a Kubernetes manifest outside the repo is not a consumer; see
+[limitations](limitations.md).
+
 ## Protocol index
 
 | protocol | id | matcher | example | not covered |
@@ -199,8 +238,8 @@ A sender with no declared list keeps `{event}` (heuristic). Test files are not r
 | trpc | `endpoint:trpc:<dotted.path>` | exact path | `createTRPCRouter` procedure ↔ `x.post.create.useQuery` | `lazy()` routers |
 | jsonrpc | `endpoint:jsonrpc:<method>` | exact | `addMethod("x")` / `@method` ↔ `.request("x")` | MCP (its own endpoints); LSP methods |
 | graphql | `endpoint:graphql:<Root>.<field>` | exact | SDL or graphene / strawberry / ariadne / Nest ↔ Apollo `useQuery` | object-type fields; `.graphql` ops with no hook; Lighthouse, Rust, Spring, Apollo mobile |
-| job | `endpoint:job:<fw>:<name>` | task name | Celery `send_task("billing.charge")` ↔ `@app.task(name=)`; also RQ, Dramatiq, Bull, Laravel, Messenger | Huey, arq, Spring JMS, Agenda; project wrappers |
-| queue | `endpoint:queue:<fw>/<name>` | queue name | enqueue ↔ `celery -Q` / `queue:work` / `messenger:consume` | |
+| job | `endpoint:job:<fw>:<name>` | task name | Celery `send_task("billing.charge")` ↔ `@app.task(name=)`; also RQ, Dramatiq, Huey, arq, Bull, graphile-worker, Agenda, Bee-Queue, Laravel, Messenger, apalis, Spring JMS | worker CLIs and Kubernetes manifests outside the repo |
+| queue | `endpoint:queue:<fw>/<name>` | queue name | enqueue ↔ `celery -Q` / `queue:work` / `messenger:consume` / `huey_consumer` / `arq` / `graphile-worker` | |
 | kafka | `kafka:<topic>` | glob | `producer.send({topic})` ↔ `subscribe` | SQS, SNS, Pub/Sub, Service Bus, STOMP, ZeroMQ, JetStream |
 | amqp | `amqp:<exchange>/<key>`, `amqp:queue:<name>` | amqp | `basic_publish` ↔ queue bound with `consume` | bindings only in Terraform / SAM |
 | redis-pubsub | `redis-pubsub:<channel>` | glob for `PSUBSCRIBE` | `publish` ↔ `subscribe` | |
