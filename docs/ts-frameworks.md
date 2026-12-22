@@ -80,7 +80,7 @@ stay HTTP routes and do not gain `plugin_rpc`. `elysia` is its own framework lab
 | routes | `.get` / `.post` / …, `.route(path).get`, `fastify.route`, `hono.on`. `:id` → `{id}`, `:p+` / `*name` → `{p*}`, `*` → `{p*?}`. `for…of`, `.forEach` and `.map` over a literal array of strings or object literals (or a `const` array in the same file) are unrolled: the loop variable is substituted into a computed method (`router[r.method]`, `app[m]`), the path (property, template, `+`), middleware and handler, including Fastify `{ method, url, handler }`. Each route carries `attrs.unrolled_from` (`file`, `line`, `binding`); `cg routes` marks it `(unrolled: r = …)`. More than 64 combinations, or a loop over data cg cannot evaluate, stays an `express_loop_routes` blind spot |
 | mounting | `.use`, `lazyUse`, koa `.routes()`, `fastify.register({prefix})`, `hono.route`, `basePath`, `routes(app)` |
 | handlers | functions, `controller.method`, `exports.x`, wrappers (`asyncHandler`), lazy `require()` registries |
-| middleware | route middleware, `preHandler` / `onRequest`, fastify `addHook`, `.use` registered before the route in the same file, middleware passed with a mount → `attrs.middleware` + USES_MIDDLEWARE |
+| middleware | route middleware, `preHandler` / `onRequest`, fastify `addHook`, `.use` registered before the route in the same file, middleware passed with a mount → `attrs.middleware` + USES_MIDDLEWARE. Express / Hono middleware whose first statement returns `next()` unless `req.path` / `c.req.path` matches a simple literal filter is attached only to matching routes |
 | schemas | Fastify `schema.body.properties` / `querystring.properties` → `attrs.body_fields` / `query_fields` |
 | confidence | `exact` literal path and direct handler; `resolved` through a wrapper or alias; `heuristic` when the router is never mounted (`attrs.unmounted`) or the path is not a literal |
 
@@ -112,7 +112,7 @@ export const payments = new Elysia({ prefix: '/payments' })
   .post('/', ({ body }) => createPayment(body), { body: t.Object({ order_id: t.Number(), amount: t.Number() }) })
 ```
 
-Eden Treaty clients and `.ws()` message names are not read. Hook order across files is not known, so a hook and a route in different files both count. A hook that skips some paths itself (an early return on `request.url`) is still listed on every route it affects.
+Eden Treaty clients and `.ws()` message names are not read. Hook order across files is not known, so a hook and a route in different files both count. A hook whose first statement is an early `return` guarded by a simple path check (`pathname.startsWith('/x')`, `pathname === '/x'`, `url.includes('/x')`, a regex `.test(pathname)`, or a literal / same-file `const` array `.includes(pathname)`, negated or not) is listed only on routes whose path matches that filter. A path check that is present but not one of those forms stays on every route in scope, with `attrs.guard_scope: "unknown"`; `cg routes` marks that guard `may not apply`. Express / Hono middleware that checks `req.path` / `c.req.path` and returns `next()` uses the same rule.
 
 ## Astro
 

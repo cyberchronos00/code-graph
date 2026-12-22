@@ -213,8 +213,23 @@ def add_route(b: GraphBuilder, method: str, uri: str, handlers: list[str], file:
             if not label or label in seen:
                 continue
             seen.add(label)
-            checks = m[3] if len(m) > 3 else None
-            names.append({"name": label, "checks": checks} if checks else label)
+            raw = m[3] if len(m) > 3 else None
+            checks, scope = None, None
+            if isinstance(raw, dict) and raw.get("effect"):
+                checks = raw
+            elif isinstance(raw, dict):
+                checks, scope = raw.get("checks"), raw.get("guard_scope")
+            elif raw:
+                checks = raw
+            if checks or scope:
+                item = {"name": label}
+                if checks:
+                    item["checks"] = checks
+                if scope:
+                    item["guard_scope"] = scope
+                names.append(item)
+            else:
+                names.append(label)
         a["middleware"] = names
     ek = "websocket" if method == "WS" else "http_route"
     rid = b.add_node("route", key, name=key, file=file, line=line, module=module_of(file), lang="ts", entry_kind=ek, attrs=a)

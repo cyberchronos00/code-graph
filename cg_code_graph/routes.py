@@ -146,7 +146,7 @@ def route_guards(attrs: dict, mw_edges: list[dict], is_auth) -> list[dict]:
     """Every guard-like fact recorded on a route, deduplicated by name, each with kind, source and an auth flag."""
     out, seen = [], set()
 
-    def add(name, kind, source, display=None, auth=None, checks=None, secret=None):
+    def add(name, kind, source, display=None, auth=None, checks=None, secret=None, guard_scope=None):
         k = (name or "").lower()
         if not name or k in seen:
             return
@@ -169,6 +169,8 @@ def route_guards(attrs: dict, mw_edges: list[dict], is_auth) -> list[dict]:
             g["auth_by"] = why
         if checks:
             g["checks"] = checks
+        if guard_scope:
+            g["guard_scope"] = guard_scope
         out.append(g)
     wh = attrs.get("webhook") or {}
     if wh.get("verified"):
@@ -180,8 +182,9 @@ def route_guards(attrs: dict, mw_edges: list[dict], is_auth) -> list[dict]:
     for key, kind in GUARD_ATTRS:
         v = attrs.get(key)
         for x in (v if isinstance(v, list) else [v]):
-            if isinstance(x, dict) and x.get("checks"):
-                add(_names(x)[0] if _names(x) else None, kind, f"attrs.{key}", checks=x["checks"])
+            if isinstance(x, dict) and (x.get("checks") or x.get("guard_scope")):
+                add(_names(x)[0] if _names(x) else None, kind, f"attrs.{key}", checks=x.get("checks"),
+                    guard_scope=x.get("guard_scope"))
         for n in _names(v):
             add(n, kind, f"attrs.{key}")
     for c in attrs.get("conditions") or []:
@@ -572,7 +575,10 @@ def render_routes(res: dict, st: GraphStore | None = None, max_items: int = 60, 
             out.append(answer_note(comp))
         return "\n".join(out)
     for i in items[:max_items]:
-        gs = ", ".join(f"{g['name']}{' [auth]' if g['auth'] else (' [secret]' if g.get('secret') else '')}" for g in i["guards"]) or "(none)"
+        gs = ", ".join(
+            f"{g['name']}{' [auth]' if g['auth'] else (' [secret]' if g.get('secret') else '')}"
+            + (" (may not apply)" if g.get("guard_scope") == "unknown" else "")
+            for g in i["guards"]) or "(none)"
         flag = "" if i["has_auth"] or i.get("inline_auth") else ("  SECRET-CHECKED" if i.get("secret_checked") else "  NO AUTH")
         if i.get("webhook") and not i["webhook"].get("verified"):
             if flag == "  SECRET-CHECKED":

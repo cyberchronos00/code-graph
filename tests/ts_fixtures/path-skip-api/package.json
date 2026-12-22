@@ -1,0 +1,7 @@
+{
+  "name": "path-skip-api",
+  "private": true,
+  "description": "Path-filter hooks and middleware for code-graph tests. Not meant to run.",
+  "type": "module",
+  "dependencies": { "elysia": "^1.2.0", "express": "^4.19.0", "hono": "^4.0.0" }
+}
