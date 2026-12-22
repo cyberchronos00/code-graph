@@ -68,7 +68,8 @@ VERIFY_OBJ = [   # (constructor of the verifying object, import hint, provider, 
      "standardwebhooks Webhook.verify"),
 ]
 HMAC_RX = re.compile(r"\bcreateHmac\s*\(|\bhmac\s*\.\s*new\s*\(|\bhash_hmac\s*\(|\bHmac(?:Sha\d+)?\s*::\s*new_from_slice|"
-                     r"\bMac\s*\.\s*getInstance\s*\(\s*\"Hmac|\bHMAC\s*<|\bHMAC\s*\(|\bhmac\s*\.\s*digest\s*\(")
+                     r"\bMac\s*\.\s*getInstance\s*\(\s*\"Hmac|\bHMAC\s*<|\bHMAC\s*\(|\bhmac\s*\.\s*digest\s*\(|"
+                     r"\bcrypto\s*\.\s*subtle\s*\.\s*sign\s*\(")
 CT_RX = re.compile(r"\btimingSafeEqual\s*\(|\bcompare_digest\s*\(|\bhash_equals\s*\(|\bconstant_time_compare\s*\(|"
                    r"\bMessageDigest\s*\.\s*isEqual\s*\(|\.\s*verify_slice\s*\(|\bconstant_time_eq\s*\(|\.\s*ct_eq\s*\(|"
                    r"\bsecureCompare\s*\(|\bsafeCompare\s*\(")
@@ -1091,7 +1092,12 @@ class Webhooks(BrokerScan):
 
         Aliases are matched with `.` and `-` read as `_`: `verify.twilio.signature`, `verify-carrier-webhook`.
         """
-        cands = [x for x in (rn.attrs or {}).get("middleware") or [] if isinstance(x, str)]
+        cands = []
+        for x in (rn.attrs or {}).get("middleware") or []:
+            if isinstance(x, str):
+                cands.append(x)
+            elif isinstance(x, dict) and x.get("name"):
+                cands.append(x["name"])
         for m in mws:
             cls = m.split(":", 1)[-1].split("::", 1)[0].rsplit("\\", 1)[-1]
             if cls:

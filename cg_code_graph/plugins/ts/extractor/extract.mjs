@@ -2088,6 +2088,65 @@ function requestKeys(e, depth = 0) {
 }
 const keysOut = r => ({ keys: [...r.keys].sort(), conditional: [...r.conditional].filter(k => !r.keys.has(k)).sort(), opaque: r.opaque || undefined, forwarded: r.forwarded || undefined, forwarded_index: r.forwarded ? r.forwarded_index : undefined })
 
+// ---------- client request headers (#189) ----------
+const HMAC_CALL = /\bcreateHmac\s*\(|\bhash_hmac\s*\(|\bcrypto\s*\.\s*subtle\s*\.\s*sign\s*\(/
+function exprSigned(e, fn, depth = 0) {
+  e = unwrap(e)
+  if (!e || depth > 4) return false
+  if (HMAC_CALL.test(e.getText())) return true
+  if (ts.isIdentifier(e)) {
+    const d = checker.getSymbolAtLocation(e)?.declarations?.[0]
+    if (d && ts.isVariableDeclaration(d) && d.initializer) return exprSigned(d.initializer, fn, depth + 1)
+  }
+  if (ts.isCallExpression(e)) {
+    const callee = unwrap(e.expression)
+    const called = fnDeclOf(checker.getSymbolAtLocation(ts.isPropertyAccessExpression(callee) ? callee.name : callee))
+    if (called) {
+      for (const r of returnExprs(called)) if (exprSigned(r, called, depth + 1)) return true
+      if (called.body && HMAC_CALL.test(called.body.getText())) return true
+    }
+  }
+  return false
+}
+function headerFacts(e, fn, depth = 0) {
+  e = unwrap(e)
+  if (!e || depth > 4) return []
+  if (ts.isIdentifier(e)) {
+    const d = checker.getSymbolAtLocation(e)?.declarations?.[0]
+    if (d && ts.isVariableDeclaration(d) && d.initializer) return headerFacts(d.initializer, fn, depth + 1)
+    return []
+  }
+  if (ts.isCallExpression(e)) {
+    const callee = unwrap(e.expression)
+    const called = fnDeclOf(checker.getSymbolAtLocation(ts.isPropertyAccessExpression(callee) ? callee.name : callee))
+    if (called) {
+      const out = []
+      for (const r of returnExprs(called)) out.push(...headerFacts(r, called, depth + 1))
+      return out
+    }
+    return []
+  }
+  if (!ts.isObjectLiteralExpression(e)) return []
+  const out = [], seen = new Set()
+  for (const p of e.properties) {
+    if (ts.isSpreadAssignment(p)) {
+      for (const h of headerFacts(p.expression, fn, depth + 1)) {
+        if (!seen.has(h.name.toLowerCase())) { seen.add(h.name.toLowerCase()); out.push(h) }
+      }
+      continue
+    }
+    if (!p.name) continue
+    const name = p.name.getText().replace(/^['"`]|['"`]$/g, '')
+    if (!name || seen.has(name.toLowerCase())) continue
+    seen.add(name.toLowerCase())
+    const init = ts.isPropertyAssignment(p) ? p.initializer : (ts.isShorthandPropertyAssignment(p) ? p.name : null)
+    const item = { name }
+    if (init && exprSigned(init, fn)) item.signed = 'hmac'
+    out.push(item)
+  }
+  return out
+}
+
 // ---------- framework facts helpers (import sources etc.) ----------
 // test code (spec files, test trees) stays in the graph as tests, but its routers, controllers and handlers are test
 // setups, never application routes: framework facts come from application files only
@@ -3919,8 +3978,10 @@ function handleCall(node, cur, sf, r, encFn) {
     const cfgArg = lower === 'request' ? node.arguments[0] : ['get', 'delete', 'head', 'options'].includes(lower) ? node.arguments[1] : node.arguments[2]
     const qp = objProp(cfgArg, 'params')
     const body = ['post', 'put', 'patch'].includes(lower) ? node.arguments[1] : (['get', 'delete', 'head', 'options', 'request'].includes(lower) ? objProp(cfgArg, 'data') : null)
+    const axHeaders = objProp(cfgArg, 'headers')
     http = { client: isInstance ? 'axios-instance' : 'axios', method, urlExpr, base, baseConf, baseVia,
-      query: qp ? keysOut(requestKeys(qp)) : undefined, body: body ? keysOut(requestKeys(body)) : undefined }
+      query: qp ? keysOut(requestKeys(qp)) : undefined, body: body ? keysOut(requestKeys(body)) : undefined,
+      headers: headerFacts(axHeaders, enclosingFunction(node)) }
   } else if (ts.isCallExpression(node) && (http = nodeHttpCall(node, callee))) {
     // node:http / node:https / undici / got clients (#188)
   } else if (ts.isCallExpression(node) && (http = generatedClientCall(node, callee))) {
@@ -3949,8 +4010,10 @@ function handleCall(node, cur, sf, r, encFn) {
     const b = objProp(o, 'baseURL')
     const bv = b ? evalStr(b) : null
     const fq = objProp(o, 'query') || objProp(o, 'params'), fb = objProp(o, 'body')
+    const fh = objProp(o, 'headers')
     http = { client: callee.text, method, urlExpr: node.arguments[0], base: bv ? bv.vals : null, baseConf: bv ? bv.conf : 'exact', baseVia: [],
-      query: fq ? keysOut(requestKeys(fq)) : undefined, body: fb ? keysOut(requestKeys(fb)) : undefined }
+      query: fq ? keysOut(requestKeys(fq)) : undefined, body: fb ? keysOut(requestKeys(fb)) : undefined,
+      headers: headerFacts(fh, enclosingFunction(node)) }
   }
   // browser / API tests: page.goto('/x'), cy.visit('/x'); Playwright request.get('/api/x'), cy.request('/api/x')
   const testSf = testFiles.has(realFile(sf))
@@ -3980,7 +4043,8 @@ function handleCall(node, cur, sf, r, encFn) {
     const rec = { src: cur, file: r, line, client: http.client, method: http.method, template: inTpl || undefined, test: testSf || undefined,
       urls: shapeDedupe(v.vals).map(render), url_conf: v.conf, base: http.base && shapeDedupe(http.base).map(render), base_conf: http.baseConf, base_via: http.baseVia,
       expr: http.exprText || (http.urlExpr ? http.urlExpr.getText().slice(0, 160) : null), query: http.query, body: http.body, stream: http.stream,
-      node_client: http.nodeClient || undefined, response_keys: responseReads(node, { client: http.client, line }, sf, r, encFn) }
+      node_client: http.nodeClient || undefined, response_keys: responseReads(node, { client: http.client, line }, sf, r, encFn),
+      headers: http.headers }
     // URL built from a parameter of the enclosing function: expand at its call sites (1 level)
     const depParams = [...params].filter(p => encFn && encFn.parameters && encFn.parameters.some(x => ts.isIdentifier(x.name) && x.name.text === p))
     if (depParams.length && encFn && http.urlExpr) deferredParamCalls.push({ rec, encFn, urlExpr: http.urlExpr })

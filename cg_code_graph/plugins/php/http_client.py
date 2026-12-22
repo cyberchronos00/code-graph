@@ -650,6 +650,95 @@ class ClientEval:
                 return self._unwrap_json(it.get("v"))
         return None
 
+    def headers_of(self, fn, fact, bind=None) -> list[dict]:
+        """Literal header names sent by `withHeaders([...])` (also a helper that returns the array) and Guzzle `headers`."""
+        found: list[dict] = []
+        seen: set[str] = set()
+
+        def add_from(expr, owner, b):
+            expr = self._header_array(expr, owner, b)
+            if not isinstance(expr, dict) or expr.get("k") != "arr":
+                return
+            for it in expr.get("items") or []:
+                key = it.get("key") or {}
+                name = key.get("v") if key.get("k") == "str" else None
+                if not name or name.lower() in seen:
+                    continue
+                seen.add(name.lower())
+                item = {"name": name}
+                if self._expr_hmac(it.get("v"), owner, b):
+                    item["signed"] = "hmac"
+                found.append(item)
+
+        d = fact.get("recv") if fact else None
+        hops = 0
+        while d and hops < 12:
+            hops += 1
+            if d.get("k") == "var":
+                d = self._follow_var(d, fn, bind)
+                if d.get("k") == "var":
+                    break
+                continue
+            if d.get("k") not in ("mcall", "scall"):
+                break
+            if (d.get("m") or "").lower() == "withheaders" and d.get("args"):
+                add_from(d["args"][0], fn, bind)
+            d = d.get("of") if d.get("k") == "mcall" else None
+        # Guzzle request options: ['headers' => [...]]
+        args = (fact or {}).get("args") or []
+        name = ((fact or {}).get("m") or "").lower()
+        opt = args[2] if name in SEND and len(args) > 2 else (args[1] if name in VERBS and len(args) > 1 else None)
+        opt = self._follow_var(opt, fn, bind) if opt else None
+        if isinstance(opt, dict) and opt.get("k") == "arr":
+            for it in opt.get("items") or []:
+                key = it.get("key") or {}
+                if key.get("k") == "str" and (key.get("v") or "").lower() == "headers":
+                    add_from(it.get("v"), fn, bind)
+        return found
+
+    def _header_array(self, expr, fn, bind, depth=0):
+        if not expr or depth > 4:
+            return expr
+        expr = self._follow_var(expr, fn, bind)
+        if isinstance(expr, dict) and expr.get("k") == "arr":
+            return expr
+        if isinstance(expr, dict) and expr.get("k") in ("mcall", "scall", "func"):
+            helper = None
+            if expr.get("k") == "mcall" and (expr.get("of") or {}).get("k") == "this" and fn and fn.cls:
+                helper = self.prog.find_method(fn.cls, expr.get("m"))
+            elif expr.get("k") == "func":
+                nm = (expr.get("n") or "").split("\\")[-1]
+                helper = next((f for f in self.prog.all_funcs if f.name == nm and not f.cls), None)
+            if helper:
+                for f in helper.facts:
+                    if f.get("t") == "return" and f.get("expr"):
+                        got = self._header_array(f.get("expr"), helper, None, depth + 1)
+                        if isinstance(got, dict) and got.get("k") == "arr":
+                            return got
+        return expr
+
+    def _expr_hmac(self, expr, fn, bind, depth=0) -> bool:
+        if not expr or depth > 5:
+            return False
+        if isinstance(expr, dict):
+            blob = str(expr.get("n") or "") + " " + str(expr.get("m") or "")
+            if re.search(r"hash_hmac|createHmac|hash_hmac", blob, re.I):
+                return True
+            if expr.get("k") == "func" and "hash_hmac" in ((expr.get("n") or "").lower()):
+                return True
+            if expr.get("k") == "var":
+                followed = self._follow_var(expr, fn, bind)
+                if followed is not expr:
+                    return self._expr_hmac(followed, fn, bind, depth + 1)
+            for v in expr.values():
+                if isinstance(v, dict) and self._expr_hmac(v, fn, bind, depth + 1):
+                    return True
+                if isinstance(v, list):
+                    for i in v:
+                        if isinstance(i, dict) and self._expr_hmac(i, fn, bind, depth + 1):
+                            return True
+        return False
+
     def body_keys(self, expr, fn, bind=None) -> dict | None:
         if expr is None:
             return None
@@ -906,6 +995,9 @@ class ClientEval:
                 attrs["body_keys"] = body
             if response_keys:
                 attrs["response_keys"] = response_keys
+            headers = getattr(self, "_emit_headers", None)
+            if headers is not None:
+                attrs["headers"] = headers
             self.b.add_edge(src, nid, "HTTP_CALLS", file=file, line=line, confidence=conf, **attrs)
             made = {"src": src, "method": verb, "path": path, "origin": origin, "origin_kind": okind,
                     "base": self.b.nodes[nid].attrs.get("base"), "file": file, "line": line, "conf": conf,
@@ -925,6 +1017,7 @@ class ClientEval:
         if any(u.startswith("{") and not u.startswith("{env.") and not u.startswith("{config.") and "/" not in u for u in url_vals):
             uconf = HEURISTIC
         body = self.body_keys(rec["body"], fn, bind)
+        self._emit_headers = self.headers_of(fn, rec["fact"], bind)
         rkeys = response_keys_for(self, rec, caller=caller, call_fact=call_fact)
         out = []
         for verb, vconf in verbs:
@@ -932,6 +1025,7 @@ class ClientEval:
                                  rec["client"], verb, vconf, url_vals, uconf, body, via, bases, response_keys=rkeys)
             if made:
                 out.append(made)
+        self._emit_headers = None
         return out
 
 

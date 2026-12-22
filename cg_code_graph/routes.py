@@ -153,13 +153,18 @@ def route_guards(attrs: dict, mw_edges: list[dict], is_auth) -> list[dict]:
         seen.add(k)
         why = (is_auth.why(name) if hasattr(is_auth, "why") else ("name pattern" if is_auth(name) else None)) \
             if auth is None else ("framework" if auth else None)
-        if why is None and checks and checks.get("effect") == "rejects":
+        reject_codes = {int(x) for x in (checks or {}).get("rejects") or [] if str(x).isdigit() or isinstance(x, int)}
+        auth_reject = bool(reject_codes & {401, 403}) or (
+            checks and checks.get("effect") == "rejects" and not reject_codes)
+        if why is None and checks and (auth_reject or checks.get("rejects_via")):
             # a FastAPI dependency whose source rejects the request (HTTPException 401 / 403, a security scheme,
-            # or a nested dependency that does), whatever its name
-            how = f"security scheme {checks['scheme']}" if checks.get("scheme") else \
+            # or a nested dependency that does), whatever its name. Other reject statuses (503, 400) stay listed
+            # and do not by themselves mark the guard [auth] (#189).
+            scheme = checks.get("scheme")
+            how = f"security scheme {scheme}" if scheme and scheme not in ("hmac",) else \
                 f"via {checks['rejects_via']}" if checks.get("rejects_via") and not checks.get("rejects") else \
                 "raises " + "/".join(str(x) for x in checks.get("rejects", []))
-            if checks.get("checked_in") and not checks.get("scheme"):
+            if checks.get("checked_in") and not (scheme and scheme not in ("hmac",)):
                 how += f" in {checks['checked_in'][0]}"       # a helper the dependency / middleware calls (#59)
             why = f"dependency check ({how})"
         g = {"name": display or name, "kind": kind, "source": source, "auth": why is not None,
@@ -575,10 +580,16 @@ def render_routes(res: dict, st: GraphStore | None = None, max_items: int = 60, 
             out.append(answer_note(comp))
         return "\n".join(out)
     for i in items[:max_items]:
-        gs = ", ".join(
-            f"{g['name']}{' [auth]' if g['auth'] else (' [secret]' if g.get('secret') else '')}"
-            + (" (may not apply)" if g.get("guard_scope") == "unknown" else "")
-            for g in i["guards"]) or "(none)"
+        from .guard_checks import format_guard_checks
+        def _guard_bit(g):
+            bit = f"{g['name']}{' [auth]' if g['auth'] else (' [secret]' if g.get('secret') else '')}"
+            extra = format_guard_checks(g.get("checks"))
+            if extra:
+                bit += " " + extra
+            if g.get("guard_scope") == "unknown":
+                bit += " (may not apply)"
+            return bit
+        gs = ", ".join(_guard_bit(g) for g in i["guards"]) or "(none)"
         flag = "" if i["has_auth"] or i.get("inline_auth") else ("  SECRET-CHECKED" if i.get("secret_checked") else "  NO AUTH")
         if i.get("webhook") and not i["webhook"].get("verified"):
             if flag == "  SECRET-CHECKED":
