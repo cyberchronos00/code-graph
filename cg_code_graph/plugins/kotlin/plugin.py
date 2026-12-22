@@ -1,7 +1,7 @@
 """Kotlin language plugin (Android, Kotlin Multiplatform, Ktor, Spring).
 
 Heuristic mode: a tree-sitter-kotlin syntax layer. Declarations (packages, classes, interfaces, objects, companion
-objects, top-level / extension functions, methods) become nodes; calls are resolved by name: the enclosing class and
+objects, anonymous `object : X { }` as `Class.1` / `Class.method.1`, top-level / extension functions, methods) become nodes; calls are resolved by name: the enclosing class and
 its supertypes, then a parameter / property type (`api.order()` with `api: OrdersApi`), imports, the same package, and
 finally the name alone (one method: `binding: name`; two to five: a `candidate` edge to each). Every resolved reference is labelled `heuristic`, as for Rust and C / C++ without
 their indexers. Exact mode (exact.py): a scip-java index of the Gradle / Maven build (`--scip`,
@@ -347,6 +347,7 @@ class KotlinPlugin(LanguagePlugin):
         self._fd = None
         self.by_name: dict[str, list[Decl]] = defaultdict(list)
         self.classes: dict[str, Decl] = {}
+        self._anon_n: dict[str, int] = defaultdict(int)
         self.class_short: dict[str, list[Decl]] = defaultdict(list)
         self.members: dict[str, dict[str, list[Decl]]] = defaultdict(lambda: defaultdict(list))
         self.calls: list[tuple] = []
@@ -583,6 +584,9 @@ class KotlinPlugin(LanguagePlugin):
     def _decls(self, n, kf: KFile, cls: Decl | None, fn: Decl | None):
         for c in n.children:
             ty = c.type
+            if ty == "object_literal":
+                self._anon_object(c, kf, cls, fn)
+                continue
             if ty in ("class_declaration", "object_declaration", "companion_object"):
                 nm = self._name(c) or ("Companion" if ty == "companion_object" else None)
                 if not nm:
@@ -666,6 +670,9 @@ class KotlinPlugin(LanguagePlugin):
                 self._add_decl(dc, kind)
                 self._local_state(dc, kf, c)
                 self._local_fns(c, kf, dc)
+                body = next((d for d in c.children if d.type == "function_body"), None)
+                if body is not None:
+                    self._anons_in(body, kf, cls, dc)
             elif ty == "enum_entry" and cls is not None:
                 nm = self._name(c)
                 if nm:
@@ -675,6 +682,7 @@ class KotlinPlugin(LanguagePlugin):
                     self._decls(body, kf, cls, fn)
             elif ty == "property_declaration" and fn is None and self._prop_kind(c):
                 self._prop_decl(c, kf, cls)
+                self._anons_in(c, kf, cls, fn)
             elif ty == "property_declaration" and fn is None and self._is_constant(c, cls):
                 nm = self._name(next((d for d in c.children if d.type == "variable_declaration"), c))
                 if nm:
@@ -683,10 +691,56 @@ class KotlinPlugin(LanguagePlugin):
                     init = c.children[eq + 1] if eq is not None and eq + 1 < len(c.children) else None
                     if init is not None and init.type == "string_literal":
                         self.const_str[nid] = (self.t(init), kf, cls)
+                self._anons_in(c, kf, cls, fn)
             elif ty in ("property_declaration",) and cls is None:
-                pass
+                self._anons_in(c, kf, cls, fn)
             else:
                 self._decls(c, kf, cls, fn)
+
+    def _anons_in(self, n, kf: KFile, cls: Decl | None, fn: Decl | None):
+        """Anonymous `object : X { }` inside a function body or a property initialiser that `_decls` does not walk."""
+        stack = list(n.children)
+        while stack:
+            c = stack.pop()
+            if c.type == "object_literal":
+                self._anon_object(c, kf, cls, fn)
+                continue
+            if c.type in ("class_declaration", "object_declaration", "companion_object"):
+                self._decls(c, kf, cls, fn)
+                continue
+            stack.extend(c.children)
+
+    def _anon_object(self, c, kf: KFile, cls: Decl | None, fn: Decl | None):
+        """`object : X { override fun f() }`: `class:<Owner>.1` / `<Owner>.<method>.1`, matching Java anonymous ids."""
+        owner = fn.fqn if fn is not None else (cls.fqn if cls is not None else (kf.package or ""))
+        self._anon_n[owner] += 1
+        nm = str(self._anon_n[owner])
+        fq = f"{owner}.{nm}" if owner else nm
+        supers = []
+        for d in c.children:
+            if d.type == "delegation_specifiers":
+                for ut in d.children:
+                    m = re.match(r"\s*([\w.]+)", self.t(ut))
+                    if m:
+                        supers.append(m.group(1).split(".")[-1])
+            elif d.type in ("constructor_invocation", "user_type"):
+                m = re.match(r"\s*([\w.]+)", self.t(d))
+                if m:
+                    supers.append(m.group(1).split(".")[-1])
+        dc = Decl(f"class:{fq}", "class", nm, fq, kf.rel, c.start_point[0] + 1, c.end_point[0] + 1,
+                  cls.fqn if cls else None, supers, [], set(), test=kf.test, name_line=c.start_point[0] + 1)
+        self._add_decl(dc, "object")
+        self.st["anonymous_objects"] += 1
+        body = next((d for d in c.children if d.type == "class_body"), None)
+        if body is not None:
+            self._decls(body, kf, dc, None)
+
+    def _anon_at(self, kf: KFile, n) -> Decl | None:
+        line = n.start_point[0] + 1
+        for d in self._file_decls(kf):
+            if d.kind == "class" and d.line == line and d.name.isdigit():
+                return d
+        return None
 
     def _field(self, cls: Decl, nm: str, kw: str, kf: KFile, n):
         """A stored property of a class (`var items = ...`, a constructor `val owner`): `field:<Type>.<name>` (#88)."""
@@ -933,7 +987,7 @@ class KotlinPlugin(LanguagePlugin):
         stack = list(body.children)
         while stack:
             n = stack.pop()
-            if n.type in ("class_declaration", "object_declaration", "companion_object"):
+            if n.type in ("class_declaration", "object_declaration", "companion_object", "object_literal"):
                 continue
             if n.type == "function_declaration":
                 nm = self._name(n)
@@ -957,7 +1011,7 @@ class KotlinPlugin(LanguagePlugin):
         stack = list(body.children) if body is not None else []
         while stack:
             n = stack.pop()
-            if n.type in ("class_declaration", "object_declaration", "function_declaration"):
+            if n.type in ("class_declaration", "object_declaration", "function_declaration", "object_literal"):
                 continue
             if n.type == "property_declaration":
                 for k, v in self._prop_type(n).items():
@@ -1082,6 +1136,10 @@ class KotlinPlugin(LanguagePlugin):
                     continue
             elif ty in ("class_declaration", "object_declaration", "companion_object"):
                 d = self._decl_at(kf, c, ("class",)) if ty != "companion_object" else None
+                self._refs(c, kf, d.id if d else owner, d or decl, ctx)
+                continue
+            elif ty == "object_literal":
+                d = self._anon_at(kf, c)
                 self._refs(c, kf, d.id if d else owner, d or decl, ctx)
                 continue
             elif ty == "callable_reference" or (

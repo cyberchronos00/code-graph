@@ -183,11 +183,13 @@ A sender with no declared list keeps `{event}` (heuristic). Test files are not r
 | unix | `<path>` | template | `UnixListener::bind(p)` ↔ `connect(p)` | abstract `\0` names, systemd socket activation |
 | pipe | `<name>` | template | `CreateNamedPipe` / `mkfifo` ↔ writer `open` | |
 | dbus | `<iface>.<Member>` | exact | zbus `#[interface]` ↔ `#[proxy]` | D-Bus service files |
-| intent | `<component FQN>` | exact | `Intent(ctx, Foo::class.java)` ↔ `onCreate` / `onStartCommand` | extras, `content://`, Messenger |
+| intent | `<component FQN>` | exact | `Intent(ctx, Foo::class.java)` ↔ `onCreate` / `onStartCommand` | extras |
 | intent-action | `<action>` | exact, fan-out | `Intent("com.x.ACTION")` ↔ manifest `<action>` | `android.*` / SDK actions |
 | aidl | `<pkg.IFace>.<method>` | exact | `Stub.asInterface(b).m()` ↔ `IFace.Stub` | |
-| process | `<program>`, `<program>:out` | exact | in-repo `spawn` / `subprocess` / `artisan` ↔ `process.on('message')` | `cluster.fork`, `python -c` (a call, not a program) |
-| isolate | `<file>#<entry>`, `:out` | exact | `Isolate.spawn` / `compute` ↔ `port.listen` | later messages on a returned `SendPort` |
+| content | `<authority>` | exact | `contentResolver.query(Uri.parse("content://auth/…"))` ↔ manifest `<provider android:authorities>` | URI whose authority is not a literal or same-function local |
+| messenger | `<service>`, `<service>#<WHAT>` | exact | `Messenger(binder).send(Message.obtain(null, WHAT))` ↔ `Handler.handleMessage` | WHAT that is not a literal or integer constant; a send with no `bindService` to that service |
+| process | `<program>`, `<program>:out` | exact | in-repo `spawn` / `subprocess` / `artisan` / `cluster.fork` ↔ `process.on('message')` | `python -c` (a call, not a program); `cluster.fork` with no `isPrimary` / `isWorker` split |
+| isolate | `<file>#<entry>`, `:out`, `:in` | exact | `Isolate.spawn` / `compute` ↔ `port.listen`; parent `childSendPort.send` after the first reply ↔ the entry's inbox | a `SendPort` that did not come from that first reply |
 | xpc | `<service>`, `<Protocol>.<method>` | exact | `NSXPCConnection(machServiceName:)` ↔ `shouldAcceptNewConnection` | `Info.plist` `NSXPCListener.service()`, dependency protocols |
 | darwin-notification | `<name>` | exact, fan-out | `CFNotificationCenterPostNotification` ↔ `AddObserver` | |
 | tcp, udp | `endpoint:tcp:<port>`, `udp:<port>` | same port; `env:KEY` is heuristic | `listen(6379)` ↔ `connect(6379)` across the languages in `cg_code_graph/sockets.py` | proof they speak; QUIC; WebRTC; port only in a config file; `env:` across `cg link` |

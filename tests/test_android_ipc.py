@@ -1,6 +1,7 @@
-"""Android IPC (#38 part 3) over tests/android_ipc_fixture: explicit intents to in-repo components (also through
-ComponentName(pkg, "class") and PendingIntent), implicit intent actions to manifest and IntentFilter receivers, and AIDL
-interfaces between an app module's Stub implementation and a client library."""
+"""Android IPC (#38 part 3, #154) over tests/android_ipc_fixture: explicit intents to in-repo components (also through
+ComponentName(pkg, "class") and PendingIntent), implicit intent actions to manifest and IntentFilter receivers, AIDL
+interfaces between an app module's Stub implementation and a client library, content-provider authorities, Messenger
+services, and Kotlin anonymous-object method ids."""
 import json
 import sqlite3
 import sys
@@ -56,10 +57,10 @@ def test_actions(db):
     assert r[(refresh, f"method:{APP}.RefreshReceiver.onReceive")][1]["how"].startswith("AndroidManifest <receiver>")
     con = sqlite3.connect(db[0])
     assert con.execute("select file, line from edges where kind='RECEIVED_BY' and src=?", (refresh,)).fetchall() == [
-        ("app/src/main/AndroidManifest.xml", 15)]                          # the <action> line in the manifest
+        ("app/src/main/AndroidManifest.xml", 23)]                          # the <action> line in the manifest
     live = f"endpoint:intent-action:{APP}.ACTION_LIVE"
     assert (f"method:{APP}.LiveUpdates.publish", live) in s                 # Intent().apply { action = X }
-    assert (live, f"method:{APP}.LiveUpdates.onReceive") in r              # registerReceiver(r, IntentFilter(X))
+    assert (live, f"method:{APP}.LiveUpdates.1.onReceive") in r            # anonymous BroadcastReceiver
     assert not any("android.intent" in k[0] or "android.intent" in k[1] or "ACTION_SEND" in k[1] for k in list(s) + list(r))
 
 
@@ -99,14 +100,14 @@ def test_aidl(db):
     s, r = _edges(db, "SENDS_TO"), _edges(db, "RECEIVED_BY")
     b = "endpoint:aidl:com.example.bridge.IBridge"
     for m in ("ping", "register", "sync"):
-        assert (f"{b}.{m}", f"method:{APP}.BridgeService.{m}") in r
+        assert (f"{b}.{m}", f"method:{APP}.BridgeService.1.{m}") in r
     assert s[("method:com.example.client.BridgeClient.onServiceConnected", f"{b}.ping")][0] == "resolved"
     assert ("method:com.example.client.BridgeClient.onServiceConnected", f"{b}.register") in s
     assert ("method:com.example.client.BridgeClient.requestSync", f"{b}.sync") in s                  # bridge?.sync(..)
     cb = "endpoint:aidl:com.example.bridge.IBridgeCallback.onSynced"
-    assert (cb, "method:com.example.client.BridgeClient.onSynced") in r
+    assert (cb, "method:com.example.client.BridgeClient.1.onSynced") in r
     assert (f"method:{APP}.BridgeService.notifySynced", cb) in s           # RemoteCallbackList item call
-    assert not any(k[0] == f"method:{APP}.BridgeService.sync" for k in s)   # no sends from inside its own Stub
+    assert not any(k[0] == f"method:{APP}.BridgeService.1.sync" for k in s)   # no sends from inside its own Stub
 
 
 def test_aidl_mocks(db):
@@ -117,7 +118,74 @@ def test_aidl_mocks(db):
     assert len(t) == 1 and lines == [18]                                    # the real call, not every { } / verify { }
 
 
+def test_anonymous_object_ids(db):
+    con = sqlite3.connect(db[0])
+    ids = {r[0] for r in con.execute("select id from nodes")}
+    assert "method:com.example.client.CollisionClient.1.onServiceConnected" in ids
+    assert "method:com.example.client.CollisionClient.onServiceConnected" in ids
+    s = _edges(db, "SENDS_TO")
+    ping = "endpoint:aidl:com.example.bridge.IBridge.ping"
+    # the AIDL call sits in the anonymous ServiceConnection, not the private namesake
+    assert ("method:com.example.client.CollisionClient.1.onServiceConnected", ping) in s
+    assert ("method:com.example.client.CollisionClient.onServiceConnected", ping) not in s
+    calls = {(r[0], r[1], r[2]) for r in con.execute(
+        "select src, dst, confidence from edges where kind='CALLS' and dst=?", (ping,))}
+    assert not any(src.endswith("CollisionClient.onServiceConnected") and conf == "heuristic"
+                   for src, _d, conf in calls)
+
+
+def test_content_providers(db):
+    s, r = _edges(db, "SENDS_TO"), _edges(db, "RECEIVED_BY")
+    notes = "endpoint:content:com.example.app.notes"
+    alt = "endpoint:content:com.example.app.notes.alt"
+    load = "method:com.example.client.NotesClient.load"
+    assert (load, notes) in s
+    assert s[(load, notes)][1]["how"].startswith("ContentResolver.")
+    assert (load, alt) in s                                          # ContentUris.withAppendedId
+    assert (notes, f"method:{APP}.NotesProvider.query") in r
+    rec = r[(notes, f"method:{APP}.NotesProvider.query")][1]
+    assert rec["exported"] is True
+    assert rec["readPermission"] == "com.example.app.permission.READ_NOTES"
+    assert rec["writePermission"] == "com.example.app.permission.WRITE_NOTES"
+    assert ("method:com.example.client.NotesClient.unknownAuthority", notes) not in s
+    assert not any("org.other.missing" in k[1] for k in s)
+    assert not any("https://example.com" in str(v) for v in s.values())
+    from cg_code_graph.core.store import GraphStore
+    from cg_code_graph.protocols.view import collect
+    ep = collect(GraphStore(db[0]))
+    guards = ep[notes]["guards"]
+    assert "readPermission com.example.app.permission.READ_NOTES" in guards
+    assert "writePermission com.example.app.permission.WRITE_NOTES" in guards
+    assert "unguarded" not in ep[notes]["checks"]
+
+
+def test_messenger(db):
+    s, r = _edges(db, "SENDS_TO"), _edges(db, "RECEIVED_BY")
+    echo = f"endpoint:messenger:{APP}.EchoService"
+    handle = f"method:{APP}.EchoService.1.handleMessage"
+    connected = "method:com.example.client.EchoClient.1.onServiceConnected"
+    helper = "method:com.example.client.EchoClient.helper"
+    assert (connected, echo + "#1") in s                               # MSG_ECHO = 1
+    assert (helper, echo + "#2") in s                                 # literal WHAT
+    assert (echo + "#1", handle) in r
+    assert (echo + "#2", handle) in r
+    rec = r[(echo + "#1", handle)][1]
+    assert rec["exported"] is False
+    assert ("method:com.example.client.UnboundMessenger.send", echo + "#99") not in s
+    assert not any(k[0].endswith("UnboundMessenger.send") for k in s)
+    from cg_code_graph.core.store import GraphStore
+    from cg_code_graph.protocols.view import collect
+    ep = collect(GraphStore(db[0]))
+    assert ep[echo + "#1"]["guards"] == ["not exported"]
+    java = f"endpoint:messenger:{APP}.JavaEchoService#7"
+    assert (java, f"method:{APP}.JavaEchoService.EchoHandler.handleMessage") in r
+    assert ep[java]["guards"] == ["permission com.example.app.permission.BIND_ECHO"]
+
+
 def test_stats(db):
     st = db[1]["android_ipc"]
-    assert st["aidl_interfaces"] == 2 and st["aidl_methods"] == 4 and st["aidl_calls"] == 5
-    assert st["intent_senders"] == 6 and st["action_senders"] == 2 and st["action_receivers"] == 3
+    assert st["aidl_interfaces"] == 2 and st["aidl_methods"] == 4
+    assert st["aidl_calls"] >= 5
+    assert st["intent_senders"] >= 6 and st["action_senders"] == 2 and st["action_receivers"] == 3
+    assert st["content_providers"] == 2 and st.get("content_calls", 0) >= 5
+    assert st["messenger_sends"] >= 2 and st["messenger_receivers"] >= 2

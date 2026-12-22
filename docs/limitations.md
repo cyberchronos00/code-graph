@@ -100,6 +100,13 @@ cg describes the indexed code. It does not model what a process does at run time
 
 - Settings accessors (#181): keys built at run time are counted as dynamic, not linked; accessors that reach the store through more than one helper must be listed in `.cg.yaml`. HTTP wrappers (#119): wrapper detection is by source pattern; calls with a URL that is a variable are not recorded.
 
+## Local IPC
+
+- Node `cluster.fork()` links primary / worker messages only when the same file splits on `cluster.isPrimary` / `cluster.isMaster` / `cluster.isWorker`. A fork with no such split is counted as `cluster_split_unresolved` and stays unlinked.
+- Android content-provider calls need a `content://<authority>` URI whose authority is a literal, `Uri.parse` / `Uri.withAppendedPath` / `ContentUris`, or a local assigned one of those in the same function. An authority built at run time is not linked.
+- Android Messenger sends link only when the client `bindService`s that in-repo service. `WHAT` must be a literal or an integer constant; otherwise the send uses the service catch-all endpoint. A Java anonymous `Handler` in a field initialiser is not a node, so the receiver is the nested or named `handleMessage`.
+- Dart isolate inbox links (`isolate:<entry>:in`) need the entry to send its own `SendPort` back and the parent to take that first reply (`await port.first` / `StreamQueue.next`) before `send`. A `SendPort` obtained another way is not treated as that isolate's inbox.
+
 ## State tracking
 
 - Kotlin `$name` / `${expr}` inside a string, and a field used through an extension receiver, record `READS_PROP` / `WRITES_PROP`. A name that is not a stored property or Compose local of the enclosing declaration binds nothing.

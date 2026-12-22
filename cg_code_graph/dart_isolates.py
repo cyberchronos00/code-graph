@@ -11,9 +11,10 @@
                                                 `port.listen(h)`, `port.handler = h`, `RawReceivePort(h)`,
                                                 `await for (.. in port)`, `port.first` and other stream reads,
                                                 `StreamQueue(port)`. Entries in test code are skipped.
-
-Messages into a running isolate (the entry sends its own `SendPort` back and the parent sends on it) are not
-followed: the port travels as a message.
+           endpoint:isolate:<entry>:in          the entry sends its own `SendPort` back (`parent.send(rx.sendPort)`);
+                                                the parent takes that first reply (`await port.first` /
+                                                `await events.next` / `StreamQueue.next`) and later
+                                                `childSendPort.send(..)` reaches the entry's `ReceivePort` listener.
 """
 from __future__ import annotations
 
@@ -94,11 +95,16 @@ class Isolates(Scan):
                 protocol_receive(self.b, "isolate", ep, h, hn.file, hn.line, EXACT, how="isolate entry")
                 self.st["entries"] += 1
                 self.entry_sends(hn, ep)
+                self.entry_inbox(h, hn, ep)
             # the spawner's port: `X.sendPort` among the arguments
+            parent_ports = []
             for a in args[1:]:
                 p = re.search(r"([\w$]+)\s*\.\s*sendPort\b", a)
                 if p:
                     self.port_listeners(f, src, fn, p.group(1), ep)
+                    parent_ports.append(p.group(1))
+            if parent_ports:
+                self.parent_inbox(f, src, fn, parent_ports[0], ep)
 
     def entry_sends(self, hn, ep):
         src = self.s.text(hn.file) or ""
@@ -143,7 +149,71 @@ class Isolates(Scan):
                 protocol_receive(self.b, "isolate", ep + ":out", h, f, self.s.line_of(f, pos), EXACT, how=how)
                 self.st["port_listeners"] += 1
 
+    def _fn_body(self, n):
+        src = self.s.text(n.file) or ""
+        lines = src.split("\n")
+        lo = sum(len(x) + 1 for x in lines[:(n.line or 1) - 1])
+        hi = sum(len(x) + 1 for x in lines[:(n.end_line or n.line or 1)])
+        return src, lo, hi, src[lo:hi]
+
+    def entry_inbox(self, hid, hn, ep):
+        """The entry's own `ReceivePort`: it sends `rx.sendPort` back and listens for parent messages."""
+        src, lo, _hi, body = self._fn_body(hn)
+        ports = re.findall(r"\b(?:final|var|ReceivePort\??)\s+([\w$]+)\s*=\s*(?:ReceivePort|RawReceivePort)\s*\(", body)
+        ports += re.findall(r"\b([\w$]+)\s*=\s*(?:ReceivePort|RawReceivePort)\s*\(", body)
+        sent = set()
+        for m in re.finditer(r"\.send\s*\(\s*([\w$]+)\s*\.\s*sendPort\s*\)", body):
+            sent.add(m.group(1))
+        ports = [p for p in dict.fromkeys(ports) if p in sent]
+        if not ports:
+            return
+        p = re.escape(ports[0])
+        rxs = ((rf"(?<![\w$.]){p}\s*\.\s*listen\s*\(\s*([\w$.]+)?", "ReceivePort.listen"),
+               (rf"(?<![\w$.]){p}\s*\.\s*handler\s*=\s*([\w$.]+)?", "RawReceivePort.handler"),
+               (rf"\bawait\s+for\s*\([^()]*\bin\s+{p}\s*\)", "await for"),
+               (rf"(?<![\w$.]){p}\s*\.\s*(?:first|forEach|asBroadcastStream|map|where|take)\b", "ReceivePort stream"))
+        found = False
+        for rx, how in rxs:
+            for m in re.finditer(rx, body):
+                pos = lo + m.start()
+                if self.s.masked(hn.file, pos):
+                    continue
+                cb = m.group(1) if m.groups() and m.group(1) else None
+                h = (self.entry(hn.file, pos, cb.replace("this.", "")) if cb else None) or self.fn_at(hn.file, pos)
+                protocol_receive(self.b, "isolate", ep + ":in", h, hn.file, self.s.line_of(hn.file, pos), EXACT, how=how)
+                self.st["inbox_listeners"] += 1
+                found = True
+        if not found:
+            protocol_receive(self.b, "isolate", ep + ":in", hid, hn.file, hn.line, EXACT, how="isolate inbox")
+
+    def parent_inbox(self, f, src, fn, port, ep):
+        """The parent takes the child's `SendPort` from the first reply and sends on it."""
+        body, lo = src, 0
+        p = re.escape(port)
+        vars_ = []
+        queues = re.findall(rf"\b(?:final|var)?\s*([\w$]+)\s*=\s*StreamQueue\s*(?:<[^>]*>)?\s*\(\s*{p}\s*\)", body)
+        qn = "|".join(map(re.escape, queues)) or "(?!)"
+        for m in re.finditer(rf"\b(?:final|var)?\s*(?:SendPort\??\s+)?([\w$]+)\s*=\s*(?:await\s+)?"
+                             rf"(?:{p}\s*\.\s*first|(?:{qn})\s*\.\s*next)\b", body):
+            vars_.append(m.group(1))
+        for v in dict.fromkeys(vars_):
+            if v in ("await", "final", "var", "SendPort"):
+                continue
+            for m in re.finditer(rf"(?<![\w$.]){re.escape(v)}\s*[?!]?\s*\.\s*send\s*\(", body):
+                pos = lo + m.start()
+                if self.s.masked(f, pos):
+                    continue
+                sender = self.fn_at(f, pos)
+                line = self.s.line_of(f, pos)
+                key = ("in", ep, sender, line)
+                if key in self.done:
+                    continue
+                self.done.add(key)
+                protocol_send(self.b, "isolate", ep + ":in", sender, f, line, EXACT,
+                              test=self.is_test(f, sender), how="SendPort.send")
+                self.st["inbox_sends"] += 1
+
 
 def apply(project, builder, sock=None) -> dict:
-    """Dart isolates (#38 part 3)."""
+    """Dart isolates (#38 part 3, #154)."""
     return Isolates(project, builder, sock).run()

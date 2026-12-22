@@ -10,6 +10,14 @@
         <service android:name=".SyncService" android:exported="false" />
         <service android:name=".BridgeService" android:exported="true"
             android:permission="com.example.app.permission.BIND_BRIDGE" />
+        <service android:name=".EchoService" android:exported="false" />
+        <service android:name=".JavaEchoService" android:exported="true"
+            android:permission="com.example.app.permission.BIND_ECHO" />
+        <provider android:name=".NotesProvider"
+            android:authorities="com.example.app.notes;com.example.app.notes.alt"
+            android:exported="true"
+            android:readPermission="com.example.app.permission.READ_NOTES"
+            android:writePermission="com.example.app.permission.WRITE_NOTES" />
         <receiver android:name=".RefreshReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="com.example.app.ACTION_REFRESH" />

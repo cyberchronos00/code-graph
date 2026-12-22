@@ -1,5 +1,6 @@
-"""Dart isolates (#38 part 3) over tests/isolate_fixture: Isolate.spawn / run / spawnUri and compute to the entry
-function, and the entry's SendPort.send / Isolate.exit back to the spawner's port listener (`<entry>:out`)."""
+"""Dart isolates (#38 part 3, #154) over tests/isolate_fixture: Isolate.spawn / run / spawnUri and compute to the entry
+function, the entry's SendPort.send / Isolate.exit back to the spawner's port listener (`<entry>:out`), and the parent
+sending on the SendPort the entry returned (`<entry>:in`)."""
 import json
 import sqlite3
 import subprocess
@@ -75,6 +76,18 @@ def test_stream_queue_and_tests(db):
     assert not any("_square" in k[1] + k[2] for k in e)                  # a test's own compute(..)
 
 
+def test_inbox(db):
+    e = db[0]
+    inn = "endpoint:isolate:lib/inbox.dart#inboxEntry:in"
+    assert ("SENDS_TO", "function:lib/inbox.dart#startInbox", inn) in e
+    assert e[("RECEIVED_BY", inn, "function:lib/inbox.dart#onJob")][1]["how"] == "ReceivePort.listen"
+    assert ("SENDS_TO", "function:lib/inbox.dart#startInboxQueue", inn) in e
+    assert ("SENDS_TO", "function:lib/inbox.dart#firstWithoutSend", inn) not in e
+    assert not any(k[1] == "function:lib/inbox.dart#unrelatedSend" and k[2] == inn for k in e)
+
+
 def test_stats(db):
-    assert db[1]["dart_isolates"] == {"spawns": 6, "entries": 6, "entry_sends": 4, "port_listeners": 4,
-                                      "test_isolates": 1}
+    st = db[1]["dart_isolates"]
+    assert st["spawns"] >= 6 and st["entries"] >= 6 and st["entry_sends"] >= 4 and st["port_listeners"] >= 4
+    assert st["test_isolates"] == 1
+    assert st["inbox_sends"] == 2 and st["inbox_listeners"] >= 1

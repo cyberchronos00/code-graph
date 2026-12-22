@@ -1,6 +1,6 @@
-"""Child processes (#38 part 3) over tests/process_ipc_fixture: application code starting an in-repo program
+"""Child processes (#38 part 3, #154) over tests/process_ipc_fixture: application code starting an in-repo program
 (`python -m`, `spawn('node', [script])`, `fork(script)`, Electron `utilityProcess.fork`) as `endpoint:process:<program>`,
-Node fork / utilityProcess messages both ways, and worker_threads `parentPort` messaging."""
+Node fork / utilityProcess / cluster.fork messages both ways, and worker_threads `parentPort` messaging."""
 import json
 import sqlite3
 import sys
@@ -66,6 +66,26 @@ def test_worker_threads(db):
     p = "endpoint:worker:src/pool-worker.js"            # const u = pathToFileURL(path.join(..)); new Worker(u)
     assert ("function:src/main.js#startPool", p, 34) in s
     assert (p, "function:src/pool-worker.js#lintAll") in r                    # parentPort?.once('message', lintAll)
+
+
+def test_cluster_fork(db):
+    s, recv = _edges(db, "SENDS_TO"), _edges(db, "RECEIVED_BY")
+    r = {(k[0], k[1]): v for k, v in recv.items()}
+    ep = "endpoint:process:src/cluster-main.js"
+    mod = "module:src/cluster-main.js"
+    sends = [k for k in s if k[1] == ep]
+    assert any(s[k]["how"] == "worker.send" for k in sends)
+    assert any(s[k]["how"] == "cluster.workers.send" for k in sends)
+    assert any(k[0] == ep and k[1] == mod and recv[k]["how"] == "process.on('message')" for k in recv)
+    out = ep + ":out"
+    assert (mod, out, 11) in s                                           # process.send in the worker branch
+    hows = {recv[k]["how"] for k in recv if k[0] == out}
+    assert hows == {"worker.on('message')", "cluster.on('message')"}
+    # negatives: no cluster split, and process.send without cluster.fork
+    dsts = [k[1] for k in s] + [k[0] for k in recv]
+    assert not any(d.startswith("endpoint:process:src/not-cluster.js") for d in dsts)
+    assert not any(d.startswith("endpoint:process:src/cluster-unsplit.js:out") for d in dsts)
+    assert not any(k[1] == "endpoint:process:src/cluster-unsplit.js" for k in s)
 
 
 def test_stats(db):
