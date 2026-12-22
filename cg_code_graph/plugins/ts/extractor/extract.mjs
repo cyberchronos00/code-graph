@@ -348,10 +348,15 @@ if (INDEX_TESTS) {
 }
 // scripts the tests run in a subprocess (`spawnSync('node', [path.join(__dirname, '..', 'tools', 'gen.js')])`,
 // `execSync('node tools/gen.js')`) outside every source dir are source files too, so the subprocess link
-// (process_runs.py) has a module node to land on (#106). Literals in the call and in the last assignment of a name
-// it passes are read, like process_runs does; scripts in test trees stay test code.
+// (process_runs.py) has a module node to land on (#106). Literals in the call, the last assignment of a name
+// it passes, and a helper that returns the list (`makeArgs()`) are read, like process_runs does; promisified /
+// renamed starters (`util.promisify(execFile)`) and extensionless Node scripts (`tests/fixtures/pm`) count too.
+// Local relative imports of those scripts (`tools/run.js` -> `./lib.js`) are followed, bounded and deduped (#126).
+// Scripts in test trees stay test code.
+const extraJs = new Set()   // extensionless Node scripts added as source files
 {
-  const RUN_RX = /\b(?:spawn|spawnSync|execFile|execFileSync|fork|exec|execSync|execa|execaSync|execaNode|execaCommand|execaCommandSync)\s*\(/g
+  const STARTERS = 'spawn|spawnSync|execFile|execFileSync|fork|exec|execSync|execa|execaSync|execaNode|execaCommand|execaCommandSync'
+  const ALIAS_RX = new RegExp(`(?:const|let|var)\\s+([A-Za-z_]\\w*)\\s*=\\s*(?:(?:util\\.)?promisify\\s*\\(\\s*(?:(?:child_process|childProcess|cp)\\.)?(${STARTERS})\\s*\\)|(?:child_process|childProcess|cp)\\.(${STARTERS}))`, 'g')
   const LIT_RX = /(['"`])((?:\\.|(?!\1)[^\\])*?)\1/gs
   const lits = t => [...t.matchAll(LIT_RX)].map(x => x[2])
   const LIT_AT = new RegExp(LIT_RX.source, 'ys')
@@ -365,37 +370,98 @@ if (INDEX_TESTS) {
     }
     return src.slice(start + 1, start + 600)
   }
+  const NODE_SHEBANG = /^#!.*\b(?:node|nodejs|bun|deno)\b/
+  const isJsSource = (r, p) => {
+    if (SRC_EXT.test(r) && !r.endsWith('.d.ts')) return true
+    if (path.extname(r)) return false
+    try {
+      const head = fs.readFileSync(p, 'utf8').slice(0, 80)
+      return NODE_SHEBANG.test(head) || true   // invoked as a Node script: treat as JS even without a shebang
+    } catch { return false }
+  }
+  const helperLits = (src, text, hops = 0) => {
+    if (hops >= 3) return []
+    const out = []
+    for (const name of new Set(text.match(/(?<![\w.$])[A-Za-z_]\w*(?=\s*\()/g) || [])) {
+      const fm = src.match(new RegExp(`(?:function\\s+${name}\\s*\\(|(?:const|let|var)\\s+${name}\\s*=\\s*(?:async\\s*)?(?:\\([^)]*\\)|[A-Za-z_]\\w*)\\s*=>)`))
+      if (!fm) continue
+      const from = fm.index + fm[0].length
+      const ret = src.slice(from, from + 400).match(/\breturn\b([^;]+)/)
+      const body = ret ? ret[1] : src.slice(from, from + 200)
+      out.push(...lits(body), ...helperLits(src, body, hops + 1))
+    }
+    return out
+  }
   const found = new Set()
   const consider = (tf, p) => {
     const r = rel(p)
-    if (!r || r.startsWith('..') || path.isAbsolute(r) || !SRC_EXT.test(r) || r.endsWith('.d.ts') || testFiles.has(p)) return false
-    if (srcFiles.has(p) || srcDirs.some(d => p.startsWith(d + path.sep)) || isTestRel(r) || sourceSkipped(r) || excludedRel(r)) return false
+    if (!r || r.startsWith('..') || path.isAbsolute(r) || r.endsWith('.d.ts') || testFiles.has(p)) return false
+    if (!isJsSource(r, p)) return false
+    // extensionless fixture scripts under tests/ (`tests/fixtures/pm`) still need a module node
+    if (srcFiles.has(p) || srcDirs.some(d => p.startsWith(d + path.sep)) || (isTestRel(r) && SRC_EXT.test(r)) || sourceSkipped(r) || excludedRel(r)) return false
     try { if (!fs.statSync(p).isFile()) return false } catch { return false }
     found.add(p)
+    if (!SRC_EXT.test(r)) extraJs.add(p)
     return true
+  }
+  const resolveLit = (tf, ls, i, x) => {
+    const segs = ls.slice(Math.max(0, i - 3), i).filter(y => /^[\w.\-/]+$/.test(y) && !y.startsWith('-'))
+    for (let k = segs.length; k >= 0; k--) {
+      const t = [...segs.slice(segs.length - k), x].join('/').replace(/\\/g, '/')
+          const cands = [path.resolve(path.dirname(tf), t), path.resolve(ROOT, t.replace(/^\/+/, ''))]
+      if (cands.some(c => consider(tf, c))) return true
+    }
+    return false
   }
   for (const tf of testFiles) {
     let src
     try { src = fs.readFileSync(tf, 'utf8') } catch { continue }
-    if (!/child_process|execa/.test(src)) continue
+    if (!/child_process|execa|promisify/.test(src)) continue
+    const aliases = [...src.matchAll(ALIAS_RX)].map(m => m[1])
+    const RUN_RX = new RegExp(`\\b(?:${STARTERS}${aliases.length ? '|' + aliases.join('|') : ''})\\s*\\(`, 'g')
     for (const m of src.matchAll(RUN_RX)) {
       const args = argsText(src, m.index + m[0].length - 1)
-      let ls = lits(args)
+      let ls = lits(args).concat(helperLits(src, args))
       for (const id of new Set(args.replace(LIT_RX, '').match(/(?<![\w.$])[A-Za-z_]\w*\b(?!\s*[(.])/g) || [])) {
         const am = [...src.slice(0, m.index).matchAll(new RegExp(`(?<![\\w.$])${id}\\s*=(?!=)\\s*([^;]+);`, 'g'))].pop()
-        if (am) ls = ls.concat(lits(am[1]))
+        if (am) ls = ls.concat(lits(am[1]), helperLits(src, am[1]))
       }
       ls = ls.flatMap(x => /\s/.test(x.trim()) ? x.trim().split(/\s+/) : [x])
       ls.forEach((x, i) => {
-        if (!SRC_EXT.test(x) || x.startsWith('-')) return
-        const segs = ls.slice(Math.max(0, i - 3), i).filter(y => /^[\w.\-/]+$/.test(y) && !y.startsWith('-'))
-        for (let k = segs.length; k >= 0; k--) {
-          const t = [...segs.slice(segs.length - k), x].join('/').replace(/\\/g, '/')
-          const cands = t.startsWith('./') || t.startsWith('../') ? [path.resolve(path.dirname(tf), t)] : []
-          cands.push(path.resolve(ROOT, t.replace(/^\/+/, '')))
-          if (cands.some(c => consider(tf, c))) break
-        }
+        if (x.startsWith('-')) return
+        const extless = !path.extname(x) && x !== 'node' && x !== 'npx' && /^[\w./-]+$/.test(x)
+        if (!SRC_EXT.test(x) && !extless) return
+        resolveLit(tf, ls, i, x)
       })
+    }
+  }
+  // helpers those scripts import from outside the source dirs
+  const IMPORT_RX = /(?:require\s*\(\s*['"](\.[^'"]+)['"]\s*\)|from\s+['"](\.[^'"]+)['"]|import\s*\(\s*['"](\.[^'"]+)['"]\s*\))/g
+  const queue = [...found]
+  const seen = new Set(queue)
+  let hops = 0
+  while (queue.length && hops < 64) {
+    const cur = queue.shift()
+    hops++
+    let text
+    try { text = fs.readFileSync(cur, 'utf8') } catch { continue }
+    for (const im of text.matchAll(IMPORT_RX)) {
+      const spec = im[1] || im[2] || im[3]
+      const base = path.resolve(path.dirname(cur), spec)
+      const cands = [base, ...['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.jsx', '.tsx'].map(e => base + e),
+        path.join(base, 'index.js'), path.join(base, 'index.ts')]
+      for (const c of cands) {
+        if (seen.has(c)) continue
+        if (consider(cur, c)) {
+          seen.add(c)
+          queue.push(c)
+          break
+        }
+        // already a source file under srcDirs: still follow its relative imports if it sits outside? no
+        try {
+          if (fs.statSync(c).isFile() && (srcFiles.has(c) || found.has(c))) { seen.add(c); queue.push(c); break }
+        } catch { /* missing */ }
+      }
     }
   }
   for (const p of found) srcFiles.add(p)
@@ -782,6 +848,16 @@ let configFiles = parsed.fileNames
 // files outside the config's include list but inside the source dirs (JS projects, partial includes)
 if (noConfig || cfg.walk_src || pkgSrc) configFiles = [...new Set([...configFiles, ...allFiles.filter(f => SRC_EXT.test(f) && !f.endsWith('.d.ts'))])]
 if (srcFiles.size) configFiles = [...new Set([...configFiles, ...srcFiles])]
+if (extraJs.size) {
+  options.allowJs = true
+  // TypeScript ignores root files with no extension: present each one as a virtual `.js` source
+  for (const p of extraJs) {
+    try { virtual.set(p + '.js', fs.readFileSync(p, 'utf8')) } catch { continue }
+    srcFiles.add(p + '.js')
+    configFiles.push(p + '.js')
+  }
+  configFiles = configFiles.filter(f => !extraJs.has(f))
+}
 // .cg.yaml include directories and kept hidden directories (skip_dirs.keep: [.storybook]): their files are roots
 // even when the tsconfig leaves them out (node_modules, build/, and dot-directories its wildcards never match)
 const keptHidden = r => r.split('/').slice(0, -1).some(x => x.startsWith('.') && KEEP_NAMES.has(x))
@@ -802,11 +878,14 @@ const projectSf = sf => {
   let v = projectSfMemo.get(fn)
   if (v !== undefined) return v
   const real = SFC_TS_RE.test(fn) ? fn.slice(0, -3) : fn
-  v = testFiles.has(real) || (!sourceSkipped(rel(real)) && (srcFiles.has(real) || srcDirs.some(d => real.startsWith(d + path.sep))) && !SKIP_FILE.test(real) && !real.endsWith('.d.ts') && !(SKIP_REL && SKIP_REL.test(rel(real))) && !excludedRel(rel(real)))
+  v = testFiles.has(real) || extraJs.has(real) || (!sourceSkipped(rel(real)) && (srcFiles.has(real) || srcDirs.some(d => real.startsWith(d + path.sep))) && !SKIP_FILE.test(real) && !real.endsWith('.d.ts') && !(SKIP_REL && SKIP_REL.test(rel(real))) && !excludedRel(rel(real)))
   projectSfMemo.set(fn, v)
   return v
 }
-const realFile = sf => SFC_TS_RE.test(sf.fileName) ? sf.fileName.slice(0, -3) : sf.fileName
+const realFile = sf => {
+  const fn = SFC_TS_RE.test(sf.fileName) ? sf.fileName.slice(0, -3) : sf.fileName
+  return fn.endsWith('.js') && extraJs.has(fn.slice(0, -3)) ? fn.slice(0, -3) : fn
+}
 function lineOf(node, sf = node.getSourceFile()) {
   const l = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1
   const lm = lineMaps.get(sf.fileName)

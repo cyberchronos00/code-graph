@@ -159,9 +159,10 @@ Programs a test starts (`cg_code_graph/process_runs.py`, Python also `plugins/py
 |---|---|---|
 | Python | `subprocess` / `asyncio.create_subprocess_*` / `os.system` with `[sys.executable, "-m", "pkg.cli"]`, a script path, or a console script | `script:pkg.cli`, the file's entry, or `script:console_scripts:<name>` |
 | Rust | `CARGO_BIN_EXE_x`, `Command::cargo_bin("x")` | `main` of bin `x` |
-| Node | `spawn` / `execa` / `fork` of a project script or `package.json` `bin` | the script's module |
+| Node | `spawn` / `execa` / `fork` of a project script or `package.json` `bin`; also `util.promisify(execFile)` and `const run = childProcess.execFile` | the script's module |
 | PHP | `Process(['php', 'artisan', 'x'])`, `$this->artisan('x')` | the command (`DISPATCHES` when in-process) |
 | Dart | `Process.run` / `TestProcess.start` of a project `.dart` file | that file's `main` |
+| Go | `exec.Command` / `exec.CommandContext` of `go run ./cmd/x`, a binary from `go build -o … ./cmd/x`, or `os.Args[0]` / `os.Executable()` | `main` of that package |
 
 A helper whose program is a parameter is followed through up to 5 helpers (`run_django_admin` →
 `run_test` → `popen`), including `append` / `extend` / `insert` / `+=` between the assignment
@@ -172,9 +173,16 @@ a project module it only imports (`how: -c import`). A script the same function 
 `shutil.copy`, `dst.write_text(src.read_text())`) links to that source (`how: copied script`). A `manage.py-tpl` template is read as Python (`how: copied template`). `git`, `-m pip` and
 unknown argument lists add nothing; the Python plugin counts them under `subprocess`.
 
-Not linked: Go (`exec.Command`, `go run ./cmd/x`, no Go plugin); arguments built in another
-function or read from configuration. A script outside every source dir that a test runs (
-`node tools/gen.js` beside `src/`) is still a source file, so it has a module node.
+A Node argument list returned by a helper (`spawn(process.execPath, makeArgs())`, including an
+imported helper) is followed up to three calls. An extensionless Node script (`tests/fixtures/pm`
+with a `node` shebang, or run by `node` / `process.execPath`) gets a module node. A script a test
+runs that sits outside every source dir, and the local files it imports (`tools/run.js` →
+`tools/lib.js`), are source files (bounded, deduped). The same applies to a Python script a test
+runs outside configured `python.source_roots`, and to a sibling helper that script imports.
+
+Not linked: a program name built at run time (`spawn(\`${name}-${subcommand}\`)`, commander.js
+`_executeSubCommand`); counted as `dynamic_program` in `process_runs` stats. Arguments read only
+from configuration stay unknown.
 
 ```text
 $ cg tests 'App\Support\BoardAccess::visibleBoardIds' --db out/graph.db
@@ -236,8 +244,8 @@ MCP:
   decide whether the check limits access.
 - A browser test that stubs the API (`page.route`) still counts as reaching the backend
   through the page it visits.
-- `test.each`, `@pytest.mark.parametrize`, Swift `@Test(arguments:)` and `@ParameterizedTest`
-  are one node per declaration.
+- `test.each`, `@pytest.mark.parametrize`, Swift `@Test(arguments:)`, `@ParameterizedTest`,
+  `#[rstest]` and `#[test_case]` are one node per declaration.
 - Python HTTP tests link to Django, DRF, django-ninja, FastAPI, Starlette and Flask. Other
   frameworks are counted in the index stats. `pytest_generate_tests` and fixtures from installed
   plugins are not graph nodes.

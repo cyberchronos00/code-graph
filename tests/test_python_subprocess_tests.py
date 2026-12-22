@@ -376,3 +376,41 @@ def test_step_by_step_argv_runners_imports_and_templates(tmp_path):
     assert sub["external_runner_calls"] >= 3 and sub["linked_copied_script"] == 2, sub
     a = next(a for s, d, a in edges(st, "TEST_CALLS") if s.endswith("test_copied_template") and a.get("via") == "subprocess")
     assert a["copied_from"] == "conf/manage.py-tpl"
+
+
+SCRIPT_OUTSIDE_SRC = {
+    ".cg.yaml": "python:\n  source_roots: [src, tests]\n",
+    "src/pkg/__init__.py": "",
+    "src/pkg/cli.py": '''
+        def main():
+            return 1
+        ''',
+    "tools/run.py": '''
+        from helper import work
+
+        if __name__ == "__main__":
+            work()
+        ''',
+    "tools/helper.py": '''
+        def work():
+            return 1
+        ''',
+    "tests/test_run.py": '''
+        import subprocess
+        import sys
+
+        def test_runs_script():
+            subprocess.run([sys.executable, "tools/run.py"], check=True)
+        ''',
+}
+
+
+def test_python_script_helpers_outside_source_roots(tmp_path):
+    st = build(tmp_path, "pyhelp", SCRIPT_OUTSIDE_SRC)
+    mods = {r["id"] for r in st.q("SELECT id FROM nodes WHERE kind='module'")}
+    files = {r["file"] for r in st.q("SELECT file FROM nodes WHERE kind='module'")}
+    assert "tools/run.py" in files and "tools/helper.py" in files, (mods, files)
+    calls = edges(st, "TEST_CALLS")
+    via = [(s, d) for s, d, a in calls if a.get("via") == "subprocess"]
+    assert via, calls
+

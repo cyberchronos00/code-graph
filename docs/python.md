@@ -149,7 +149,7 @@ Plugin stats: `references`, `decorator_calls`, `script_entries`, `registrations`
 Files pytest would collect are test code: `python_files`, `python_classes`, `python_functions`, and `testpaths` from `pytest.ini`, `pyproject.toml`, `tox.ini`, or `setup.cfg`, plus unittest cases.
 `cg tests` lists direct and transitive tests. `impact`, `callers`, and `reaches` count application callers only.
 
-Fixture chains, Django / DRF / FastAPI / Flask HTTP test requests, and a subprocess that starts a project program (`TEST_CALLS`, `via: subprocess`, helpers followed up to 5 calls) are in [tests](channels-and-tests.md#tests).
+Fixture chains, Django / DRF / FastAPI / Flask HTTP test requests, and a subprocess that starts a project program (`TEST_CALLS`, `via: subprocess`, helpers followed up to 5 calls) are in [tests](channels-and-tests.md#tests). A `.py` script a test runs that sits outside configured `python.source_roots`, and a sibling helper that script imports, still get module nodes so the subprocess link can land.
 `cg coverage` adds a `python tests:` line: cases per framework, test files, fixtures, HTTP test requests, and how many reached a route.
 The plugin stats carry the same under `tests` and `subprocess` (`linked`, `outside_project`, `unresolved`, with samples).
 
