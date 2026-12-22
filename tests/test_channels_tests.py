@@ -95,7 +95,7 @@ def test_channels_query_backend_only():
     res = RT.channels(st, "board.42")
     assert [c["id"] for c in res["channels"]] == ["channel:board.{board}"]
     c = res["channels"][0]
-    assert c["auth"]["routes"][0]["middleware"] == ["api", "auth:sanctum"]
+    assert [m["name"] if isinstance(m, dict) else m for m in c["auth"]["routes"][0]["middleware"]] == ["api", "auth:sanctum"]
     assert any(x["target"] == "method:App\\Support\\BoardAccess::visibleBoardIds" for x in c["auth"]["checks"])
     assert c["publishers"][0]["dispatched_by"][0]["fn"] == "method:App\\Http\\Controllers\\TaskController::move"
     out = RT.render_channels(res)

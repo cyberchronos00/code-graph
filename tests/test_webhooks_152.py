@@ -85,11 +85,11 @@ def test_route_attributes_and_signature_constant(dbs):
     post = attrs["route:POST /api/github/webhooks"]
     assert post["framework"] == "laravel-route-attributes"
     assert post["name"] == "github.webhooks"
-    assert post["middleware"] == ["api", "verify.github"]
+    assert [m["name"] if isinstance(m, dict) else m for m in post["middleware"]] == ["api", "verify.github"]
     assert post["inline_guards"][0]["name"] == "authorize('deploy')"
     assert attrs["route:GET /api/github/webhooks"]["middleware"] == ["api"]
     saleor_attr = attrs["route:POST /api/hooks/saleor"]
-    assert saleor_attr["middleware"] == ["api", "auth"]
+    assert [m["name"] if isinstance(m, dict) else m for m in saleor_attr["middleware"]] == ["api", "auth"]
     assert saleor_attr["inline_guards"][0]["name"] == "authorize('saleor')"
     con = sqlite3.connect(dbs["php"])
     n_edges = con.execute(

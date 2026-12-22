@@ -1,0 +1,7 @@
+{
+  "name": "signed-guard-api",
+  "private": true,
+  "description": "Signed request guards for code-graph tests. Not meant to run.",
+  "type": "module",
+  "dependencies": { "elysia": "^1.2.0", "express": "^4.19.0" }
+}

@@ -1,0 +1,5 @@
+{
+  "name": "signed-client",
+  "private": true,
+  "description": "Signed HTTP clients for code-graph tests. Not meant to run."
+}

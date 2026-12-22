@@ -34,6 +34,8 @@ On a combined DB only, `payload_checks(endpoint, route, kind, severity, message,
 
 Route paths use `{param}`, `{param?}`, `{rest*}` and `{rest*?}`. A Laravel `route` node may carry `attrs.inline_guards`: objects `{name, kind, at, conditional}` with `kind` one of `policy`, `permission`, `secret`, `role`. `cg routes --json` returns the same list. See [PHP](php.md#inline-guards).
 
+A guard on `attrs.middleware` may carry `checks`: `rejects` (every status the hook or middleware sets before the handler), `headers` (request headers it reads), `scheme` (`hmac`), `timestamp`, `nonce`. An `HTTP_CALLS` edge may carry `attrs.headers`: `[{name, signed?}]` for literal names the client sends.
+
 ## Enum cases and constants
 
 Every language indexes them as `CONTAINS` children of the type or module. A reference is an edge only where the binding is certain. Nothing `CALLS` these nodes. Query across languages with `kind IN ('enum_case', 'variant', 'enumerator')`. C# has no plugin. Java enum constants are `enum_case` nodes. Dart enums stay `class` nodes. `cg coverage --details` adds a `values:` line.

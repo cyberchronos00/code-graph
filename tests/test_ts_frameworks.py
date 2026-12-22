@@ -60,6 +60,10 @@ def attrs(name, nid):
     return json.loads(r[0] or "{}") if r else None
 
 
+def mw_names(middleware):
+    return [m["name"] if isinstance(m, dict) else m for m in middleware or []]
+
+
 # ---------------------------------------------------------------- path helpers
 
 def test_path_helpers():
@@ -246,8 +250,8 @@ def test_fastify_register_prefix_hooks_and_route_options():
     r = routes("fastify")
     assert set(r) == {"route:GET /api/books", "route:POST /api/books", "route:DELETE /api/books/{id}", "route:GET /ping"}
     a = attrs("fastify", "route:POST /api/books")
-    assert a["middleware"] == ["verifyToken", "adminOnly"] and a["body_fields"] == ["isbn", "title"]
-    assert attrs("fastify", "route:GET /ping")["middleware"] == ["verifyToken"]
+    assert mw_names(a["middleware"]) == ["verifyToken", "adminOnly"] and a["body_fields"] == ["isbn", "title"]
+    assert mw_names(attrs("fastify", "route:GET /ping")["middleware"]) == ["verifyToken"]
 
 
 def test_koa_router_prefix_and_hono_base_path():

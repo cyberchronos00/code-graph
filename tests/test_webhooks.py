@@ -2,6 +2,7 @@
 @octokit/webhooks), Twilio, GitLab and a generic HMAC partner hook in TS, Python and PHP, each verified and unverified;
 provider events from `switch (event.type)` / `event["type"] ==` / the `X-GitHub-Event` header; `cg routes` markers."""
 import json
+import shutil
 import sqlite3
 import sys
 from pathlib import Path
@@ -16,6 +17,7 @@ from cg_code_graph.link import link  # noqa: E402
 from cg_code_graph.routes import render_routes, routes_report  # noqa: E402
 
 FX = ROOT / "tests" / "webhooks_fixture"
+NEEDS_PHP = pytest.mark.skipif(shutil.which("php") is None, reason="php is not installed (PHP extractor)")
 
 
 @pytest.fixture(scope="module")
@@ -82,6 +84,7 @@ def test_py_receivers(dbs):
     assert ("endpoint:webhook:github:release", "function:app.main.github_webhook") in rx
 
 
+@NEEDS_PHP
 def test_php_receivers(dbs):
     wh, rx = _wh(dbs["hooks-php"]), _recv(dbs["hooks-php"])
     c = "method:App\\Http\\Controllers\\"
@@ -96,6 +99,7 @@ def test_php_receivers(dbs):
         assert ("endpoint:webhook:gitlab:" + ev, c + "GithubWebhookController::deploy") in rx
 
 
+@NEEDS_PHP
 def test_routes_report(dbs):
     st = GraphStore(str(dbs["hooks-php"]))
     res = routes_report(st)
@@ -121,8 +125,9 @@ def test_senders(dbs):
     assert a["via"] == "function:src/outbound.ts#deliver" and a["how"] == "signed POST (X-Acme-Signature)"
     assert ("function:app.outbound.notify_shipped", "endpoint:webhook:hooks-py:order.shipped") in py
     assert py[("function:app.outbound.notify_shipped", "endpoint:webhook:hooks-py:order.shipped")][0] == "exact"
-    assert php[("method:App\\Services\\Notifier::invoiceSent", "endpoint:webhook:hooks-php:invoice.sent")][1]["library"] == \
-        "spatie/laravel-webhook-server"
+    if shutil.which("php"):
+        assert php[("method:App\\Services\\Notifier::invoiceSent", "endpoint:webhook:hooks-php:invoice.sent")][1]["library"] == \
+            "spatie/laravel-webhook-server"
     # receivers that read a signature header are not senders
     assert not [k for k in py if "acme_hook" in k[0] or "github_webhook" in k[0]]
 

@@ -69,7 +69,7 @@ def test_backend_root_reindexes_backend_slot_only(copy):
     guard_delete_route(copy)
     out = M.index(root=str(copy / "bookstore-api"))
     assert out.startswith("re-indexed bookstore-api (") and "bookstore-web" not in out.split(";")[0], out
-    assert middleware(copy) == ["auth:api"]
+    assert [m["name"] if isinstance(m, dict) else m for m in middleware(copy)] == ["auth:api"]
     assert (copy / "web.db").read_bytes() == web_before and web_nodes(copy) == n_web
     st = GraphStore(copy / "graph.db").meta()["stats"]
     assert st["bookstore-web_id_collisions"] == 0 and st["call_sites_matched"] > 0
