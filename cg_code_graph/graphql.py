@@ -1,24 +1,39 @@
-"""GraphQL root fields as protocol endpoints (#34): `endpoint:graphql:<Query|Mutation|Subscription>.<field>`.
+"""GraphQL fields as protocol endpoints (#34, #134): `endpoint:graphql:<Type>.<field>`.
 
   schema      SDL (`.graphql` / `.graphqls` / `.gql` files, gql / graphql / `/* GraphQL */` templates, Python gql("..."))
               `type Query { ... }`, `extend type ...`, `schema { query: X }`: the declared root fields (attrs.served,
-              declared_in, type): a declared field counts as received even when cg finds no resolver function
-  resolvers   RECEIVED_BY the function resolving a root field:
-                JS / TS resolver maps   {Query: {launches: fn, ...}, Mutation: {...}} (spreads, shorthand, identifiers)
+              declared_in, type): a declared field counts as received even when cg finds no resolver function.
+              Object / interface types (`Book.author`) are endpoints too (#134); `@deprecated` and code-first
+              `deprecationReason` / `deprecation_reason` set attrs.deprecated
+  resolvers   RECEIVED_BY the function resolving a field:
+                JS / TS resolver maps   {Query: {launches: fn, ...}, Mutation: {...}, Book: {author: fn}}
                 graphene                ObjectType root classes of graphene.Schema(query=..) / build_federated_schema(..)
                                         and their bases (Query(AccountQueries, ...)): resolve_<field>, Mutation.Field()
-                                        -> perform_mutation / mutate (own or inherited); snake_case -> camelCase
+                                        -> perform_mutation / mutate (own or inherited); snake_case -> camelCase;
+                                        non-root ObjectType resolve_<field>
                 strawberry              @strawberry.type roots: @strawberry.field / mutation / subscription methods,
-                                        strawberry.field(resolver=fn); camelCase
+                                        strawberry.field(resolver=fn); camelCase; non-root @strawberry.type fields
                 ariadne                 QueryType() / MutationType() / SubscriptionType() / ObjectType("Query"):
-                                        @x.field("f"), @x.source("f"), x.set_field("f", fn)
-                Nest                    route:GRAPHQL Query.x (plugins/nest): the endpoint twin, merged into the route
-                                        by protocols/view.py
-  operations  SENDS_TO from the code requesting a root field (attrs operation, operation_kind, fields: the field's
+                                        @x.field("f"), @x.source("f"), x.set_field("f", fn); ObjectType("Book")
+                Nest                    route:GRAPHQL Query.x / Book.x (plugins/nest): the endpoint twin, merged into
+                                        the route by protocols/view.py; @ResolveField on @Resolver(() => Book)
+                Lighthouse              SDL @field(resolver: "App\\GraphQL\\...\\Class@method"), @all / @find / ...,
+                                        convention App\\GraphQL\\Queries\\<Field>
+                async-graphql / juniper #[Object] / #[graphql_object] impl Query / Mutation / object types
+                Spring / DGS            @QueryMapping / @SchemaMapping, @DgsQuery / @DgsData
+                TypeGraphQL / Pothos    @Query / @FieldResolver, builder.queryField / builder.objectType
+  operations  SENDS_TO from the code requesting a field (attrs operation, operation_kind, fields: the field's
               first-level selection with fragments expanded): useQuery / useLazyQuery / useMutation / useSubscription
               / useSuspenseQuery (DOC), client.query({query: DOC}) / mutate / subscribe, request(url, DOC), codegen
-              hooks use<Op>Query / use<Op>Mutation / ... (the generated hook itself is a wrapper, not a sender), any
-              call taking a known document constant (Python: QUERY = \"\"\"...\"\"\" constants passed to a call)
+              hooks use<Op>Query / use<Op>Mutation / ... (the generated hook itself is a wrapper, not a sender),
+              callers of hand-written hooks that wrap a generated hook or useQuery(DOC), any call taking a known
+              document constant (Python: QUERY = \"\"\"...\"\"\" constants passed to a call), Apollo Kotlin / iOS
+              generated operations, graphql_flutter / Ferry. Nested selections (`book { author { name } }`) send
+              object-type fields when the schema maps the parent field to that type. One `operation:graphql:<Name>`
+              node per named operation, including operations that live only in `.graphql` documents, SENDS_TO the
+              fields it requests. Resolver guards (Nest @UseGuards, graphene permission decorators, strawberry
+              permission_classes, Spring @PreAuthorize / @Secured, Lighthouse @guard / @can) are recorded so
+              `cg protocols` can flag `unguarded`.
 """
 from __future__ import annotations
 
@@ -32,6 +47,11 @@ ROOTS = ("Query", "Mutation", "Subscription")
 KIND_ROOT = {"query": "Query", "mutation": "Mutation", "subscription": "Subscription"}
 SDL_EXT = (".graphql", ".graphqls", ".gql")
 JS_EXT = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte")
+SCALARS = {"String", "Int", "Float", "Boolean", "ID"}
+OP_SUFFIX = ("Query", "Mutation", "Subscription")
+GUARD_NAME = re.compile(
+    r"UseGuards|login_required|permission_required|permission_classes|IsAuthenticated|IsAuthenticatedOrReadOnly|"
+    r"PreAuthorize|Secured|RolesAllowed|guard|can\b|AuthGuard|JwtAuthGuard|GqlAuthGuard", re.I)
 SKIP_PARTS = {"node_modules", "vendor", "third_party", ".git", "build", "dist", "target", "__pycache__", ".venv", "venv",
               ".next", ".nuxt", "coverage"}
 TEST_FILE = re.compile(r"(?:^|/)(?:tests?|__tests__|spec|e2e|cypress|playwright)/|[._-](?:test|spec|stories)\.[cm]?[jt]sx?$|"
@@ -55,8 +75,9 @@ class Doc:
     def __init__(self, text: str):
         self.ops: list[dict] = []          # {name, kind, sel, pos}
         self.frags: dict[str, dict] = {}   # name -> {on, sel, pos}
-        self.types: dict[str, dict] = {}   # type name -> {field: {pos, type}}
+        self.types: dict[str, dict] = {}   # type name -> {field: {pos, type, dirs, deprecated, ...}}
         self.schema: dict[str, str] = {}   # query / mutation / subscription -> type name
+        self.ifaces: set[str] = set()      # interface names (fields stored in types)
         self.tk = _tokens(text)
         self.n = len(self.tk)
         try:
@@ -83,10 +104,13 @@ class Doc:
     def _dirs(self, i):
         out = []
         while self.t(i) == "@":
-            out.append(self.t(i + 1))
-            i += 2
+            name, i = self.t(i + 1), i + 2
+            args = ""
             if self.t(i) == "(":
+                start = i
                 i = self._skip(i, "(", ")")
+                args = " ".join(self.t(j) for j in range(start, i))
+            out.append({"name": name, "args": args})
         return out, i
 
     def _sel(self, i, depth=0):
@@ -191,8 +215,10 @@ class Doc:
                 i += 1
             if self.t(i) != "{":
                 return i
-            if x != "type":
+            if x not in ("type", "interface"):
                 return self._skip(i, "{", "}")
+            if x == "interface":
+                self.ifaces.add(name)
             fields = self.types.setdefault(name, {})
             i += 1
             while i < self.n and self.t(i) != "}":
@@ -214,10 +240,27 @@ class Doc:
                 while self.t(i) in ("]", "!"):
                     ty += self.t(i)
                     i += 1
-                _d, i = self._dirs(i)
-                fields.setdefault(f, {"pos": pos, "type": ty})
+                dirs, i = self._dirs(i)
+                info = {"pos": pos, "type": ty, "dirs": dirs}
+                dep = next((d for d in dirs if d["name"] == "deprecated"), None)
+                if dep:
+                    info["deprecated"] = True
+                    rm = re.search(r'reason\s*:\s*"([^"]*)"', dep.get("args") or "")
+                    if rm:
+                        info["deprecation_reason"] = rm.group(1)
+                fields.setdefault(f, info)
             return i + 1
         return i + 1
+
+
+def dir_names(dirs) -> list[str]:
+    return [d["name"] if isinstance(d, dict) else d for d in dirs or ()]
+
+
+def named_type(ty: str | None) -> str | None:
+    """`[Book!]!` -> `Book`; None when the type string is empty."""
+    m = re.search(r"[A-Za-z_]\w*", ty or "")
+    return m.group(0) if m else None
 
 
 def root_fields(sel) -> list[tuple[str, list, list, int]]:
@@ -325,11 +368,13 @@ class Scan:
         self.samples = defaultdict(list)
         self.docs: list[dict] = []                      # {file, pos, var, doc, lang}
         self.frags: dict[str, dict] = {}
-        self.fields: dict[str, dict] = {}               # "Query.x" -> {file, line, type}
+        self.fields: dict[str, dict] = {}               # "Query.x" / "Book.author" -> {file, line, type, deprecated}
         self.rootname = {}                              # schema type name -> Query / Mutation / Subscription
         self.received = set()
         self.done = set()
         self._modules = None
+        self.wrappers: dict[str, list] = {}             # hand-written hook name -> [(doc, op, api)]
+        self.emitted_ops: set[str] = set()
 
     def miss(self, key, text):
         self.st[key] += 1
@@ -367,7 +412,8 @@ class Scan:
             t = self.s.text(rel)
             self._add(rel, 0, None, Doc(t), "graphql")
             self.st["graphql_files"] += 1
-        for rel in sorted(self.s.files):
+        scan_files = set(self.s.files) | set(self._walk((".dart",)))
+        for rel in sorted(scan_files):
             if rel.endswith(JS_EXT):
                 src = self.s.text(rel)
                 if "gql" not in src and "graphql" not in src and "GraphQL" not in src:
@@ -394,6 +440,21 @@ class Scan:
                     ls = src.rfind("\n", 0, m.start()) + 1
                     v = ASSIGN_PY.match(src[ls:m.start()])
                     self._add(rel, m.start(3), v.group(1) if v else None, Doc(body), "py", tag_start=m.start())
+            elif rel.endswith(".dart"):
+                src = self.s.text(rel)
+                if "gql" not in src and "graphql" not in src and "query" not in src:
+                    continue
+                for m in re.finditer(r"""(?:gql|graphql)\s*\(\s*(?:r)?(['"]{3}|['"])([\s\S]*?)\1""", src):
+                    body = m.group(2)
+                    if not re.search(r"\b(?:query|mutation|subscription|fragment)\b|\{", body):
+                        continue
+                    self._add(rel, m.start(2), None, Doc(body), "dart", tag_start=m.start())
+                for m in re.finditer(
+                        r"""(?:const|final|var)\s+([A-Za-z_]\w*)\s*=\s*(?:r)?(['"]{3})([\s\S]*?)\2""", src):
+                    body = m.group(3)
+                    if not re.search(r"\b(?:query|mutation|subscription|fragment)\b", body):
+                        continue
+                    self._add(rel, m.start(3), m.group(1), Doc(body), "dart", tag_start=m.start())
 
     def _add(self, file, pos, var, doc, lang, tag_start=None):
         if not (doc.ops or doc.frags or doc.types or doc.schema):
@@ -413,40 +474,120 @@ class Scan:
         for d in self.docs:
             for tname, fields in d["doc"].types.items():
                 root = self.rootname.get(tname)
-                if root not in ROOTS or (tname in ROOTS and tname != root):
+                is_root = root in ROOTS and not (tname in ROOTS and tname != root)
+                owner = root if is_root else tname
+                if is_root:
+                    pass
+                elif tname in ROOTS:
                     continue
                 for f, info in fields.items():
-                    key = f"{root}.{f}"
+                    key = f"{owner}.{f}"
                     line = self.s.line_of(d["file"], d["pos"] + info["pos"])
                     if key in self.fields:
                         self.fields[key].setdefault("also", []).append(f"{d['file']}:{line}")
+                        if info.get("deprecated"):
+                            self.b.nodes.get(f"endpoint:graphql:{key}") and self.b.nodes[f"endpoint:graphql:{key}"].attrs.setdefault("deprecated", True)
                         continue
-                    self.fields[key] = {"file": d["file"], "line": line, "type": info["type"]}
-                    _endpoint(self.b, "graphql", key, {"root": root, "field": f, "type": info["type"] or None,
-                                                       "declared_in": f"{d['file']}:{line}", "served": "schema"})
-                    self.st["schema_fields"] += 1
+                    rec = {"file": d["file"], "line": line, "type": info["type"], "dirs": info.get("dirs") or []}
+                    if info.get("deprecated"):
+                        rec["deprecated"] = True
+                    self.fields[key] = rec
+                    attrs = {"root": owner, "field": f, "type": info["type"] or None,
+                             "declared_in": f"{d['file']}:{line}", "served": "schema"}
+                    if not is_root:
+                        attrs["object_type"] = True
+                    if info.get("deprecated"):
+                        attrs["deprecated"] = True
+                        if info.get("deprecation_reason"):
+                            attrs["deprecation_reason"] = info["deprecation_reason"]
+                    _endpoint(self.b, "graphql", key, attrs)
+                    self.st["schema_fields" if is_root else "object_fields"] += 1
 
-    def receive(self, root, field, handler, file, line, conf, framework, how, served=None, **attrs):
+    def _mark_deprecated(self, type_name, field, reason=None):
+        from .protocols import _endpoint
+        key = f"{type_name}.{field}"
+        nid = _endpoint(self.b, "graphql", key, {"root": type_name, "field": field})
+        a = self.b.nodes[nid].attrs
+        a["deprecated"] = True
+        if reason:
+            a.setdefault("deprecation_reason", reason)
+        self.fields.setdefault(key, {})["deprecated"] = True
+
+    def _guards_for(self, handler, file, line, extra=None):
+        """Guard names on a resolver: extra (SDL / field args) plus decorators above the handler."""
+        names = list(extra or [])
+        src = self.s.text(file) if file else ""
+        if src and line:
+            lo = max(0, self.s.off(file, max(1, line - 16)))
+            hi = self.s.off(file, line) + 200
+            window = src[lo:hi]
+            for m in re.finditer(r"@([\w.]+)\s*(?:\(([^)]*)\))?", window):
+                deco, args = m.group(1).split(".")[-1], m.group(2) or ""
+                if deco in ("UseGuards",):
+                    for g in re.findall(r"[A-Za-z_]\w*", args):
+                        if g not in ("UseGuards",):
+                            names.append(g)
+                elif GUARD_NAME.search(deco) or GUARD_NAME.search(args):
+                    names.append(deco if deco not in ("field", "strawberry") else (re.search(r"permission_classes\s*=\s*\[([^\]]+)\]", args) or m).group(0)[:80])
+                    if "permission_classes" in args:
+                        names += re.findall(r"[A-Za-z_]\w*", args.split("permission_classes", 1)[-1])
+            if re.search(r"permission_classes\s*=", window):
+                names += re.findall(r"permission_classes\s*=\s*\[([^\]]+)\]", window) and re.findall(
+                    r"[A-Za-z_]\w*", "".join(re.findall(r"permission_classes\s*=\s*\[([^\]]+)\]", window)))
+        # class-level Nest / Spring guards
+        if handler and handler in self.b.nodes:
+            n = self.b.nodes[handler]
+            cls = None
+            if n.kind == "method" and n.file:
+                cls = n.name.rsplit(".", 1)[0] if n.name and "." in n.name else None
+            if cls:
+                for cid, cn in self.b.nodes.items():
+                    if cn.kind == "class" and cn.file == n.file and (cn.name == cls or (cn.name or "").endswith(cls)):
+                        csrc = self.s.text(cn.file)
+                        clo = self.s.off(cn.file, cn.line or 1)
+                        head = csrc[max(0, clo - 400):clo]
+                        if "UseGuards" in head:
+                            for g in re.findall(r"@UseGuards\s*\(([^)]*)\)", head):
+                                names += re.findall(r"[A-Za-z_]\w*", g)
+                        break
+        out = []
+        for x in names:
+            x = (x or "").strip()
+            if x and x not in out and x not in ("True", "False", "None"):
+                out.append(x)
+        return out
+
+    def receive(self, root, field, handler, file, line, conf, framework, how, served=None, guards=None, **attrs):
         from .protocols import protocol_receive
         key = f"{root}.{field}"
         if ("r", key, handler) in self.done:
             return
         self.done.add(("r", key, handler))
+        hn = self.b.nodes.get(handler)
+        g = guards if guards is not None else self._guards_for(
+            handler, (hn.file if hn and hn.file else file), (hn.line if hn and hn.line else line))
         protocol_receive(self.b, "graphql", key, handler, file, line, conf, library=framework, how=how,
-                         node_attrs={"root": root, "field": field}, **attrs)
+                         guards=g, node_attrs={"root": root, "field": field}, **attrs)
+        ep = self.b.nodes[f"endpoint:graphql:{key}"]
         if served:
-            self.b.nodes[f"endpoint:graphql:{key}"].attrs.setdefault("served", served)
+            ep.attrs.setdefault("served", served)
+        if self.fields.get(key, {}).get("deprecated"):
+            ep.attrs.setdefault("deprecated", True)
         self.received.add(key)
         self.st[f"resolvers_{framework}"] += 1
 
-    def served_only(self, root, field, framework, file, line):
-        """A root field declared in code (graphene / strawberry) without a resolver function: the default resolver."""
+    def served_only(self, root, field, framework, file, line, guards=None):
+        """A field declared in code (graphene / strawberry) without a resolver function: the default resolver."""
         from .protocols import _endpoint
         key = f"{root}.{field}"
         nid = _endpoint(self.b, "graphql", key, {"root": root, "field": field})
         a = self.b.nodes[nid].attrs
         a.setdefault("served", framework)
         a.setdefault("declared_in", f"{file}:{line}")
+        if guards is not None:
+            a["guards"] = sorted(set(a.get("guards") or []) | set(guards))
+        elif "guards" not in a:
+            a["guards"] = []
         self.st[f"fields_without_resolver_{framework}"] += 1
 
     # -------------------------------------------------------------- JS / TS resolver maps
@@ -455,19 +596,25 @@ class Scan:
 
     def js_resolvers(self):
         roots = {k for k, v in self.rootname.items() if v in ROOTS}
+        objects = {k.split(".", 1)[0] for k in self.fields if k.split(".", 1)[0] not in ROOTS}
+        objects |= {t for d in self.docs for t in d["doc"].types if t not in self.rootname and t not in ROOTS}
         hint = re.compile(r"resolvers?|apollo|graphql|@graphql-tools|mercurius|yoga|typeDefs", re.I)
         for rel in sorted(self.s.files):
             if not rel.endswith(JS_EXT) or GENERATED.search(rel):
                 continue
             src = self.s.text(rel)
-            if not any(r in src for r in roots) or not (hint.search(src) or hint.search(rel)):
+            if not (any(r in src for r in roots) or any(o in src for o in objects)) or not (hint.search(src) or hint.search(rel)):
                 continue
             for m in self.ROOT_KEY.finditer(src):
-                if m.group(1) not in roots or self.s.masked(rel, m.start(1)):
+                name = m.group(1)
+                if name not in roots and name not in objects:
+                    continue
+                if self.s.masked(rel, m.start(1)):
                     continue
                 if re.search(r"typePolicies|InMemoryCache|possibleTypes", src[max(0, m.start() - 300):m.start()]):
                     continue                        # Apollo cache type policies, not resolvers
-                self._js_map(rel, src, m.end() - 1, self.rootname[m.group(1)], 0)
+                owner = self.rootname[name] if name in roots else name
+                self._js_map(rel, src, m.end() - 1, owner, 0)
 
     def _body_items(self, src, lo):
         """(key, kind, value_text, key_pos, item_end) of the object literal opening at src[lo] == '{'."""
@@ -699,16 +846,105 @@ class Scan:
                     if style:
                         roots.append((c, r, style, True))
         seen = set()
+        root_ids = set()
         for c, root, style, camel_on in roots:
             if (c, root) in seen:
                 continue
             seen.add((c, root))
+            root_ids.update(self._mro(c))
             self.st[f"roots_{style}"] += 1
             if style == "graphene":
                 self._graphene(c, root, camel_on)
             else:
                 self._strawberry(c, root, camel_on)
+        self._py_object_types(root_ids)
         self._ariadne(pyfiles)
+
+    def _py_object_types(self, root_ids):
+        """Non-root graphene ObjectType / strawberry types: object-type field endpoints."""
+        for nid, c in self.cls.items():
+            if nid in root_ids:
+                continue
+            if any(x in root_ids for x in self._mro(nid)[1:]):
+                continue
+            style = "graphene" if self._is_graphene(nid) else "strawberry" if self._is_strawberry(nid) else None
+            if not style:
+                continue
+            tname = c["name"]
+            nm = re.search(r"@strawberry(?:\.federation)?\.type\([^)]*\bname\s*=\s*['\"](\w+)['\"]",
+                           "\n".join(c.get("decorators") or []))
+            if nm:
+                tname = nm.group(1)
+            if tname in ROOTS or self.rootname.get(tname) in ROOTS:
+                continue
+            camel_on = True
+            if style == "graphene":
+                chain = [x for x in self._mro(nid) if self._is_graphene(x)]
+                for x in chain:
+                    info = self.cls[x]
+                    for py, callee, line, end in self._class_fields(x):
+                        if py == "Meta" or callee in ("staticmethod", "classmethod", "property"):
+                            continue
+                        gql = camel(py) if camel_on else py
+                        file = info["file"]
+                        from .sockets import _args_text
+                        args = _args_text(self.s.text(file), end - 1, 4000)
+                        if re.search(r"deprecation_reason\s*=", args):
+                            self._mark_deprecated(tname, gql, (re.search(r"deprecation_reason\s*=\s*['\"]([^'\"]*)['\"]", args) or [None, None])[1])
+                        h, owner = self._handler(chain, (f"resolve_{py}",))
+                        if h:
+                            self.receive(tname, gql, h, file, line, RESOLVED if owner == x else HEURISTIC, "graphene",
+                                         "resolve_" + py, served="graphene")
+                        else:
+                            self.served_only(tname, gql, "graphene", file, line)
+                            self.fields.setdefault(f"{tname}.{gql}", {"type": None})
+            else:
+                self._strawberry_object(nid, tname, camel_on)
+
+    def _strawberry_object(self, rc, tname, camel_on):
+        for x in self._mro(rc):
+            if not self._is_strawberry(x):
+                continue
+            info = self.cls[x]
+            file, src = info["file"], self.s.text(info["file"])
+            lo, hi = self.s.off(file, info["line"]), self.s.off(file, info["end"] + 1)
+            for m in self.STRAW_DECO.finditer(src, lo, hi):
+                py = m.group(3)
+                nm = re.search(r"\bname\s*=\s*['\"](\w+)['\"]", m.group(2) or "")
+                gql = nm.group(1) if nm else camel(py, "strawberry") if camel_on else py
+                args = m.group(2) or ""
+                if "deprecation_reason" in args:
+                    self._mark_deprecated(tname, gql)
+                h = self.methods.get(x, {}).get(py)
+                guards = None
+                if "permission_classes" in args:
+                    guards = re.findall(r"[A-Za-z_]\w*", args.split("permission_classes", 1)[-1])
+                if h:
+                    self.receive(tname, gql, h, file, self.s.line_of(file, m.start()), RESOLVED, "strawberry",
+                                 f"@strawberry.{m.group(1)}", served="strawberry", guards=guards)
+            for py, callee, line, end in self._class_fields(x):
+                if not re.match(r"strawberry(?:_django)?\.(?:federation\.|relay\.)?(?:field|mutation|subscription|connection|node)$", callee):
+                    continue
+                from .sockets import _args_text
+                args = _args_text(src, end - 1, 4000)
+                nm = re.search(r"\bname\s*=\s*['\"](\w+)['\"]", args)
+                gql = nm.group(1) if nm else camel(py, "strawberry") if camel_on else py
+                if "deprecation_reason" in args:
+                    self._mark_deprecated(tname, gql)
+                rv = re.search(r"\bresolver\s*=\s*([\w.]+)", args)
+                r = self._ident(file, rv.group(1))[0] if rv else None
+                guards = re.findall(r"[A-Za-z_]\w*", args.split("permission_classes", 1)[-1]) if "permission_classes" in args else None
+                if r:
+                    self.receive(tname, gql, r, file, line, RESOLVED, "strawberry", "strawberry.field(resolver=)",
+                                 served="strawberry", guards=guards)
+                else:
+                    self.served_only(tname, gql, "strawberry", file, line, guards=guards or [])
+            for m in self.ANNOTATED.finditer(src, lo, hi):
+                py = m.group(2)
+                if py.startswith("_") or self.s.masked(file, m.start(2)) or len(m.group(1)) != self._body_indent(src, lo, hi):
+                    continue
+                self.served_only(tname, camel(py, "strawberry") if camel_on else py, "strawberry", file,
+                                 self.s.line_of(file, m.start(2)))
 
     FIELD_ASSIGN = re.compile(r"^([ \t]+)([a-z_]\w*)\s*(?::[^=\n]+)?=\s*(?:\(\s*)?([\w.]+)\s*\(", re.M)
 
@@ -759,6 +995,8 @@ class Scan:
                 from .sockets import _args_text
                 args = _args_text(self.s.text(file), end - 1, 4000)
                 rv = re.search(r"\bresolver\s*=\s*([\w.]+)", args)
+                if re.search(r"deprecation_reason\s*=", args):
+                    self._mark_deprecated(root, gql)
                 h, owner = self._handler(chain, (f"subscribe_{py}", f"resolve_{py}") if root == "Subscription" else (f"resolve_{py}",))
                 if h:
                     self.receive(root, gql, h, file, line, RESOLVED if owner == x else HEURISTIC, "graphene", "resolve_" + py,
@@ -782,9 +1020,13 @@ class Scan:
                 nm = re.search(r"\bname\s*=\s*['\"](\w+)['\"]", m.group(2) or "")
                 gql = nm.group(1) if nm else camel(py, "strawberry") if camel_on else py
                 h = self.methods.get(x, {}).get(py)
+                args = m.group(2) or ""
+                if "deprecation_reason" in args:
+                    self._mark_deprecated(root, gql)
+                guards = re.findall(r"[A-Za-z_]\w*", args.split("permission_classes", 1)[-1]) if "permission_classes" in args else None
                 if h:
                     self.receive(root, gql, h, file, self.s.line_of(file, m.start()), RESOLVED, "strawberry",
-                                 f"@strawberry.{m.group(1)}", served="strawberry")
+                                 f"@strawberry.{m.group(1)}", served="strawberry", guards=guards)
             for py, callee, line, end in self._class_fields(x):
                 if not re.match(r"strawberry(?:_django)?\.(?:federation\.|relay\.)?(?:field|mutation|subscription|connection|node)$", callee):
                     continue
@@ -794,10 +1036,14 @@ class Scan:
                 gql = nm.group(1) if nm else camel(py, "strawberry") if camel_on else py
                 rv = re.search(r"\bresolver\s*=\s*([\w.]+)", args)
                 r = self._ident(file, rv.group(1))[0] if rv else None
+                if "deprecation_reason" in args:
+                    self._mark_deprecated(root, gql)
+                guards = re.findall(r"[A-Za-z_]\w*", args.split("permission_classes", 1)[-1]) if "permission_classes" in args else None
                 if r:
-                    self.receive(root, gql, r, file, line, RESOLVED, "strawberry", "strawberry.field(resolver=)", served="strawberry")
+                    self.receive(root, gql, r, file, line, RESOLVED, "strawberry", "strawberry.field(resolver=)",
+                                 served="strawberry", guards=guards)
                 else:
-                    self.served_only(root, gql, "strawberry", file, line)
+                    self.served_only(root, gql, "strawberry", file, line, guards=guards)
             for m in self.ANNOTATED.finditer(src, lo, hi):    # `x: T` without a value: a field the default resolver serves
                 py = m.group(2)
                 if py.startswith("_") or self.s.masked(file, m.start(2)) or len(m.group(1)) != self._body_indent(src, lo, hi):
@@ -820,8 +1066,8 @@ class Scan:
                 continue
             for m in self.ARIADNE_VAR.finditer(src):
                 root = {"QueryType": "Query", "MutationType": "Mutation", "SubscriptionType": "Subscription"}.get(m.group(2)) \
-                    or self.rootname.get(m.group(3) or "")
-                if root not in ROOTS:
+                    or self.rootname.get(m.group(3) or "") or (m.group(3) if m.group(2) == "ObjectType" else None)
+                if not root:
                     continue
                 v = re.escape(m.group(1))
                 for d in re.finditer(rf"@{v}\.(field|source)\(\s*['\"](\w+)['\"]\s*\)\s*\n\s*(?:async\s+)?def\s+(\w+)", src):
@@ -839,13 +1085,19 @@ class Scan:
         """`route:GRAPHQL Query.x` (plugins/nest): the endpoint twin (cg link, schema fields); protocols/view.py shows
         the route only."""
         for nid, n in list(self.b.nodes.items()):
-            if n.kind != "route" or not nid.startswith("route:GRAPHQL ") or n.attrs.get("graphql") not in ROOTS:
+            if n.kind != "route" or not nid.startswith("route:GRAPHQL "):
+                continue
+            owner = n.attrs.get("graphql")
+            if owner == "ResolveField":
+                owner = n.attrs.get("parent") or n.attrs.get("resolver")
+            if not owner:
                 continue
             for e in self.b.edges.values():
                 if e.src == nid and e.kind == "ROUTES_TO":
-                    self.receive(n.attrs["graphql"], n.attrs.get("field"), e.dst, e.file, e.line, RESOLVED, "nest", "@Resolver",
-                                 served="nest", route=nid)
-                    ep = self.b.nodes[f"endpoint:graphql:{n.attrs['graphql']}.{n.attrs.get('field')}"]
+                    guards = list(n.attrs.get("guards") or [])
+                    self.receive(owner, n.attrs.get("field"), e.dst, e.file, e.line, RESOLVED, "nest", "@Resolver",
+                                 served="nest", route=nid, guards=guards)
+                    ep = self.b.nodes[f"endpoint:graphql:{owner}.{n.attrs.get('field')}"]
                     if ep.entry_kind == "message_handler":
                         ep.entry_kind = None       # the route is the entry point
                     break
@@ -871,12 +1123,19 @@ class Scan:
                     ops_by_name[(op["name"], op["kind"])].append((d, op))
             self.st["operations"] += len(d["doc"].ops)
         self.by_var = by_var
-        for rel in sorted(self.s.files):
+        self.ops_by_name = ops_by_name
+        native = set()
+        for ext in (".kt", ".kts", ".swift", ".dart", ".java"):
+            native.update(self._walk((ext,)))
+        for rel in sorted(set(self.s.files) | {d["file"] for d in self.docs} | native):
             if rel.endswith(JS_EXT):
                 self._js_sends(rel, ops_by_name)
             elif rel.endswith(".py") and by_var:
                 self._py_sends(rel)
-        # .graphql operation files without a codegen hook / Document use stay unsent (stats only)
+            elif rel.endswith((".kt", ".kts", ".swift", ".dart", ".java")):
+                self._native_sends(rel, ops_by_name)
+        self._wrapper_hooks()
+        self._emit_document_operations()
 
     def _doc_for(self, file, name, pos=None):
         """The document bound to `name` at `pos`: assigned earlier in the calling function, at module level in the
@@ -981,6 +1240,62 @@ class Scan:
         for op in d["doc"].ops:
             self._send_op(file, pos, d, op, api, conf)
 
+    def _op_node(self, op, d):
+        """`operation:graphql:<Name>` for a named operation; SENDS_TO each requested field."""
+        from .protocols import protocol_send, _endpoint
+        name = op.get("name")
+        if not name:
+            return None
+        nid = self.b.add_node("operation", f"graphql:{name}", name=name, file=d["file"],
+                              line=self.s.line_of(d["file"], d["pos"] + (op.get("pos") or 0)),
+                              attrs={"protocol": "graphql", "kind": op["kind"], "operation": name})
+        if name in self.emitted_ops:
+            return nid
+        self.emitted_ops.add(name)
+        self.st["operation_nodes"] += 1
+        dummy = nid
+        frags = dict(self.frags)
+        frags.update(d["doc"].frags)
+        root = KIND_ROOT[op["kind"]]
+        test = bool(TEST_FILE.search(d["file"]))
+        if test:
+            self.b.nodes[nid].attrs.setdefault("test_only", True)
+        for key, sel in self._requested_fields(op, frags, root):
+            protocol_send(self.b, "graphql", key, dummy, d["file"],
+                          self.s.line_of(d["file"], d["pos"] + (op.get("pos") or 0)), RESOLVED,
+                          test=test, role="request", library="document", operation=name, operation_kind=op["kind"],
+                          fields=first_level(sel, frags)[:60] or None,
+                          node_attrs={"root": key.split(".", 1)[0], "field": key.split(".", 1)[-1]})
+        return nid
+
+    def _requested_fields(self, op, frags, root):
+        """[(Type.field, selection)] of root fields and nested object-type fields."""
+        out = []
+
+        def walk(owner, sel, depth=0):
+            if depth > 8:
+                return
+            items = []
+            for it in sel or ():
+                if it[0] == "field":
+                    items.append((it[1], it[2] or [], it[3]))
+                elif it[0] == "inline":
+                    walk(it[1] or owner, it[2], depth + 1)
+                elif it[0] == "spread" and it[1] in frags:
+                    walk(frags[it[1]].get("on") or owner, frags[it[1]]["sel"], depth + 1)
+            for field, ch, dirs in items:
+                if field.startswith("__") or "client" in dir_names(dirs) or not field.strip("_"):
+                    continue
+                key = f"{owner}.{field}"
+                out.append((key, ch))
+                info = self.fields.get(key) or {}
+                child = named_type(info.get("type"))
+                if ch and child and child not in SCALARS:
+                    walk(child, ch, depth + 1)
+
+        walk(root, op["sel"])
+        return out
+
     def _send_op(self, file, pos, d, op, api, conf):
         from .protocols import protocol_send
         from .tests_index import is_test_node
@@ -997,28 +1312,459 @@ class Scan:
         frags = dict(self.frags)
         frags.update(d["doc"].frags)
         root = KIND_ROOT[op["kind"]]
-        for field, sel, dirs, _p in root_fields(op["sel"]):
-            if field.startswith("__") or "client" in dirs:
+        op_nid = self._op_node(op, d)
+        if op_nid and ("s", op_nid, fn, line) not in self.done:
+            self.done.add(("s", op_nid, fn, line))
+            kind = "TEST_CALLS" if test else "SENDS_TO"
+            self.b.add_edge(fn, op_nid, kind, file=file, line=line, confidence=conf,
+                            **({"orig": "SENDS_TO"} if test else {}), role="request", library=api)
+        for key, sel in self._requested_fields(op, frags, root):
+            owner, field = key.split(".", 1)
+            if owner in ROOTS and not field.strip("_"):
+                self.st["dynamic_root_fields"] += 1
                 continue
-            if not field.strip("_"):
-                self.st["dynamic_root_fields"] += 1       # `{name}(...)` / `${name}`: the field is computed
-                continue
-            key = f"{root}.{field}"
             if ("s", key, fn, line, op["name"]) in self.done:
                 continue
             self.done.add(("s", key, fn, line, op["name"]))
             protocol_send(self.b, "graphql", key, fn, file, line, conf, test=test, role="request", library=api,
                           operation=op["name"], operation_kind=op["kind"], fields=first_level(sel, frags)[:60] or None,
-                          node_attrs={"root": root, "field": field})
+                          node_attrs={"root": owner, "field": field})
             self.st["operation_fields_sent"] += 1
-            if key not in self.received and not self.b.nodes[f"endpoint:graphql:{key}"].attrs.get("served"):
+            if owner not in ROOTS:
+                self.st["object_fields_sent"] += 1
+            ep = self.b.nodes.get(f"endpoint:graphql:{key}")
+            if key not in self.received and not (ep and ep.attrs.get("served")):
                 self.st["sent_fields_undeclared"] += 1
+
+    # -------------------------------------------------------------- extra servers (#134)
+    def _src_files(self, exts):
+        seen = set()
+        for rel in list(self.s.files) + self._walk(exts):
+            if rel.endswith(exts) and rel not in seen:
+                seen.add(rel)
+                yield rel
+
+    def _handler_named(self, file, line, name):
+        h = self._fn_at(file, line, name)
+        if h:
+            return h
+        return self._ident(file, name)[0]
+
+    def lighthouse(self):
+        """Lighthouse: SDL @field(resolver:), @all/@find/..., convention Queries\\<Field>."""
+        php = [f for f in self._src_files((".php",))]
+        if not php and not any("lighthouse" in (self.s.text(d["file"]) if d["file"].endswith(".php") else "") for d in self.docs):
+            # still apply convention when SDL has Lighthouse directives
+            pass
+        lh_dirs = {"all", "find", "create", "update", "delete", "first", "paginate", "field", "guard", "can"}
+        has_lh = False
+        for d in self.docs:
+            for tname, fields in d["doc"].types.items():
+                for f, info in fields.items():
+                    names = dir_names(info.get("dirs"))
+                    if any(n in lh_dirs or n == "field" for n in names):
+                        has_lh = True
+        if not has_lh and not any("Nuwave\\Lighthouse" in self.s.text(f) or "lighthouse" in f.lower() for f in php):
+            # convention-only: Queries/Mutations classes
+            if not any("/GraphQL/" in f.replace("\\", "/") or "GraphQL" in f for f in php):
+                return
+        ns = "App\\GraphQL"
+        for f in php:
+            src = self.s.text(f)
+            m = re.search(r"['\"]namespace['\"]\s*=>\s*['\"]([^'\"]+)['\"]", src)
+            if m:
+                ns = m.group(1).replace("\\\\", "\\")
+        for d in self.docs:
+            for tname, fields in d["doc"].types.items():
+                root = self.rootname.get(tname)
+                owner = root if root in ROOTS else tname
+                if tname in ROOTS and self.rootname.get(tname, tname) != tname and tname not in self.rootname:
+                    continue
+                kind_dir = {"Query": "Queries", "Mutation": "Mutations", "Subscription": "Subscriptions"}.get(owner)
+                for fname, info in fields.items():
+                    dirs = info.get("dirs") or []
+                    names = dir_names(dirs)
+                    guards = []
+                    if "guard" in names:
+                        guards.append("auth:guard")
+                    if "can" in names:
+                        guards.append("can")
+                    handler, how, conf = None, None, RESOLVED
+                    fd = next((x for x in dirs if x["name"] == "field"), None)
+                    if fd:
+                        rm = re.search(r'resolver\s*:\s*"([^"]+)"', fd.get("args") or "") or \
+                             re.search(r"resolver\s*:\s*'([^']+)'", fd.get("args") or "")
+                        if rm:
+                            spec = rm.group(1).replace("\\\\", "\\")
+                            cls, meth = (spec.split("@", 1) + ["__invoke"])[:2] if "@" in spec else (spec, "__invoke")
+                            handler = self._php_method(cls, meth) or self._php_method(cls, "resolve")
+                            how = "@field(resolver:)"
+                    if not handler:
+                        for builtin in ("all", "find", "create", "update", "delete", "first", "paginate"):
+                            if builtin in names:
+                                how = f"@{builtin}"
+                                self.served_only(owner, fname, "lighthouse", d["file"],
+                                                 self.s.line_of(d["file"], d["pos"] + info["pos"]), guards=guards)
+                                break
+                    if not handler and kind_dir:
+                        cls = f"{ns}\\{kind_dir}\\{fname[:1].upper() + fname[1:]}"
+                        handler = self._php_method(cls, "__invoke") or self._php_method(cls, "resolve")
+                        how = how or f"convention {kind_dir}"
+                        conf = HEURISTIC
+                    if handler:
+                        line = self.b.nodes[handler].line or 1
+                        self.receive(owner, fname, handler, self.b.nodes[handler].file, line, conf, "lighthouse",
+                                     how or "lighthouse", served="lighthouse", guards=guards)
+                    elif guards:
+                        from .protocols import _endpoint
+                        nid = _endpoint(self.b, "graphql", f"{owner}.{fname}", {"root": owner, "field": fname})
+                        self.b.nodes[nid].attrs["guards"] = sorted(set(self.b.nodes[nid].attrs.get("guards") or []) | set(guards))
+
+    def _php_method(self, cls, meth):
+        cls = cls.lstrip("\\")
+        cand = [f"method:{cls}::{meth}", f"method:{cls}::{meth}"]
+        for c in cand:
+            if c in self.b.nodes:
+                return c
+        short = cls.rsplit("\\", 1)[-1]
+        hits = [nid for nid, n in self.b.nodes.items()
+                if n.kind == "method" and (n.name == meth or (n.fqn or "").endswith(f"::{meth}"))
+                and (short in (n.fqn or nid) or short in (n.name or ""))]
+        return hits[0] if len(hits) == 1 else None
+
+    def rust_resolvers(self):
+        rx_impl = re.compile(
+            r"#\[(?:async_graphql::)?(?:Object|Subscription)(?:\([^]]*\))?\]\s*(?:#\[[^\]]+\]\s*)*impl(?:\s*<[^>]*>)?\s+(\w+)"
+            r"|#\[(?:juniper::)?graphql_object(?:\([^]]*\))?\]\s*(?:#\[[^\]]+\]\s*)*impl(?:\s*<[^>]*>)?\s+(\w+)",
+            re.S)
+        rx_fn = re.compile(
+            r"(?:#\[graphql\(([^\]]*)\)\]\s*)?(?:pub\s+)?(?:async\s+)?fn\s+(\w+)\s*\(",
+            re.S)
+        for rel in self._src_files((".rs",)):
+            src = self.s.text(rel)
+            if "Object" not in src and "graphql_object" not in src and "Subscription" not in src:
+                continue
+            for m in rx_impl.finditer(src):
+                tname = m.group(1) or m.group(2)
+                owner = self.rootname.get(tname) or (tname if tname in ROOTS or tname in ("Query", "Mutation", "Subscription",
+                                                                                      "QueryRoot", "MutationRoot") else tname)
+                if owner in ("QueryRoot",):
+                    owner = "Query"
+                if owner in ("MutationRoot",):
+                    owner = "Mutation"
+                # impl body
+                brace = src.find("{", m.end())
+                if brace < 0:
+                    continue
+                depth, i = 0, brace
+                while i < len(src):
+                    if src[i] == "{":
+                        depth += 1
+                    elif src[i] == "}":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    i += 1
+                body, base = src[brace:i], brace
+                for fm in rx_fn.finditer(body):
+                    rust_name = fm.group(2)
+                    if rust_name in ("fmt", "clone", "default"):
+                        continue
+                    args = fm.group(1) or ""
+                    nm = re.search(r'name\s*=\s*"([^"]+)"', args)
+                    gql = nm.group(1) if nm else camel(rust_name, "strawberry")
+                    # look backward for graphql(name) on previous lines
+                    pre = body[max(0, fm.start() - 180):fm.start()]
+                    nm2 = re.search(r'#\[graphql\([^\]]*name\s*=\s*"([^"]+)"[^\]]*\)\]\s*$', pre)
+                    if nm2:
+                        gql = nm2.group(1)
+                    line = self.s.line_of(rel, base + fm.start())
+                    h = self._handler_named(rel, line, rust_name)
+                    if "deprecated" in args or "deprecated" in pre:
+                        self._mark_deprecated(owner if owner in ROOTS else tname, gql)
+                    target = owner if owner in ROOTS else tname
+                    if h:
+                        fw = "juniper" if "graphql_object" in src[max(0, m.start() - 40):m.end()] else "async-graphql"
+                        self.receive(target, gql, h, rel, line, RESOLVED, fw, "#[Object]" if fw == "async-graphql" else "#[graphql_object]",
+                                     served=fw)
+                    else:
+                        self.served_only(target, gql, "async-graphql", rel, line)
+
+    def spring_resolvers(self):
+        mapping = {
+            "QueryMapping": "Query", "MutationMapping": "Mutation", "SubscriptionMapping": "Subscription",
+            "DgsQuery": "Query", "DgsMutation": "Mutation", "DgsSubscription": "Subscription",
+        }
+        for rel in self._src_files((".java", ".kt", ".kts")):
+            src = self.s.text(rel)
+            if not any(k in src for k in list(mapping) + ["SchemaMapping", "DgsData"]):
+                continue
+            # methods with annotations
+            for m in re.finditer(
+                    r"((?:@[\w.]+(?:\([^;]*?\))?\s*)+)(?:(?:public|private|protected|internal|open|override|suspend|fun|static|\s)+)"
+                    r"(?:[\w.<>,\[\]?]+\s+)?(\w+)\s*\(",
+                    src):
+                ann, meth = m.group(1), m.group(2)
+                line = self.s.line_of(rel, m.start())
+                guards = []
+                if re.search(r"@PreAuthorize\b", ann):
+                    guards.append("PreAuthorize")
+                if re.search(r"@Secured\b", ann):
+                    guards.append("auth:secured")
+                if re.search(r"@RolesAllowed\b", ann):
+                    guards.append("RolesAllowed")
+                owner = field = None
+                how = None
+                for deco, root in mapping.items():
+                    if re.search(rf"@{deco}\b", ann):
+                        owner, how = root, f"@{deco}"
+                        nm = re.search(rf"@{deco}\s*\(\s*(?:(?:value|name)\s*=\s*)?\"(\w+)\"", ann)
+                        field = nm.group(1) if nm else camel(meth, "strawberry") if "_" in meth else meth
+                        break
+                sm = re.search(r"@(?:SchemaMapping|DgsData)\s*\(([^)]*)\)", ann)
+                if sm:
+                    args = sm.group(1)
+                    tn = re.search(r'(?:typeName|parentType)\s*=\s*"(\w+)"', args)
+                    fd = re.search(r'field\s*=\s*"(\w+)"', args)
+                    owner = (tn.group(1) if tn else None) or owner
+                    field = (fd.group(1) if fd else None) or field or meth
+                    how = "@SchemaMapping" if "SchemaMapping" in sm.group(0) else "@DgsData"
+                    if not owner:
+                        # @DgsData without parentType: method's class isn't enough; skip unless field given
+                        continue
+                if not owner or not field:
+                    continue
+                h = self._handler_named(rel, line, meth)
+                if h:
+                    fw = "dgs" if "Dgs" in (how or "") else "spring-graphql"
+                    self.receive(owner, field, h, rel, line, RESOLVED, fw, how, served=fw, guards=guards)
+                else:
+                    self.served_only(owner, field, "spring-graphql", rel, line, guards=guards)
+
+    def typegraphql_pothos(self):
+        for rel in self._src_files(JS_EXT):
+            if GENERATED.search(rel):
+                continue
+            src = self.s.text(rel)
+            if "type-graphql" in src or re.search(r"@(?:Query|Mutation|Subscription|FieldResolver)\s*\(", src):
+                self._typegraphql(rel, src)
+            if "builder.queryField" in src or "builder.mutationField" in src or "builder.objectType" in src \
+                    or re.search(r"\bbuilder\.(?:queryField|mutationField|subscriptionField|objectType)\s*\(", src):
+                self._pothos(rel, src)
+
+    def _typegraphql(self, rel, src):
+        # @Resolver(() => Book) class ... @FieldResolver author
+        for cm in re.finditer(r"@Resolver\s*\(\s*(?:\(\)\s*=>\s*)?(\w+)?", src):
+            parent = cm.group(1)
+            cls_m = re.search(r"class\s+(\w+)", src[cm.end():cm.end() + 200])
+            if not cls_m:
+                continue
+            # methods of this class: from the class body until the next @Resolver
+            cls_at = cm.end() + cls_m.start()
+            brace = src.find("{", cls_at)
+            if brace < 0:
+                continue
+            nxt = re.search(r"\n(?:export\s+)?@Resolver\b", src[brace + 1:])
+            body = src[brace:brace + 1 + nxt.start()] if nxt else src[brace:]
+            start = brace
+            for m in re.finditer(
+                    r"((?:@\w+(?:\((?:[^()]|\([^()]*\))*\))?\s*)+)(?:async\s+)?(\w+)\s*\(",
+                    body):
+                ann, meth = m.group(1), m.group(2)
+                if meth in ("constructor",):
+                    continue
+                line = self.s.line_of(rel, start + m.start())
+                guards = re.findall(r"@UseGuards\s*\(([^)]*)\)", ann)
+                gnames = [g for chunk in guards for g in re.findall(r"[A-Za-z_]\w*", chunk)]
+                owner = field = how = None
+                for deco, root in (("Query", "Query"), ("Mutation", "Mutation"), ("Subscription", "Subscription")):
+                    if re.search(rf"@{deco}\b", ann):
+                        owner, how = root, f"@{deco}"
+                        nm = re.search(rf"@{deco}\s*\(\s*(?:\([^)]*\)\s*,\s*)?(?:\{{[^}}]*name\s*:\s*['\"](\w+)['\"])?", ann)
+                        field = (nm.group(1) if nm and nm.group(1) else None) or meth
+                        break
+                if re.search(r"@FieldResolver\b", ann):
+                    owner = parent or (cls_m.group(1).replace("Resolver", "") if cls_m else None)
+                    nm = re.search(r"@FieldResolver\s*\([^)]*name\s*:\s*['\"](\w+)['\"]", ann)
+                    field = (nm.group(1) if nm else None) or meth
+                    how = "@FieldResolver"
+                if not owner or not field:
+                    continue
+                if "deprecationReason" in ann:
+                    self._mark_deprecated(owner, field)
+                h = self._handler_named(rel, line, meth)
+                if h:
+                    self.receive(owner, field, h, rel, line, RESOLVED, "type-graphql", how, served="type-graphql",
+                                 guards=gnames)
+                else:
+                    self.served_only(owner, field, "type-graphql", rel, line, guards=gnames)
+
+    def _pothos(self, rel, src):
+        for kind, root in (("queryField", "Query"), ("mutationField", "Mutation"), ("subscriptionField", "Subscription")):
+            for m in re.finditer(rf"\bbuilder\.{kind}\s*\(\s*['\"](\w+)['\"]", src):
+                field, line = m.group(1), self.s.line_of(rel, m.start())
+                chunk = src[m.end():m.end() + 600]
+                if "deprecationReason" in chunk[:400]:
+                    self._mark_deprecated(root, field)
+                h = None
+                rm = re.search(r"resolve\s*:\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_]\w*)\s*=>", chunk)
+                if rm:
+                    h = self.s.fn_bounds(rel, m.start())[0]
+                if not h:
+                    h = self._fn_at(rel, line, field)
+                if h:
+                    self.receive(root, field, h, rel, line, RESOLVED, "pothos", f"builder.{kind}", served="pothos")
+                else:
+                    self.served_only(root, field, "pothos", rel, line)
+        for m in re.finditer(r"\bbuilder\.objectType\s*\(\s*(?:(\w+)|['\"](\w+)['\"])", src):
+            tname = m.group(1) or m.group(2)
+            chunk = src[m.end():m.end() + 2500]
+            for fm in re.finditer(r"(\w+)\s*:\s*t\.(?:field|expose\w*|string|id|int|boolean)\s*\(", chunk):
+                field = fm.group(1)
+                line = self.s.line_of(rel, m.end() + fm.start())
+                sub = chunk[fm.end():fm.end() + 400]
+                if "deprecationReason" in sub[:200]:
+                    self._mark_deprecated(tname, field)
+                h = self.s.fn_bounds(rel, m.end() + fm.start())[0]
+                if h and "resolve" in sub[:250]:
+                    self.receive(tname, field, h, rel, line, HEURISTIC, "pothos", "builder.objectType", served="pothos")
+                else:
+                    self.served_only(tname, field, "pothos", rel, line)
+
+    def _emit_document_operations(self):
+        """Named operations in `.graphql` / `.gql` documents with no hook call still become operation nodes."""
+        for d in self.docs:
+            for op in d["doc"].ops:
+                if op.get("name"):
+                    self._op_node(op, d)
+
+    def _wrapper_hooks(self):
+        """Hand-written `useX` hooks that call a codegen hook or `useQuery(DOC)`: their callers send too."""
+        wrappers = {}
+        for rel in sorted(self.s.files):
+            if not rel.endswith(JS_EXT) or GENERATED.search(rel):
+                continue
+            src = self.s.text(rel)
+            if "use" not in src:
+                continue
+            for m in re.finditer(r"(?:export\s+)?(?:async\s+)?function\s+(use[A-Z]\w*)\s*\(|(?:export\s+)?(?:const|let|var)\s+(use[A-Z]\w*)\s*=", src):
+                name = m.group(1) or m.group(2)
+                fn, lo, hi = self.s.fn_bounds(rel, m.start())
+                body = src[lo:hi] if fn else src[m.start():m.start() + 800]
+                hit = None
+                cm = None
+                for cand in self.CODEGEN.finditer(body):
+                    inner = f"use{cand.group(1)}{cand.group(2)}"
+                    if inner != name:
+                        cm = cand
+                        break
+                if cm:
+                    kind = {"Mutation": "mutation", "Subscription": "subscription"}.get(cm.group(2), "query")
+                    hit = (self.ops_by_name.get((cm.group(1), kind)) or [None])[0]
+                    api = f"wrapper use{cm.group(2)}"
+                if not hit:
+                    hm = self.HOOK.search(body)
+                    if hm:
+                        arg = body[hm.end():hm.end() + 300]
+                        d = None
+                        if a := re.match(r"\{\s*(?:query|document|mutation)\s*:\s*([\w$]+)", arg):
+                            d = self._doc_for(rel, a.group(1), m.start())
+                        elif a := re.match(r"([A-Za-z_$][\w$]*)\s*[,)]", arg):
+                            d = self._doc_for(rel, a.group(1), m.start())
+                        elif re.match(r"(?:gql|graphql)\s*`", arg):
+                            t = TAG.search(body, hm.end())
+                            d = self._inline_doc(rel, t.start()) if t else None
+                        if d and d["doc"].ops:
+                            hit = (d, d["doc"].ops[0])
+                            api = "wrapper " + hm.group(1)
+                if hit:
+                    wrappers[name] = (hit[0], hit[1], api, rel)
+                    self.st["wrapper_hooks"] += 1
+        if not wrappers:
+            return
+        rx = re.compile(r"(?<![\w$])(" + "|".join(re.escape(n) for n in sorted(wrappers, key=len, reverse=True)) + r")\s*\(")
+        for rel in sorted(self.s.files):
+            if not rel.endswith(JS_EXT) or GENERATED.search(rel):
+                continue
+            src = self.s.text(rel)
+            for m in rx.finditer(src):
+                if self.s.masked(rel, m.start()):
+                    continue
+                name = m.group(1)
+                d, op, api, wfile = wrappers[name]
+                fn, _lo, _hi = self.s.fn_bounds(rel, m.start())
+                # the wrapper's own definition is not a caller
+                if fn and (self.b.nodes[fn].name or "").split(".")[-1] == name:
+                    continue
+                if re.search(r"(?:function|const|let|var)\s+$", src[max(0, m.start() - 24):m.start()]):
+                    continue
+                self._send_op(rel, m.start(), d, op, api, RESOLVED)
+
+    def _native_sends(self, file, ops_by_name):
+        src = self.s.text(file)
+        # Apollo Kotlin / Apollo iOS: apolloClient.query(GetBookQuery(...)) / apollo.fetch(query: GetBookQuery(...))
+        for m in re.finditer(r"\.(?:query|mutation|subscribe|fetch|perform|watch)\s*\(\s*(?:(?:query|mutation|subscription)\s*:\s*)?([A-Z]\w*?)(Query|Mutation|Subscription)\s*\(", src):
+            if self.s.masked(file, m.start()):
+                continue
+            kind = m.group(2).lower()
+            hit = ops_by_name.get((m.group(1), kind)) or ops_by_name.get((m.group(1) + m.group(2), kind)) or []
+            # generated class GetBookQuery -> operation GetBook
+            if not hit:
+                hit = ops_by_name.get((m.group(1), kind)) or []
+            if not hit:
+                # operation may be named GetBook while the class is GetBookQuery
+                for (nm, k), rows in ops_by_name.items():
+                    if k == kind and (nm == m.group(1) or nm + m.group(2) == m.group(1) + m.group(2)):
+                        hit = rows
+                        break
+            if hit:
+                d, op = hit[0]
+                api = "apollo-kotlin" if file.endswith((".kt", ".kts", ".java")) else "apollo-ios"
+                self._send_op(file, m.start(), d, op, api, RESOLVED)
+        # graphql_flutter: QueryOptions(document: gql(...)) / client.query(...)
+        if file.endswith(".dart"):
+            for m in re.finditer(r"(?:QueryOptions|MutationOptions|SubscriptionOptions|WatchQueryOptions)\s*\(", src):
+                chunk = src[m.end():m.end() + 500]
+                d = None
+                if a := re.search(r"document\s*:\s*(?:gql\s*\(\s*)?([A-Za-z_]\w*)", chunk):
+                    d = self._doc_for(file, a.group(1), m.start())
+                if not d:
+                    for dd in self.docs:
+                        if dd["file"] == file and m.start() <= dd["start"] <= m.start() + 500:
+                            d = dd
+                            break
+                if d:
+                    self._send_doc(file, m.start(), d, "graphql_flutter", False)
+            for m in re.finditer(r"\bG([A-Z]\w*)Req\s*\(", src):
+                name = m.group(1)
+                hit = None
+                for kind in ("query", "mutation", "subscription"):
+                    hit = ops_by_name.get((name, kind))
+                    if hit:
+                        break
+                if hit:
+                    d, op = hit[0]
+                    self._send_op(file, m.start(), d, op, "ferry", RESOLVED)
+            for m in re.finditer(r"\.(?:query|mutate|subscribe)\s*\(", src):
+                chunk = src[m.end():m.end() + 400]
+                d = None
+                if a := re.search(r"document\s*:\s*(?:gql\s*\(\s*)?([A-Za-z_]\w*)", chunk):
+                    d = self._doc_for(file, a.group(1), m.start())
+                if d:
+                    self._send_doc(file, m.start(), d, "graphql_flutter", False)
 
     def run(self) -> dict:
         self.collect()
         has_py = any(f.endswith(".py") for f in self.s.files)
         has_nest = any(nid.startswith("route:GRAPHQL ") for nid in self.b.nodes)
-        if not self.docs and not has_nest and not has_py:
+        extra_ext = (".php", ".rs", ".java", ".kt", ".kts", ".dart", ".swift")
+        has_extra = any(f.endswith(extra_ext) for f in self.s.files) or any(
+            self._walk(extra_ext))
+        has_codefirst = any(
+            rel.endswith(JS_EXT) and ("type-graphql" in self.s.text(rel) or "builder.queryField" in self.s.text(rel)
+                                      or "builder.objectType" in self.s.text(rel))
+            for rel in self.s.files if rel.endswith(JS_EXT))
+        if not self.docs and not has_nest and not has_py and not has_extra and not has_codefirst:
             return {}
         self.declare()
         self.js_resolvers()
@@ -1026,9 +1772,14 @@ class Scan:
             self.py_resolvers()
         if has_nest:
             self.nest()
+        self.lighthouse()
+        self.rust_resolvers()
+        self.spring_resolvers()
+        self.typegraphql_pothos()
         self.operations()
         out = {k: v for k, v in self.st.items() if v}
-        if not any(k.startswith(("resolvers_", "schema_fields", "operation_fields", "fields_without")) for k in out):
+        if not any(k.startswith(("resolvers_", "schema_fields", "object_fields", "operation_fields", "operation_nodes",
+                                 "fields_without")) for k in out):
             return {}
         if self.samples:
             out["samples"] = dict(self.samples)
@@ -1036,5 +1787,5 @@ class Scan:
 
 
 def apply(project, builder, sock=None) -> dict:
-    """GraphQL schema root fields, their resolvers and the operations requesting them (#34); empty without any."""
+    """GraphQL fields, their resolvers and the operations requesting them (#34, #134); empty without any."""
     return Scan(project, builder, sock).run()

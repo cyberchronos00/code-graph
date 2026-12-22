@@ -1,9 +1,18 @@
 import graphene
 
 
+def login_required(fn):
+    return fn
+
+
 class Item(graphene.ObjectType):
     id = graphene.ID()
     name = graphene.String()
+    legacy_code = graphene.String(deprecation_reason="use id")
+
+    @staticmethod
+    def resolve_name(root, info):
+        return getattr(root, "name", "")
 
 
 class BaseMutation(graphene.Mutation):
@@ -34,6 +43,7 @@ class ItemQueries(graphene.ObjectType):
     item_count = graphene.Int()
 
     @staticmethod
+    @login_required
     def resolve_all_items(root, info):
         return []
 

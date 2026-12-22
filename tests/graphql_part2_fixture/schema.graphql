@@ -1,0 +1,33 @@
+schema {
+  query: Query
+  mutation: Mutation
+}
+
+type Query {
+  books: [Book!]!
+  book(id: ID!): Book @find
+  search(q: String!): [Book!]! @field(resolver: "App\\GraphQL\\Queries\\Search@resolve")
+  me: User @guard
+  secret: String @can(ability: "viewSecret")
+  legacy: String @deprecated(reason: "gone")
+}
+
+type Mutation {
+  addBook(title: String!): Book
+  createBook(title: String!): Book @create
+}
+
+type Book {
+  id: ID!
+  title: String
+  author: Author
+}
+
+type Author {
+  id: ID!
+  name: String
+}
+
+type User {
+  id: ID!
+}

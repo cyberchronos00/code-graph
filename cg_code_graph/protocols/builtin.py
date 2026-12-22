@@ -16,9 +16,10 @@ register(Protocol("ws", "tcp", "WebSocket connection: client endpoint http:WS <p
 register(Protocol("sse", "tcp", "Server-Sent Events stream: EventSource / fetchEventSource client endpoint (http:GET with "
                   "stream sse) -> a route answering text/event-stream (Nest @Sse, Hono streamSSE, EventSourceResponse)",
                   matcher=M.path, ports=(80, 443), schemes=("http", "https"), source=A, kinds=("http", "route"), guards=True))
-register(Protocol("graphql", "tcp", "GraphQL root field <Query|Mutation|Subscription>.<field> (cg_code_graph/graphql.py): "
-                  "operations (useQuery / client.query / codegen hooks / gql documents) -> schema resolvers (resolver maps, "
-                  "graphene, strawberry, ariadne, Nest route:GRAPHQL)", kinds=("endpoint", "route"), guards=True))
+register(Protocol("graphql", "tcp", "GraphQL field <Type>.<field> (cg_code_graph/graphql.py): "
+                  "operations (useQuery / client.query / codegen hooks / gql documents / Apollo mobile / Ferry) -> "
+                  "schema resolvers (resolver maps, graphene, strawberry, ariadne, Nest, Lighthouse, async-graphql, "
+                  "juniper, Spring, DGS, TypeGraphQL, Pothos)", kinds=("endpoint", "route"), guards=True))
 register(Protocol("pusher", "tcp", "Pusher protocol broadcast channel (Laravel Broadcast::channel / broadcastOn -> Echo / "
                   "pusher-js subscription; MATCHES_CHANNEL; the `cg channels` view)", matcher=M.dotted, fanout=True,
                   source=A, kinds=("channel", "channel_sub")))

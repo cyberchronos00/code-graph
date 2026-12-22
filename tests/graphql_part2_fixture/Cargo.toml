@@ -1,0 +1,8 @@
+[package]
+name = "graphql-part2"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+async-graphql = "7"
+juniper = "0.16"

@@ -1,4 +1,4 @@
-from ariadne import MutationType, QueryType, gql, make_executable_schema
+from ariadne import MutationType, ObjectType, QueryType, gql, make_executable_schema
 
 type_defs = gql("""
     type Query {
@@ -7,6 +7,11 @@ type_defs = gql("""
 
     type Mutation {
         restock(sku: String!): Boolean
+    }
+
+    type Stock {
+        sku: String
+        level: Int
     }
 """)
 
@@ -25,4 +30,11 @@ def resolve_restock(_, info, sku):
 
 mutation.set_field("restock", resolve_restock)
 
-inventory_schema = make_executable_schema(type_defs, query, mutation)
+stock = ObjectType("Stock")
+
+
+@stock.field("level")
+def resolve_stock_level_field(obj, info):
+    return 0
+
+inventory_schema = make_executable_schema(type_defs, query, mutation, stock)

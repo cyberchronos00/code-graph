@@ -10,6 +10,7 @@ type Query {
   books(first: Int = 10): [Book!]!
   author(id: ID!): Author
   ping: String
+  oldPing: String @deprecated(reason: "use ping")
 }
 
 type Mutation {
