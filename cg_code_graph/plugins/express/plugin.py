@@ -24,6 +24,7 @@ from collections import defaultdict
 from ...core.plugin import FrameworkPlugin, GraphBuilder, Project
 from ..tsweb.common import (TEST_SKIP_RE, add_route, express_path, finish, fw_facts, has_server_framework, join_path,
                             last_name, merge_extractor_cfg, obj, ref_nodes, register, sval, svals)
+from .path_filter import filter_applies, parse_path_filter
 
 VERBS = {"get": "GET", "post": "POST", "put": "PUT", "patch": "PATCH", "delete": "DELETE", "del": "DELETE", "head": "HEAD",
          "options": "OPTIONS", "all": "ANY", "any": "ANY", "ws": "WS"}   # ws: express-ws `app.ws(path, h)`, Elysia
@@ -104,7 +105,7 @@ class ExpressPlugin(FrameworkPlugin):
                     self.own_prefix[k] = sval(c["args"][0])
             elif m == "addHook" and len(c.get("args") or []) >= 2 and sval(c["args"][0]) in HOOKS:
                 for k, kp in keys:   # fastify hooks apply to the instance's routes and its child plugins
-                    self.router_mw[k].append((kp, self.mw_of(c["args"][1]), c["file"], c["line"]))
+                    self.router_mw[k].append((kp, self._mw_desc(c["args"][1], c["file"], c["line"]), c["file"], c["line"]))
         for k, inst in self.I.items():   # new Router({ prefix }) (koa-router), new Elysia({ prefix, name })
             ctor = self._root_ctor((inst or {}).get("init") or {})
             if not ctor:
@@ -305,6 +306,58 @@ class ExpressPlugin(FrameworkPlugin):
             return (d.get("node"), d["call"] + "()", "resolved" if d.get("node") else "heuristic")
         return (None, d.get("expr") or "?", "heuristic")
 
+    def _mw_desc(self, d, file, line):
+        """mw_of plus a path filter when the function returns early on a path check."""
+        mw = self.mw_of(d)
+        filt = self._path_filter(d, file, line)
+        if not filt:
+            return mw
+        return (mw[0], mw[1], mw[2], {"path_filter": filt})
+
+    def _src_of_fn(self, fn, file, line) -> tuple[str, str]:
+        src_file, src_line = file, line
+        if isinstance(fn, dict):
+            if fn.get("key"):
+                inst = self.I.get(fn["key"]) or {}
+                if inst.get("file"):
+                    src_file, src_line = inst["file"], inst.get("line") or line
+            elif fn.get("line"):
+                src_line = fn["line"]
+        body = self._read_span(src_file, src_line)
+        file_src = ""
+        if src_file:
+            try:
+                file_src = (self.root / src_file).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                file_src = ""
+        return body, file_src
+
+    def _path_filter(self, fn, file, line):
+        body, file_src = self._src_of_fn(fn, file, line)
+        return parse_path_filter(body, file_src)
+
+    def _mw_for_uri(self, mws, uri):
+        """Drop middleware whose path filter does not match `uri`. Unknown filters stay, marked."""
+        out, unknown = [], False
+        for m in mws or []:
+            raw = m[3] if len(m) > 3 else None
+            checks, filt = None, None
+            if isinstance(raw, dict) and raw.get("effect"):
+                checks = raw
+            elif isinstance(raw, dict):
+                checks, filt = raw.get("checks"), raw.get("path_filter")
+            applies = filter_applies(filt, uri)
+            if applies is False:
+                continue
+            extra = {}
+            if checks:
+                extra["checks"] = checks
+            if applies is None:
+                extra["guard_scope"] = "unknown"
+                unknown = True
+            out.append((m[0], m[1], m[2], extra) if extra else (m[0], m[1], m[2]))
+        return out, unknown
+
     def mount(self, c, keys, st):
         args = c.get("args") or []
         m = c["method"]
@@ -335,7 +388,7 @@ class ExpressPlugin(FrameworkPlugin):
             if ks:
                 children += ks
             else:
-                mws.append(self.mw_of(a))
+                mws.append(self._mw_desc(a, c["file"], c["line"]))
         if children:
             for ck, cp in children:
                 for k, kp in keys:
@@ -487,11 +540,11 @@ class ExpressPlugin(FrameworkPlugin):
         # websocket upgrades declared on an HTTP verb: @fastify/websocket `{ websocket: true }`, Hono `upgradeWebSocket(h)`
         if obj_b(opts.get("websocket")) or any(isinstance(h, dict) and last_name(h.get("call")) == "upgradeWebSocket" for h in handlers):
             methods = ["WS"]
-        mw = [self.mw_of(x) for x in mids]
+        mw = [self._mw_desc(x, c["file"], c["line"]) for x in mids]
         for kopt in MW_OPTS:
             v = opts.get(kopt)
             for x in (v.get("arr") if isinstance(v, dict) and v.get("arr") is not None else [v] if v else []):
-                mw.append(self.mw_of(x))
+                mw.append(self._mw_desc(x, c["file"], c["line"]))
         route_hooks = []
         if opts.get("beforeHandle"):
             route_hooks = self._hook_mws(opts.get("beforeHandle"), "beforeHandle", None, c["file"], c["line"])
@@ -547,6 +600,7 @@ class ExpressPlugin(FrameworkPlugin):
                 if resp:
                     attrs["response"] = resp
             guards = self._elysia_route_mw(k, c["file"], c["line"]) + route_hooks if fw == "elysia" else []
+            # path filters are applied per full uri below
             prefs = self.prefixes(k, at=(c["file"], c["line"]))
             if not prefs:
                 kind_fb = self.kinds.get(k, ("?", "name"))[1]
@@ -571,9 +625,13 @@ class ExpressPlugin(FrameworkPlugin):
                         prior = b.nodes.get(f"route:{method} {uri}")
                         if rpc and prior is not None and not prior.attrs.get("plugin_rpc"):
                             continue
-                        route_attrs = {**ra, "plugin_rpc": True} if rpc else ra
+                        route_attrs = {**ra, "plugin_rpc": True} if rpc else dict(ra)
+                        bundle, unknown = self._mw_for_uri(
+                            pmw + self._scoped_mw(k, (c["file"], c["line"]), uri) + mw + guards, uri)
+                        if unknown:
+                            route_attrs["guard_scope"] = "unknown"
                         add_route(b, method, uri, handler_nodes, c["file"], c["line"], fw if fw != "?" else "express", conf, route_attrs,
-                                  pmw + self._scoped_mw(k, (c["file"], c["line"]), uri) + mw + guards)
+                                  bundle)
                         if not rpc and str(p).startswith("/"):
                             node = b.nodes.get(f"route:{method} {uri}")
                             if node is not None and node.attrs.get("plugin_rpc"):
@@ -820,7 +878,13 @@ class ExpressPlugin(FrameworkPlugin):
             node, _name, conf = self.mw_of(f)
             codes = self._rejects_auth(f, file, line)
             checks = {"effect": "rejects", "rejects": codes} if codes else None
-            out.append((node, label, conf if node else "exact", checks))
+            filt = self._path_filter(f, file, line)
+            extra = {}
+            if checks:
+                extra["checks"] = checks
+            if filt:
+                extra["path_filter"] = filt
+            out.append((node, label, conf if node else "exact", extra or checks))
         return out
 
     def _elysia_collect_hooks(self, hook_calls):
