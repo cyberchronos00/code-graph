@@ -193,6 +193,96 @@ def repos_for_origin(text: str, servers: list[str]) -> list[str] | None:
     return []
 
 
+def origin_group_key(attrs: dict) -> str | None:
+    """Origin text that groups a client's calls. Prefer the recorded origin, then the base placeholder."""
+    origin = attrs.get("origin")
+    if isinstance(origin, str) and origin:
+        return origin
+    base = attrs.get("base") or {}
+    if isinstance(base, dict):
+        placeholder = base.get("placeholder")
+        if isinstance(placeholder, str) and placeholder:
+            return placeholder
+        value = base.get("value")
+        if isinstance(value, str) and value:
+            return value
+    return known_origin_text(attrs)
+
+
+def unique_path_match(res: dict) -> dict | None:
+    """The single exact or resolved path match. Suffix and heuristic matches are not evidence of an owner."""
+    matched = res.get("matched") or []
+    if len(matched) != 1:
+        return None
+    hit = matched[0]
+    if hit.get("confidence") not in ("exact", "resolved"):
+        return None
+    if "suffix" in (hit.get("uri_variant") or ""):
+        return None
+    return hit
+
+
+def remaining_for_learned_owner(res: dict) -> bool:
+    """Heuristic / suffix, ambiguous, or unmatched because the suffix (or path) was ambiguous."""
+    matched = res.get("matched") or []
+    if len(matched) > 1:
+        return True
+    if len(matched) == 1:
+        hit = matched[0]
+        return hit.get("confidence") == "heuristic" or "suffix" in (hit.get("uri_variant") or "")
+    return "ambiguous" in (res.get("reason") or "")
+
+
+def learn_generic_origin_owners(results: list[dict], route_by_id: dict, by_server: dict) -> list[dict]:
+    """Second pass: a generic origin whose exact matches all land in one server is served by that server.
+
+    Remaining heuristic / suffix, ambiguous, and unmatched-due-to-ambiguity calls of that origin are rematched
+    against the learned server only. Disagreeing exact matches, or none, leave the origin untouched.
+    Single-backend targets are skipped.
+    """
+    groups: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for res in results:
+        key = res.get("_origin_key")
+        if not key or res.get("_named_owner"):
+            continue
+        targets = res.get("_servers") or []
+        if len(targets) < 2:
+            continue
+        if repos_for_origin(key, targets) is not None:
+            continue
+        groups[(res["_client"], key)].append(res)
+    learned = []
+    for (client, origin), rows in groups.items():
+        servers = set()
+        for res in rows:
+            hit = unique_path_match(res)
+            if not hit:
+                continue
+            route = route_by_id.get(hit["route"])
+            if route:
+                servers.add(route["server"])
+        if len(servers) != 1:
+            continue
+        owner = next(iter(servers))
+        learned.append({"client": client, "origin": origin, "owner": owner, "how": "learned"})
+        for res in rows:
+            res["origin_owner"] = "learned"
+            res["origin_owner_repo"] = owner
+            if not remaining_for_learned_owner(res):
+                continue
+            a = res["_http"]
+            pool = [rt for rt in by_server[owner] if rt["server"] == owner]
+            rematch = match_endpoint(a["method"], a["path"], pool, a.get("origin_kind", "api"), a.get("origin"),
+                                     base_prefix=res.get("_bp") or None)
+            rematch.update({"endpoint": res["endpoint"], "method": res["method"], "calls": res["calls"],
+                            "_client": res["_client"], "_servers": res["_servers"], "_http": a, "_bp": res.get("_bp"),
+                            "_origin_key": origin, "_named_owner": None, "_pool_servers": res["_pool_servers"],
+                            "origin_owner": "learned", "origin_owner_repo": owner})
+            res.clear()
+            res.update(rematch)
+    return learned
+
+
 def match_endpoint(method: str, path: str, routes: list[dict], origin_kind: str = "api", origin: str | None = None,
                    base_prefix: str | None = None) -> dict:
     """base_prefix: path part of a configured base URL already folded into `path` (http node attrs.base); when the
@@ -459,16 +549,17 @@ def link_many(repos: list[tuple[str, str, str]], out_db: str, *, allow: dict | N
     for rt in routes:
         by_server[rt["server"]].append(rt)
     results = []
-    new_edges = []
     matched_origins: set[tuple[str, str]] = set()
+    route_by_id = {rt["id"]: rt for rt in routes}
     for client, ep_id, a, _test in http_rows:
         targets = [s for s in server_names if (s != client or folded_self) and (client not in allow or s in allow[client])]
         pool = [rt for s in targets for rt in by_server[s]]
         bp = base_path((a.get("base") or {}).get("value") or "") if a.get("base") else None
         origin_text = known_origin_text(a)
         owners = repos_for_origin(origin_text, targets) if origin_text else None
-        if owners is not None and len(owners) == 1:
-            pool = [rt for rt in pool if rt["server"] == owners[0]]
+        named_owner = owners[0] if owners is not None and len(owners) == 1 else None
+        if named_owner:
+            pool = [rt for rt in pool if rt["server"] == named_owner]
         res = match_endpoint(a["method"], a["path"], pool, a.get("origin_kind", "api"), a.get("origin"), base_prefix=bp or None)
         if origin_text and owners == [] and not res.get("matched") and a.get("origin_kind") != "other":
             reason = res.get("reason") or ""
@@ -479,19 +570,49 @@ def link_many(repos: list[tuple[str, str, str]], out_db: str, *, allow: dict | N
         elif origin_text and res.get("matched"):
             matched_origins.add((client, origin_text))
         res.update({"endpoint": ep_id, "method": a["method"], "calls": calls_by_ep.get(ep_id, []),
-                    "_client": client, "_servers": targets})
+                    "_client": client, "_servers": targets, "_http": a, "_bp": bp,
+                    "_origin_key": origin_group_key(a), "_named_owner": named_owner,
+                    "_pool_servers": [s for s in targets]})
+        if named_owner and len(targets) > 1:
+            res["origin_owner"] = "named"
+            res["origin_owner_repo"] = named_owner
         results.append(res)
-        rmap = {r["id"]: r for r in pool}
-        for m in res["matched"]:
-            rr = rmap[m["route"]]
-            new_edges.append((ep_id, m["route"], "MATCHES_ROUTE", rr["file"], rr["line"], m["confidence"], CONFIDENCE_RANK[m["confidence"]],
-                              json.dumps({"client_path": a["path"], "uri_variant": m["uri_variant"], "segments": m["segments"]}), None))
     for res in results:
         # an origin whose other calls from this client matched a linked server is that backend, not an external one
         before = res.pop("_reason_before_external", None)
-        if before is not None and (res["_client"], res.pop("_origin_text")) in matched_origins:
+        origin_for_external = res.pop("_origin_text", None)
+        if before is not None and (res["_client"], origin_for_external) in matched_origins:
             res["reason"] = before
-        res.pop("_origin_text", None)
+    origin_owners = learn_generic_origin_owners(results, route_by_id, by_server)
+    seen_owners = {(row["client"], row["origin"], row["owner"], row["how"]) for row in origin_owners}
+    for res in results:
+        if res.get("origin_owner") != "named":
+            continue
+        row = {"client": res["_client"], "origin": res.get("_origin_key"), "owner": res["origin_owner_repo"], "how": "named"}
+        key = (row["client"], row["origin"], row["owner"], row["how"])
+        if key not in seen_owners:
+            seen_owners.add(key)
+            origin_owners.append(row)
+    new_edges = []
+    for res in results:
+        a = res["_http"]
+        pool = [rt for s in res["_pool_servers"] for rt in by_server[s]]
+        if res.get("origin_owner_repo"):
+            pool = [rt for rt in pool if rt["server"] == res["origin_owner_repo"]]
+        rmap = {r["id"]: r for r in pool}
+        for m in res["matched"]:
+            rr = rmap.get(m["route"]) or route_by_id[m["route"]]
+            edge_attrs = {"client_path": a["path"], "uri_variant": m["uri_variant"], "segments": m["segments"]}
+            if res.get("origin_owner"):
+                edge_attrs["origin_owner"] = res["origin_owner"]
+                edge_attrs["origin_owner_repo"] = res["origin_owner_repo"]
+            new_edges.append((res["endpoint"], m["route"], "MATCHES_ROUTE", rr["file"], rr["line"], m["confidence"],
+                              CONFIDENCE_RANK[m["confidence"]], json.dumps(edge_attrs), None))
+        res.pop("_http", None)
+        res.pop("_bp", None)
+        res.pop("_origin_key", None)
+        res.pop("_named_owner", None)
+        res.pop("_pool_servers", None)
     db.executemany("INSERT INTO edges(src,dst,kind,file,line,confidence,conf_rank,attrs,gate) VALUES (?,?,?,?,?,?,?,?,?)", new_edges)
     db.commit()
     subscriptions = pair_subscriber_urls(db, routes, server_names, allow, folded_self)
@@ -588,6 +709,7 @@ def link_many(repos: list[tuple[str, str, str]], out_db: str, *, allow: dict | N
     stats.update({"endpoints": n_ep, "endpoints_matched": m_ep, "call_sites": len(sites), "call_sites_matched": m_sites,
                   "endpoint_match_confidence": dict(conf_ct), "unmatched_reasons": dict(reasons),
                   "ambiguous_endpoints": sum(1 for r in results if len(r["matched"]) > 1),
+                  **({"origin_owners": origin_owners} if origin_owners else {}),
                   "payload_issues": dict(sorted({k: sum(1 for i in issues if i["severity"] == k) for k in ("high", "medium", "low", "info")}.items())),
                   "routes_without_client_call": len(uncalled), "pairs": pair_stats,
                   "webhook_subscriptions_paired": sum(1 for x in subscriptions if x["route"]),
@@ -764,11 +886,19 @@ def write_match_report(res: dict, out_prefix: str) -> None:
          f"- distinct client endpoints: {s['endpoints_matched']}/{s['endpoints']} matched "
          f"({100 * s['endpoints_matched'] / max(1, s['endpoints']):.1f}%); ambiguous: {s['ambiguous_endpoints']}",
          f"- match confidence (per endpoint, weakest route): {s['endpoint_match_confidence']}",
-         f"- unmatched by reason: {s['unmatched_reasons']}", "", "## Unmatched endpoints", ""]
+         f"- unmatched by reason: {s['unmatched_reasons']}", ""]
+    owners = s.get("origin_owners") or []
+    if owners:
+        L += ["## Origin owners", ""]
+        for row in owners:
+            L.append(f"- `{row['client']}` origin `{row['origin']}` -> `{row['owner']}` (origin owner: {row['how']})")
+        L.append("")
+    L += ["## Unmatched endpoints", ""]
     for r in sorted((r for r in res["results"] if not r["matched"]), key=lambda r: (r["reason"], r["endpoint"])):
         at = ", ".join(sorted({c["at"] for c in r["calls"]})[:3])
         extra = f" closest={r['closest']}" if r.get("closest") else (f" near={r['near']}" if r.get("near") else "")
-        L.append(f"- `{r['endpoint']}` - {r['reason']}{extra} - at {at}")
+        owner = f" origin owner: {r['origin_owner']}" if r.get("origin_owner") else ""
+        L.append(f"- `{r['endpoint']}` - {r['reason']}{extra}{owner} - at {at}")
     dead = [r for r in res["results"] if r.get("no_live_caller")]
     if dead:
         L += ["", "## Matched, no live caller", ""]
@@ -777,7 +907,8 @@ def write_match_report(res: dict, out_prefix: str) -> None:
     L += ["", "## Ambiguous / heuristic matches", ""]
     for r in res["results"]:
         if r["matched"] and (len(r["matched"]) > 1 or any(m["confidence"] == "heuristic" for m in r["matched"])):
-            L.append(f"- `{r['endpoint']}` -> " + ", ".join(f"`{m['route']}` ({m['confidence']})" for m in r["matched"]))
+            owner = f" origin owner: {r['origin_owner']}" if r.get("origin_owner") else ""
+            L.append(f"- `{r['endpoint']}` -> " + ", ".join(f"`{m['route']}` ({m['confidence']})" for m in r["matched"]) + owner)
     L += ["", "## Payload / contract issues", ""]
     order = {"high": 0, "medium": 1, "low": 2, "info": 3}
     for i in sorted(res.get("payload_issues") or [], key=lambda i: (order.get(i["severity"], 9), i["kind"], i.get("endpoint") or "")):

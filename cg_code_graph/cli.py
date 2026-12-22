@@ -954,6 +954,8 @@ def _main(argv=None):
         if a.report:
             write_match_report(res, a.report)
         print(json.dumps(res["stats"], indent=2))
+        for row in res["stats"].get("origin_owners") or []:
+            print(f"origin owner: {row['how']}  {row['client']} {row['origin']} -> {row['owner']}", file=sys.stderr)
         return
     if a.cmd == "config":
         return config_cmd(a)
