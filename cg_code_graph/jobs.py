@@ -16,6 +16,10 @@ Part 1, Python:
               `manage.py rqworker a b` (default queue `default`)
   Dramatiq    @dramatiq.actor / @actor(actor_name=, queue_name=), f.send() / send_with_options(); workers
               `dramatiq mod -Q a` (default queue `default`)
+Part 2 (#135): Huey, arq, Celery canvas queues, graphile-worker, Agenda, Bee-Queue, apalis, Spring JMS,
+project wrappers (`.cg.yaml` jobs.wrappers and common shapes), Nest producers whose processor is in another repo,
+Laravel Queue::push / onConnection / Horizon environments / config queue names, Messenger AsMessage /
+TransportNamesStamp / services.yaml handlers. See jobs_part2.py.
 The Django plugin's Celery `job` nodes keep their DISPATCHES / SCHEDULES; their endpoint twins carry the cross-repo
 name (protocols/view.py shows the job node only).
 """
@@ -34,9 +38,13 @@ PROC_FILE = re.compile(r"(?:^|/)(?:Procfile[\w.-]*|(?:docker-)?compose[\w.-]*\.y
                        r"[\w.-]*(?:deploy|worker|k8s|helm)[\w.-]*\.ya?ml|entrypoint[\w.-]*|pyproject\.toml|tox\.ini|justfile)$")
 RQ_FLAGS = {"-b", "--burst", "-s", "--with-scheduler", "-v", "--verbose", "-q", "--quiet", "--disable-job-desc-logging",
             "--disable-default-exception-handler", "--sentry-debug"}
-DEFAULT_QUEUE = {"celery": "celery", "rq": "default", "dramatiq": "default", "laravel": "default", "messenger": "async"}
+DEFAULT_QUEUE = {"celery": "celery", "rq": "default", "dramatiq": "default", "laravel": "default", "messenger": "async",
+                 "huey": "huey", "arq": "arq:queue", "graphile": "jobs", "agenda": "agenda", "bee": "default",
+                 "apalis": "default", "jms": "default", "bull": "default"}
 JS_EXT = (".ts", ".tsx", ".js", ".mjs", ".cjs", ".mts", ".cts")
 JSSTR = r"""(?:'([^'\\\n]*)'|"([^"\\\n]*)"|`([^`$\\]*)`)"""
+
+from .jobs_part2 import Part2  # noqa: E402  (Part2 uses Scan helpers defined below via self)
 
 CELERY_DECO = re.compile(r"^[ \t]*@((?:[\w.]+\.)?(?:task|shared_task|periodic_task))\b", re.M)
 RQ_JOB_DECO = re.compile(r"^[ \t]*@((?:django_rq\.)?job)\b", re.M)
@@ -73,9 +81,10 @@ def decorated(src: str, rx: re.Pattern):
             yield m.group(1), args, f.group(1), f.start(1)
 
 
-class Scan:
+class Scan(Part2):
     def __init__(self, project, b, sock=None):
         from .sockets import Scan as SockScan
+        self.project = project
         self.root, self.b = project.root, b
         self.s = sock or SockScan(project, b)
         self.st = defaultdict(int)
@@ -201,9 +210,9 @@ class Scan:
             return
         line = self.s.line_of(file, pos)
         self.fws.add(fw)
-        if ("s", fw, name, fn, line) in self.done:
+        if ("s", fw, name, fn, line, queue) in self.done:
             return
-        self.done.add(("s", fw, name, fn, line))
+        self.done.add(("s", fw, name, fn, line, queue))
         n = self.b.nodes.get(fn)
         test = bool(n and is_test_node(n)) or bool(TEST_FILE.search(file))
         t = self.tasks.get((fw, name)) if target is None else target
@@ -294,9 +303,13 @@ class Scan:
                 if not key:
                     continue
                 from .sockets import _args_text
-                args = _args_text(src, m.end() - 1, 2000) if m.group(2) == "apply_async" else ""
+                kind = m.group(2)
+                args = _args_text(src, m.end() - 1, 2000) if kind in ("apply_async", "s", "si", "signature") else ""
                 q, _qc = self.const(f, _kw(args, "queue")) if args else (None, None)
-                self.send("celery", key[1], f, m.start(), conf, f".{m.group(2)}()", queue=q or self.tasks[key]["queue"])
+                if not q:
+                    q = self._celery_set_queue(f, src, m.end() - 1)
+                self.send("celery", key[1], f, m.start(), conf, f".{kind}()", queue=q or self.tasks[key]["queue"])
+            self.celery_canvas(f, src)
             for m in re.finditer(r"\.(send_task|signature)\s*\(\s*" + STR, src):
                 if m.group(1) == "signature" and not re.search(r"\b(?:app|celery|current_app)\s*\.\s*$", src[max(0, m.start() - 20):m.start() + 1]):
                     continue
@@ -304,6 +317,8 @@ class Scan:
                 name = m.group(2) if m.group(2) is not None else m.group(3)
                 args = _args_text(src, src.index("(", m.start()), 2000)
                 q, _qc = self.const(f, _kw(args, "queue"))
+                if not q:
+                    q = self._celery_set_queue(f, src, src.index("(", m.start()))
                 q = q or self.route_for(name)
                 self.send("celery", name, f, m.start(), RESOLVED, m.group(1), queue=q)
 
@@ -669,9 +684,11 @@ class Scan:
 
     # -------------------------------------------------------------- Laravel queues
     def laravel(self):
-        if not any(k[0] == "laravel" for k in self.tasks):
-            return
         php = [f for f in sorted(self.s.files) if f.endswith(".php")]
+        producer = any(re.search(r"\b(?:Queue::(?:push|pushOn)|(?:::|->)dispatch\s*\(|\bdispatch\s*\(\s*new\b)", self.s.text(f))
+                       for f in php)
+        if not any(k[0] == "laravel" for k in self.tasks) and not producer:
+            return
         self.job_tasks = {}                      # the plugin dispatches to the job node or (via=job) its handle()
         for (fw, _n), t in self.tasks.items():
             if fw == "laravel" and t["job"]:
@@ -681,10 +698,21 @@ class Scan:
             if fw != "laravel":
                 continue
             src = self.s.text(t["file"])
-            m = re.search(r"(?:public|protected|private)\s+(?:\??string\s+)?\$queue\s*=\s*['\"]([\w.:-]+)['\"]|"
-                          r"\$this->(?:onQueue\(\s*|queue\s*=\s*)['\"]([\w.:-]+)['\"]|#\[\s*(?:\\?Illuminate\\Queue\\Attributes\\)?OnQueue\(\s*['\"]([\w.:-]+)", src)
+            m = re.search(r"(?:public|protected|private)\s+(?:\??string\s+)?\$queue\s*=\s*([^;]+);|"
+                          r"\$this->queue\s*=\s*([^;]+);|"
+                          r"#\[\s*(?:\\?Illuminate\\Queue\\Attributes\\)?OnQueue\(\s*([^)]+)\)", src)
+            q = None
             if m:
-                q = m.group(1) or m.group(2) or m.group(3)
+                q, _qc = self.php_queue_name(t["file"], (m.group(1) or m.group(2) or m.group(3) or "").strip())
+            if not q:
+                om = re.search(r"\$this->onQueue\s*\(", src)
+                if om:
+                    from .sockets import _args_text, split_args
+                    a = split_args(_args_text(src, om.end() - 1, 400))
+                    if a:
+                        q, _qc = self.php_queue_name(t["file"], a[0])
+                        m = om
+            if q:
                 t["queue"] = q
                 self.b.nodes[t["nid"]].attrs["queue"] = q
                 self.queue_recv("laravel", q, t["handler"], t["file"], self.s.line_of(t["file"], m.start()), RESOLVED, "job queue")
@@ -712,8 +740,14 @@ class Scan:
             src = self.s.text(f)
             if "onQueue" not in src:
                 continue
-            for m in re.finditer(r"->\s*onQueue\(\s*['\"]([\w.:-]+)['\"]", src):
+            for m in re.finditer(r"->\s*onQueue\s*\(", src):
                 if self.s.masked(f, m.start()):
+                    continue
+                from .sockets import _args_text, split_args
+                a = split_args(_args_text(src, m.end() - 1, 400))
+                q, qconf = self.php_queue_name(f, a[0]) if a else (None, None)
+                if not q:
+                    self.miss("laravel_onqueue_unresolved", f"{f}:{self.s.line_of(f, m.start())}")
                     continue
                 stmt_lo = max(src.rfind(";", 0, m.start()), src.rfind("{", 0, m.start()), src.rfind("}", 0, m.start())) + 1
                 stmt = src[stmt_lo:m.start()]
@@ -726,33 +760,55 @@ class Scan:
                     if cls in short and cls not in [x[0] for x in found]:
                         found.append((cls, stmt_lo + c.start()))   # a job, or each job of a Bus::batch / chain
                 if not found:
+                    # `$this->onQueue(...)` in the job class itself is read with the job's own queue
+                    if not re.search(r"::dispatch|Bus::|Queue::", stmt):
+                        continue
                     self.miss("laravel_onqueue_unresolved", f"{f}:{self.s.line_of(f, m.start())}")
                     continue
-                q = m.group(1)
                 for cls, at in found:
                     cands = short[cls]
                     line = self.s.line_of(f, at)
                     hit = [t for t in cands if any(j == t["job"] for ln in range(line, self.s.line_of(f, m.start()) + 1)
                                                    for j in disp.get((f, ln), ()))]
                     t = hit[0] if hit else (cands[0] if len(cands) == 1 else None)
-                    self.send_queue("laravel", q, f, at, RESOLVED if t else HEURISTIC, "->onQueue()",
+                    self.send_queue("laravel", q, f, at, (qconf or RESOLVED) if t else HEURISTIC, "->onQueue()",
                                     task=t and self.b.nodes[t["nid"]].attrs.get("task"))
                     if t:
                         self.queue_recv("laravel", q, t["handler"], f, line, HEURISTIC, "dispatched onQueue")
+        self.laravel_push()
+        self.laravel_connection()
         self.horizon()
 
     def horizon(self):
-        """config/horizon.php supervisors: `'supervisor-x' => [... 'queue' => ['a', 'b'] ...]` (defaults and
-        environments): the queues `php artisan horizon` consumes."""
+        """config/horizon.php supervisors: `'supervisor-x' => [... 'queue' => ['a', 'b'] ...]` (defaults, then
+        environments overlay): the queues `php artisan horizon` consumes."""
         f = "config/horizon.php"
         if not (self.root / f).is_file():
             return
         t = (self.root / f).read_text(encoding="utf-8", errors="replace")
-        for m in re.finditer(r"['\"]([\w.-]+)['\"]\s*=>\s*\[(?:[^\[\]]|\[[^\[\]]*\])*?['\"]queue['\"]\s*=>\s*(\[[^\]]*\]|['\"][^'\"]+['\"])", t):
-            qs = re.findall(r"['\"]([\w.:-]+)['\"]", m.group(2))
-            line = t.count("\n", 0, m.start()) + 1
+        defaults, envs = self._horizon_blocks(t)
+        effective = dict(defaults)
+        for _env, supers in envs.items():
+            for name, qs in supers.items():
+                if qs:
+                    effective[name] = qs
+                elif name not in effective:
+                    effective[name] = defaults.get(name) or []
+        if not effective:
+            for m in re.finditer(r"['\"]([\w.-]+)['\"]\s*=>\s*\[(?:[^\[\]]|\[[^\[\]]*\])*?['\"]queue['\"]\s*=>\s*(\[[^\]]*\]|['\"][^'\"]+['\"])", t):
+                qs = re.findall(r"['\"]([\w.:-]+)['\"]", m.group(2))
+                line = t.count("\n", 0, m.start()) + 1
+                for q in qs:
+                    self.consumers[("laravel", q)].append({"process": f"horizon:{m.group(1)}", "at": f"{f}:{line}"})
+                self.st["horizon_supervisors"] += 1
+            return
+        for name, qs in effective.items():
+            line = 1
+            m = re.search(rf"['\"]{re.escape(name)}['\"]", t)
+            if m:
+                line = t.count("\n", 0, m.start()) + 1
             for q in qs:
-                self.consumers[("laravel", q)].append({"process": f"horizon:{m.group(1)}", "at": f"{f}:{line}"})
+                self.consumers[("laravel", q)].append({"process": f"horizon:{name}", "at": f"{f}:{line}"})
             self.st["horizon_supervisors"] += 1
 
     # -------------------------------------------------------------- Symfony Messenger
@@ -772,7 +828,9 @@ class Scan:
         php = [f for f in sorted(self.s.files) if f.endswith(".php")]
         hfiles = [f for f in php if re.search(r"AsMessageHandler|MessageHandlerInterface|MessageSubscriberInterface", self.s.text(f))]
         routing = self.messenger_routing()
-        if not hfiles and not routing:
+        yaml_handlers = self.messenger_yaml_handlers()
+        dispatched = any("dispatch" in self.s.text(f) for f in php)
+        if not hfiles and not routing and not yaml_handlers and not dispatched:
             return
         self.uses.add("messenger")
         for f in hfiles:
@@ -808,6 +866,17 @@ class Scan:
                 n = self.b.nodes[h]
                 self.job_ep("messenger", msg, h, n.file, n.line, RESOLVED, "#[AsMessageHandler]",
                             queue=tr.group(1) if tr else None)
+        self.messenger_as_message()
+        for cls, meth, handles, f, line in yaml_handlers:
+            h = f"method:{cls}::{meth}"
+            if h not in self.b.nodes:
+                h = next((nid for nid, n in self.b.nodes.items()
+                          if n.kind == "method" and (n.fqn or "").startswith(cls) and (n.name or "").endswith(meth)), None)
+            if not h:
+                self.miss("messenger_yaml_handler_missing", f"{f}:{line} {cls}")
+                continue
+            n = self.b.nodes[h]
+            self.job_ep("messenger", handles, h, n.file, n.line, RESOLVED, "messenger.message_handler")
         for (msg, tr, f, line) in routing:
             t = self.tasks.get(("messenger", msg))
             if t:
@@ -828,9 +897,11 @@ class Scan:
                 if self.s.masked(f, m.start()):
                     continue
                 msg = self.php_fqcn(src, m.group(2) or m.group(3))
+                stamp = self._transport_stamp(src, m.start())
                 self.send("messenger", msg, f, m.start(), RESOLVED, "bus->dispatch()", queue=None)
-                for tr in routes.get(msg) or []:
-                    self.send_queue("messenger", tr, f, m.start(), RESOLVED, "messenger routing", task=msg)
+                for tr in stamp or routes.get(msg) or []:
+                    self.send_queue("messenger", tr, f, m.start(), RESOLVED,
+                                    "TransportNamesStamp" if stamp else "messenger routing", task=msg)
 
     def messenger_routing(self):
         """[(message FQCN, transport, file, line)] of `framework.messenger.routing` in config/packages/*.yaml."""
@@ -868,7 +939,10 @@ class Scan:
               ("rq", re.compile(r"\b(?:rq\s+worker|rqworker)\b([^\n]*)")),
               ("dramatiq", re.compile(r"(?:^|[\s/])dramatiq\s+([^\n]*)")),
               ("laravel", re.compile(r"\bartisan\s+queue:(?:work|listen)\b([^\n]*)")),
-              ("messenger", re.compile(r"\bmessenger:consume\b([^\n]*)")))
+              ("messenger", re.compile(r"\bmessenger:consume\b([^\n]*)")),
+              ("huey", re.compile(r"\bhuey_consumer\b([^\n]*)")),
+              ("arq", re.compile(r"\barq\s+[\w.:]+([^\n]*)")),
+              ("graphile", re.compile(r"\bgraphile-worker\b([^\n]*)")))
 
     def workers(self):
         fws = {fw for fw, _n in self.tasks} | self.fws | self.uses
@@ -973,12 +1047,23 @@ class Scan:
             self.celery()
             self.rq()
             self.dramatiq()
+            self.huey()
+            self.arq()
         if any(f.endswith(JS_EXT) for f in self.s.files):
             self.bull()
+            self.nest_producers()
+            self.graphile()
+            self.agenda()
+            self.bee()
+        if any(f.endswith(".rs") for f in self.s.files):
+            self.apalis()
+        if any(f.endswith((".java", ".kt", ".kts")) for f in self.s.files):
+            self.jms()
         self.twins()
         if any(f.endswith(".php") for f in self.s.files):
             self.laravel()
             self.messenger()
+        self.wrappers()
         if not self.tasks and not self.queues_used and not self.fws:
             return {}
         self.workers()

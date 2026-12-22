@@ -45,6 +45,10 @@ rust:
   targets: off                         # extra rust-analyzer runs: auto (default), off, or [windows, macos]
 protocols:
   external: ["kafka:audit.*"]          # <protocol>:<name glob> handled outside the analysed repos
+jobs:
+  wrappers:                            # project job-queue wrappers (#135)
+    - {call: JobRunner.enqueue, framework: rq, arg: 1}
+    - {decorator: OnJob, framework: bull, name: name, queue: queue}
 surface:
   ignore:                              # accepted `cg surface` findings; reason is required
     - {finding: unguarded, path: "app/Http/Controllers/HealthController.php", reason: public health probe}

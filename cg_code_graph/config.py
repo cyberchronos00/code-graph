@@ -26,6 +26,9 @@ Records project-specific knowledge once, for the CLI, the MCP server and the vis
     protocols:
       external: ["kafka:audit.*", "http:GET /status"]   # <protocol>:<name glob> handled outside the analysed repos
                                              # (not reported as no_receiver / no_sender by cg protocols)
+    jobs:
+      wrappers:                              # project enqueue / handler wrappers (#135)
+        - {call: JobRunner.enqueue, framework: rq, arg: 1}
     surface:
       ignore:                                # accepted risks of `cg surface` (reason is required)
         - {finding: unguarded, path: "app/Http/Controllers/HealthController.php", reason: public health probe}
@@ -62,7 +65,7 @@ SCHEMA: dict[str, set | None] = {     # top-level key -> allowed sub-keys (None:
     "plans": {"dir", "text_mention_dirs"}, "viz": {"presets"}, "generated": {"paths", "vendored", "keep", "include"},
     "platforms": {"targets", "paths", "file_suffixes", "path_conventions", "xcode_membership", "cmake_membership",
                   "processes", "compile_commands"}, "include": None, "apps": None,
-    "rust": {"targets"}, "go": {"scip"}, "protocols": {"external"}, "lossy": None, "surface": {"ignore"},
+    "rust": {"targets"}, "go": {"scip"}, "protocols": {"external"}, "jobs": {"wrappers"}, "lossy": None, "surface": {"ignore"},
     "diff_impact": {"deep_paths", "siblings", "siblings_limit", "duplicates"},
     "dbs": None, "default_db": None, "settings": None, "http_wrappers": None, "stale": None,
 }
@@ -337,6 +340,21 @@ def parse(data: Any, fname: str = ".cg.yaml") -> dict:
         if bad:
             raise ConfigError(f"{fname}: protocols.external: {bad[0]!r} is not <protocol>:<name glob> (e.g. kafka:audit.*)")
         out["protocols"] = {"external": ext}
+    jb = _section(data, "jobs", fname)
+    if jb is not None and jb.get("wrappers") is not None:
+        wr = jb["wrappers"]
+        if not isinstance(wr, list):
+            raise ConfigError(f"{fname}: jobs.wrappers: expected a list of wrapper rules")
+        cleaned = []
+        for i, e in enumerate(wr):
+            w = f"{fname}: jobs.wrappers[{i}]"
+            if not isinstance(e, dict):
+                raise ConfigError(f"{w}: expected a mapping with call or decorator")
+            if not e.get("call") and not e.get("decorator"):
+                raise ConfigError(f"{w}: need call or decorator")
+            cleaned.append({k: e[k] for k in e if k in ("call", "decorator", "framework", "arg", "name", "queue",
+                                                         "name_key", "queue_key")})
+        out["jobs"] = {"wrappers": cleaned}
     sf = _section(data, "surface", fname)
     if sf is not None and sf.get("ignore") is not None:
         out["surface"] = {"ignore": _surface_ignores(sf["ignore"], f"{fname}: surface.ignore")}
