@@ -49,6 +49,8 @@ cg describes the indexed code. It does not model what a process does at run time
 - References taken from a SCIP index are attributed to the nearest enclosing definition by source range.
 - Go is a language plugin: heuristic by default when `go` or `scip-go` is missing, exact with scip-go when both are installed (`CG_GO_SCIP=0` turns exact mode off). net/http, Gin, Echo, and Chi routes and guards, GORM / sqlc tables, Wire / fx `BOUND_TO`, cobra / cron entry points, HTTP clients, Go tests (`httptest` `TEST_HTTP`), and subprocess tests that start the project CLI (`exec.Command`, `go run ./cmd/x`) are extracted from the syntax trees ([Go](go.md)). Fiber, Beego, Buffalo, ent, Bun, and `database/sql` / sqlx beyond sqlc are not. sqlc table edges come from the query files because generated `*.sql.go` is treated as generated. Java is a language plugin ([Java](java.md)): heuristic by default, exact with scip-java when `CG_JAVA_SCIP=1` (one run shared with Kotlin). Spring facts are extracted with Kotlin from the shared JVM module.
 - A Node program name known only at run time (`${program}-${subcommand}`) is not linked; `process_runs` counts it as `dynamic_program`. `#[rstest]` and `#[test_case]` stay one test node per function.
+- C heuristic `#if` evaluation uses `-D` flags, CMake compile definitions and simple `#define`s. A macro that is absent from those sources stays unknown, and a function-like or computed `#define` is not expanded. Platform macros (`_WIN32`, `__linux__`, …) stay target-based even when a host compile database defines them.
+- TypeScript `memo` / `forwardRef` wrappers are followed when they name a local function or wrap another of those calls. A component built by an unknown helper stays a variable.
 
 ## Link, payload, and guards
 

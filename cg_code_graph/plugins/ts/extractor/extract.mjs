@@ -1164,13 +1164,50 @@ function wrappedFn(init, depth = 0) {
   }
   return null
 }
+// `memo(Impl)` / `forwardRef(Impl)` / `React.memo(...)` / `React.forwardRef(...)`: the inner component, including a
+// local function or const the call names (#225). Nested HOCs (`memo(forwardRef(Impl))`) unwrap the same way.
+function hocCallee(c) {
+  c = unwrap(c)
+  if (!c) return null
+  if (ts.isIdentifier(c) && (c.text === 'memo' || c.text === 'forwardRef')) return c.text
+  if (ts.isPropertyAccessExpression(c) && ts.isIdentifier(unwrap(c.expression)) && unwrap(c.expression).text === 'React'
+      && (c.name.text === 'memo' || c.name.text === 'forwardRef')) return c.getText()
+  return null
+}
+function localFn(sf, name) {
+  if (!sf || !name) return null
+  for (const st of sf.statements) {
+    if (ts.isFunctionDeclaration(st) && st.name && st.name.text === name) return st
+    const vars = ts.isVariableStatement(st) ? st.declarationList.declarations : []
+    for (const d of vars) {
+      if (!ts.isIdentifier(d.name) || d.name.text !== name || !d.initializer) continue
+      const u = unwrap(d.initializer)
+      if (isFn(u)) return u
+      const inner = hocBody(u, sf, 1)
+      if (inner) return inner
+    }
+  }
+  return null
+}
+function hocBody(init, sf, depth = 0) {
+  init = unwrap(init)
+  if (!init || depth > 4) return null
+  if (isFn(init) || ts.isFunctionDeclaration(init)) return init
+  if (ts.isIdentifier(init)) return localFn(sf, init.text)
+  if (!ts.isCallExpression(init) || !hocCallee(init.expression)) return wrappedFn(init, depth)
+  for (const a of init.arguments) {
+    const w = hocBody(a, sf, depth + 1)
+    if (w) return w
+  }
+  return null
+}
 // `const f = debounce(() => ..)` / `useCallback(..)` / `React.memo(..)`: the variable holds the wrapped function, so
 // it is named after the variable. `const server = http.createServer((req, res) => ..)` passes a callback and holds
 // an object (#138): a known non-callable type, or with no type a method call on an object (other than lodash /
 // React / styled / test-mock namespaces and `Object.assign`), is not a wrapper.
 const WRAP_NS = /^(?:_|lodash|React|R|Ramda|fp|util|utils|Vue|vi|vitest|jest|sinon|styled)$/   // `vi.fn(impl)` mocks impl
 function wrapperOf(init, decl) {
-  const f = wrappedFn(init)
+  const f = wrappedFn(init) || hocBody(init, decl.getSourceFile())
   if (!f) return null
   let t = null
   try { t = checker.getTypeAtLocation(decl.name) } catch { t = null }
@@ -1638,15 +1675,34 @@ for (const sf of sourceFiles) {
       if (f) { name = node.name.text; kind = 'method'; body = f }
     } else if (ts.isExportAssignment(node) && !qual) {
       const ex = unwrap(node.expression)
-      const f = isFn(ex) ? ex : wrappedFn(ex)
-      if (f) { name = 'default'; kind = 'function'; body = f }
+      const hoc = hocBody(ex, node.getSourceFile())
+      const f = isFn(ex) ? ex : (wrappedFn(ex) || hoc)
+      if (hoc && f && declId.has(f) && !isFn(ex) && !wrappedFn(ex)) {
+        // `function Button(); export default memo(Button)`: the existing function is the exported component
+        const id = declId.get(f)
+        const n = nodes.find(x => x.id === id)
+        if (n) {
+          n.attrs = { ...(n.attrs || {}), exported: true }
+          const w = unwrap(ex)
+          if (w && ts.isCallExpression(w)) n.attrs.wrapped_by = unwrap(w.expression).getText().slice(0, 60)
+          declId.set(node, id)
+          ts.forEachChild(node, c => visit(c, '', parentId))
+          return
+        }
+      }
+      if (f) {
+        // `export default memo(Button)` keeps the inner name so a sibling `export default function Button` pairs
+        name = (hoc && f.name && ts.isIdentifier(f.name)) ? f.name.text : 'default'
+        kind = 'function'; body = f; wrapped = hoc || wrapped
+      }
       else if (ts.isObjectLiteralExpression(ex)) { ts.forEachChild(ex, c => visit(c, '', parentId, true)); return }
     } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && !qual && ts.isExpressionStatement(node.parent)) {
       // CommonJS: module.exports = fn | {..}; exports.x = fn; module.exports.x = fn
       const l = unwrap(node.left), rgt = unwrap(node.right)
-      const f = isFn(rgt) ? rgt : wrappedFn(rgt)
+      const hoc = hocBody(rgt, node.getSourceFile())
+      const f = isFn(rgt) ? rgt : (wrappedFn(rgt) || hoc)
       if (isModuleExports(l)) {
-        if (f) { name = f.name ? f.name.text : 'default'; kind = 'function'; body = f }
+        if (f) { name = f.name ? f.name.text : 'default'; kind = 'function'; body = f; wrapped = hoc || wrapped }
         else if (ts.isObjectLiteralExpression(rgt)) { ts.forEachChild(rgt, c => visit(c, '', parentId, true)); return }
       } else if (ts.isPropertyAccessExpression(l) && (unwrap(l.expression).getText() === 'exports' || isModuleExports(l.expression)) && f) {
         name = l.name.text; kind = 'function'; body = f

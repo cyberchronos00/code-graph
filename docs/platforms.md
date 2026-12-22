@@ -57,7 +57,7 @@ version (`attrs.available`, [Swift](swift.md)), not a target filter.
 | language | conditions | variants |
 |---|---|---|
 | Rust | `#[cfg]`, `if cfg!`, `target_os` / `target_family` / `unix` / `windows` / arch / env / vendor | one function per `cfg` (`config_dir` and `config_dir@9`) |
-| C / C++ | `#if` on `_WIN32`, `__APPLE__` + `TARGET_OS_IPHONE`, `__linux__`, `__ANDROID__`, `__EMSCRIPTEN__`; dirs `win/` `unix/` `linux/`; names `*_win.c` | one function per branch or per platform file |
+| C / C++ | `#if` on `_WIN32`, `__APPLE__` + `TARGET_OS_IPHONE`, `__linux__`, `__ANDROID__`, `__EMSCRIPTEN__`; `-D` / CMake / `#define` macros in heuristic mode; dirs `win/` `unix/` `linux/`; names `*_win.c` | one function per branch or per platform file |
 | Dart | `Platform.isIOS`, `kIsWeb`, `TargetPlatform`, `switch` / `?:` | `import 'stub.dart' if (dart.library.io) 'io.dart'` |
 | TS / JS | `Platform.OS`, `Platform.select`, `process.platform`, `os.platform()` | `.ios.ts` / `.android.ts` / `.native.ts` / `.web.ts` (`moduleSuffixes`) |
 | Swift | `#if os(iOS)`, `canImport`, `targetEnvironment(macCatalyst)`, `@available(*, unavailable)` | one type or method per `#if` branch (`class:Toolbar`, `class:Toolbar@7`) |
@@ -74,6 +74,19 @@ option or version check is unknown, a file also listed unconditionally is built 
 projects build it there too (`__linux__` is defined on Android). `__PASE__` (IBM i) and
 `__illumos__` count as other operating systems. `platforms.cmake_membership: false` turns the
 CMake reading off.
+
+Heuristic C / C++ also reads `-DNAME` / `-DNAME=VAL` from `compile_commands.json`,
+`add_definitions` / `target_compile_definitions` in CMake, and simple object-like `#define`s in
+the file and its included headers. Those values decide `#if` / `#ifdef` / `#ifndef` for
+non-platform macros (`HAVE_TICKS`, `FOO`). Platform macros stay target-based, so a Linux
+compile database does not drop the `_WIN32` branch. A missing `-DFOO` leaves `FOO` unknown.
+A function whose braces sit inside macros (`BEGIN` / `END`) keeps its signature and the calls
+in that span (`attrs.recovered: head`).
+
+A BSD-only file (`src/unix/netbsd.c` listed only under `CMAKE_SYSTEM_NAME MATCHES "NetBSD"`)
+is built for no known target. A call from shared code under `#if defined(__NetBSD__)` (or
+FreeBSD / OpenBSD) is tagged with that empty platform set, so it is not reported missing on
+Linux or Android.
 
 Swift platform files: a file named `Foo+iOS.swift`, `Foo.macOS.swift` or `Foo_watchOS.swift`, or one in a
 `iOS/` / `macOS/` / `watchOS/` / `tvOS/` / `visionOS/` folder, is built for that platform, unknown on the
@@ -138,15 +151,23 @@ do not list them, with or without `--platform`. Symbols declared there keep thei
 `attrs.dead_branch` and `platforms: []`. Each region lists its file and lines, the conditions
 that contradict (innermost first, with the targets each holds on), the symbols and the left-out
 references; `cg index` counts them as `dead_branch_regions` / `dead_branch_references`.
+A file's build membership (CMake list or compile database) that contradicts an `#if` inside
+it is a dead branch too: a Linux-only file containing `#ifdef _WIN32`, or `-DFOO=0` against
+`#if FOO`.
 Not dead branches: a condition no known target meets by itself (`#ifdef __NetBSD__`, an
 `aix.c` file, `targetEnvironment(macCatalyst)` without a Catalyst build), C conditions that also
 select Cygwin / MSYS / MinGW or another OS, and a `win/` / `unix/` directory guess against an
 `#ifdef` in the file.
 
-Not findings: an import that spells `./Cam.ios` (that file is used on every target the importer
-builds for); a test file named `release.web.test.ts`; a Swift call that uses an SDK initializer
+Not findings: an import that spells `./Cam.ios` (tagged with that file's platform, so it is
+not a use of the unsuffixed group on every target); a test file named `release.web.test.ts`
+or a test that imports `./index.web`; a Swift call that uses an SDK initializer
 where the project's `extension` is not built; C functions of the same name in separate `main()`
 programs; a reference to code built for no declared target (`sunos.c`, counted, not listed).
+
+React Native platform files that export `memo(Impl)`, `forwardRef(...)`, `React.memo(...)` or
+`React.forwardRef(...)` count as definitions of that variant's component, including when the
+call names a local function. A sibling that exports the same name is not an API-surface gap.
 
 Test code whose platforms are only the project default (no `#if`, no Xcode membership) is
 listed under FROM TEST CODE WHOSE PLATFORMS ARE THE PROJECT DEFAULT. A test narrowed by `#if` or

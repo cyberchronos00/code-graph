@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections import defaultdict
 from pathlib import Path
 
 from . import presets
@@ -320,3 +321,146 @@ def compile_db_membership(root: Path, dbs: dict[str, str], files: set[str]) -> d
             on = [p for p in KNOWN if vals[p]]
             out[f] = {"values": vals, "text": f"compile_commands ({', '.join(on) or 'no listed target'})"}
     return out
+
+
+_D_FLAG = re.compile(r"^-D(.+)$")
+_SIMPLE_MACRO = re.compile(r"^[A-Za-z_]\w*$")
+
+
+def parse_d_flag(raw: str) -> tuple[str, str] | None:
+    """`-DNAME` / `-DNAME=VAL` / `NAME=VAL` -> (name, value). `-DNAME` is defined as `1`."""
+    s = (raw or "").strip()
+    m = _D_FLAG.match(s)
+    if m:
+        s = m.group(1)
+    if not s:
+        return None
+    if "=" in s:
+        name, val = s.split("=", 1)
+        val = val.strip().strip('"').strip("'")
+    else:
+        name, val = s, "1"
+    name = name.strip()
+    if not _SIMPLE_MACRO.match(name):
+        return None
+    return name, val or "1"
+
+
+def _compdb_defines(path: Path, root: Path) -> dict[str, dict[str, str]]:
+    try:
+        entries = __import__("json").loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    for e in entries if isinstance(entries, list) else ():
+        if not isinstance(e, dict) or not e.get("file"):
+            continue
+        d = Path(e.get("directory") or root)
+        f = Path(e["file"])
+        f = (d / f) if not f.is_absolute() else f
+        try:
+            rel = Path(os.path.normpath(f)).resolve().relative_to(root).as_posix()
+        except (ValueError, OSError):
+            continue
+        args = e.get("arguments") or __import__("shlex").split(e.get("command") or "")
+        defs = out.setdefault(rel, {})
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "-D" and i + 1 < len(args):
+                got = parse_d_flag(args[i + 1])
+                i += 2
+            elif a.startswith("-D") and a != "-D":
+                got = parse_d_flag(a)
+                i += 1
+            else:
+                i += 1
+                continue
+            if got:
+                defs[got[0]] = got[1]
+    return out
+
+
+def compile_db_defines(root: Path) -> dict[str, dict[str, str]]:
+    """Per-file `-D` macros from a compile database at the project root or a `build*` directory."""
+    root = Path(root).resolve()
+    cands = [root / "compile_commands.json"]
+    if root.is_dir():
+        for d in sorted(root.iterdir()):
+            if d.is_dir() and (d.name.startswith(("build", "cmake-build", "out")) or d.name in ("builddir", "_build")):
+                cands.append(d / "compile_commands.json")
+                cands += sorted(d.glob("*/compile_commands.json"))
+    for p in cands:
+        if p.exists():
+            return _compdb_defines(p, root)
+    return {}
+
+
+def cmake_defines(root: Path, files: set[str]) -> dict[str, dict[str, str]]:
+    """`add_definitions` / `target_compile_definitions` from CMakeLists.txt, mapped onto the indexed sources."""
+    from . import presets
+    root = Path(root)
+    skip = presets.skip_dirs("common")
+    global_defs: dict[str, dict[str, str]] = {}     # cmake dir -> macros
+    target_defs: dict[str, dict[str, str]] = defaultdict(dict)
+    target_srcs: dict[str, set[str]] = defaultdict(set)
+    for d, dirs, names in os.walk(root):
+        dirs[:] = [x for x in dirs if x not in skip and not x.startswith(".")]
+        if "CMakeLists.txt" not in names and not any(n.endswith(".cmake") for n in names):
+            continue
+        for name in sorted(n for n in names if n == "CMakeLists.txt" or n.endswith(".cmake")):
+            path = Path(d) / name
+            try:
+                text = _strip_comments(path.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                continue
+            base = Path(d).relative_to(root).as_posix()
+            body = 0
+            dir_defs = global_defs.setdefault(base, {})
+            for cmd, args, _line in _commands(text):
+                if cmd in ("function", "macro"):
+                    body += 1
+                    continue
+                if cmd in ("endfunction", "endmacro"):
+                    body = max(0, body - 1)
+                    continue
+                if body:
+                    continue
+                toks = _tokens(args)
+                if cmd == "add_definitions":
+                    for tok in toks:
+                        got = parse_d_flag(tok)
+                        if got:
+                            dir_defs[got[0]] = got[1]
+                elif cmd == "target_compile_definitions" and toks:
+                    tgt = toks[0]
+                    for tok in toks[1:]:
+                        if tok in ("PRIVATE", "PUBLIC", "INTERFACE"):
+                            continue
+                        got = parse_d_flag(tok if tok.startswith("-D") else f"-D{tok}")
+                        if got:
+                            target_defs[tgt][got[0]] = got[1]
+                elif cmd in ("add_library", "add_executable", "target_sources") and toks:
+                    tgt = toks[0]
+                    start = 1
+                    if cmd == "target_sources":
+                        start = 1
+                    for tok in toks[start:]:
+                        if tok in ("STATIC", "SHARED", "MODULE", "OBJECT", "EXCLUDE_FROM_ALL", "PRIVATE", "PUBLIC",
+                                   "INTERFACE", "WIN32", "MACOSX_BUNDLE"):
+                            continue
+                        tok = re.sub(r"^\$\{(?:CMAKE_CURRENT_SOURCE_DIR|CMAKE_CURRENT_LIST_DIR)\}/", "", tok)
+                        if "$" in tok or not SRC.search(tok) or tok.startswith("/"):
+                            continue
+                        rel = os.path.normpath(os.path.join(base, tok)).replace(os.sep, "/") if base != "." else os.path.normpath(tok).replace(os.sep, "/")
+                        if rel in files:
+                            target_srcs[tgt].add(rel)
+    out: dict[str, dict[str, str]] = {f: {} for f in files}
+    for f in files:
+        for d, macros in global_defs.items():
+            if d == "." or f == d or f.startswith(d + "/"):
+                out[f].update(macros)
+        for tgt, srcs in target_srcs.items():
+            if f in srcs:
+                out[f].update(target_defs.get(tgt) or {})
+    return {f: m for f, m in out.items() if m}
