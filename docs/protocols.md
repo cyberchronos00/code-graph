@@ -124,6 +124,8 @@ of calls, and its middleware.
 | verified | Stripe `constructEvent`, svix `verify`, GitHub `verify`, Twilio `validateRequest`, Shopify `webhooks.validate`, or an HMAC plus a constant-time compare (or a provider signature header), or a route middleware that verifies (see below) |
 | unverified | the handler reads `Stripe-Signature`, `X-Hub-Signature-256`, `svix-signature`, … and nothing above checks it |
 
+The same HMAC detector (`createHmac`, `hash_hmac`, `crypto.subtle.sign`, …) marks a service guard `checks.scheme: hmac` when the guard, or a helper one call down, computes a signature and compares it with a request header. `cg link` then reports `missing_header` (low) when a matched client call does not send a header that guard lists. Canonical string equality is out of scope: only the scheme and the header names are compared. See [TypeScript frameworks](ts-frameworks.md#elysia).
+
 A verifying middleware marks the route verified. `how` names the middleware and `check` points at the verifying call (the route line when only the name is known). Signs of one:
 
 - an alias such as `verify.<provider>.signature` or `verify-<provider>-webhook` (`.` and `-` read as `_`);

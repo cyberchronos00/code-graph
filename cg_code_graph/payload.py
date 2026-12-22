@@ -12,7 +12,7 @@ Inputs (all from the graphs, no execution):
 
 Issue kinds: trailing_slash, request_missing_required, request_unknown_field, request_case_mismatch,
 request_type, request_nullability, request_body_missing, response_missing_key, response_case_mismatch,
-response_type, response_nullability, response_enum_values, status_code. Severity: high (likely runtime
+response_type, response_nullability, response_enum_values, status_code, missing_header. Severity: high (likely runtime
 failure), medium, low, info. Every issue carries file:line on both sides when known.
 """
 from __future__ import annotations
@@ -191,6 +191,7 @@ class Checker:
         issues += self.check_request(ra, call, add)
         issues_resp = self.check_response(ra, call, add)
         issues += issues_resp
+        issues += self.check_headers(ra, call, add)
         # status codes
         statuses = {s.get("status") for s in (ra.get("response") or {}).get("shapes") or []} | \
                    {s.get("status") for s in (ra.get("response") or {}).get("schemas") or []}
@@ -200,6 +201,22 @@ class Checker:
                 add("status_code", "high", f"client treats status {sc['op']} 200 as {'success' if sc['op'] == '==' else 'failure'}, "
                     f"server success responses use {sorted(ok)}", client_check=self.at("fe", sc.get("file"), sc.get("line")))
         return issues
+
+    def check_headers(self, ra: dict, call: dict, add) -> list[dict]:
+        """A matched call whose route guard requires headers the client never sends (#189)."""
+        from .guard_checks import required_headers, sent_headers
+        need = required_headers(ra)
+        sent = sent_headers(call)
+        if not need or sent is None:
+            return []
+        missing = [h for h in need if h.lower() not in sent]
+        if not missing:
+            return []
+        add("missing_header", "low",
+            "route guard requires header" + ("s" if len(missing) != 1 else "") + " "
+            + ", ".join(missing) + " that the client does not send",
+            headers=missing)
+        return []
 
     def _call_pos(self, call) -> tuple:
         """file, line from a link call (`repo/file:line`) or a single-graph call (`file:line`)."""

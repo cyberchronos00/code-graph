@@ -25,6 +25,7 @@ from ...core.plugin import FrameworkPlugin, GraphBuilder, Project
 from ..tsweb.common import (TEST_SKIP_RE, add_route, express_path, finish, fw_facts, has_server_framework, join_path,
                             last_name, merge_extractor_cfg, obj, ref_nodes, register, sval, svals)
 from .path_filter import filter_applies, parse_path_filter
+from ...guard_checks import scan_js_guard
 
 VERBS = {"get": "GET", "post": "POST", "put": "PUT", "patch": "PATCH", "delete": "DELETE", "del": "DELETE", "head": "HEAD",
          "options": "OPTIONS", "all": "ANY", "any": "ANY", "ws": "WS"}   # ws: express-ws `app.ws(path, h)`, Elysia
@@ -42,11 +43,6 @@ ELYSIA_PASS = {"model", "decorate", "state", "derive", "resolve", "macro", "onEr
                "guard", "as", "group", "trace", "error", "headers", "onStart", "onStop", "use", "get", "post",
                "put", "patch", "delete", "all", "head", "options", "ws", "route"}
 ELYSIA_HOOKS = {"onRequest", "onBeforeHandle", "guard", "as"}
-_AUTH_RE = re.compile(
-    r"set\.status\s*=\s*(40[13])\b"
-    r"|\berror\(\s*(40[13])\b"
-    r"|\bstatus\(\s*(40[13])\b"
-    r"|\bthrow\b[^\n;]{0,160}\b(401|403|Unauthorized|Forbidden|AuthError)\b")
 _SCOPE_RANK = {"local": 0, "scoped": 1, "global": 2}
 
 
@@ -307,22 +303,39 @@ class ExpressPlugin(FrameworkPlugin):
         return (None, d.get("expr") or "?", "heuristic")
 
     def _mw_desc(self, d, file, line):
-        """mw_of plus a path filter when the function returns early on a path check."""
+        """mw_of plus guard checks and a path filter when the function returns early on a path check."""
         mw = self.mw_of(d)
         filt = self._path_filter(d, file, line)
-        if not filt:
+        checks = self._guard_checks(d, file, line)
+        extra = {}
+        if checks:
+            extra["checks"] = checks
+        if filt:
+            extra["path_filter"] = filt
+        if not extra:
             return mw
-        return (mw[0], mw[1], mw[2], {"path_filter": filt})
+        return (mw[0], mw[1], mw[2], extra)
 
-    def _src_of_fn(self, fn, file, line) -> tuple[str, str]:
+    def _fn_loc(self, fn, file, line) -> tuple[str, int]:
         src_file, src_line = file, line
         if isinstance(fn, dict):
+            node = fn.get("node") or fn.get("fn")
+            if node and getattr(self, "b", None) is not None and self.b.has(node):
+                n = self.b.nodes[node]
+                if n.file:
+                    return n.file, n.line or line
             if fn.get("key"):
                 inst = self.I.get(fn["key"]) or {}
                 if inst.get("file"):
                     src_file, src_line = inst["file"], inst.get("line") or line
             elif fn.get("line"):
                 src_line = fn["line"]
+                if fn.get("file"):
+                    src_file = fn["file"]
+        return src_file, src_line
+
+    def _src_of_fn(self, fn, file, line) -> tuple[str, str]:
+        src_file, src_line = self._fn_loc(fn, file, line)
         body = self._read_span(src_file, src_line)
         file_src = ""
         if src_file:
@@ -331,6 +344,12 @@ class ExpressPlugin(FrameworkPlugin):
             except OSError:
                 file_src = ""
         return body, file_src
+
+    def _guard_checks(self, fn, file, line) -> dict | None:
+        src_file, src_line = self._fn_loc(fn, file, line)
+        if not src_file or not src_line:
+            return None
+        return scan_js_guard(self.root, src_file, src_line)
 
     def _path_filter(self, fn, file, line):
         body, file_src = self._src_of_fn(fn, file, line)
@@ -845,21 +864,8 @@ class ExpressPlugin(FrameworkPlugin):
         return s
 
     def _rejects_auth(self, fn, file, line) -> list[int]:
-        src_file, src_line = file, line
-        if isinstance(fn, dict):
-            if fn.get("key"):
-                inst = self.I.get(fn["key"]) or {}
-                if inst.get("file"):
-                    src_file, src_line = inst["file"], inst.get("line") or line
-            elif fn.get("line"):
-                src_line = fn["line"]
-        found = []
-        for m in _AUTH_RE.finditer(self._read_span(src_file, src_line)):
-            tok = next((g for g in m.groups() if g), "")
-            code = 403 if tok in ("403", "Forbidden") else 401 if tok in ("401", "Unauthorized", "AuthError") else None
-            if code and code not in found:
-                found.append(code)
-        return found
+        checks = self._guard_checks(fn, file, line) or {}
+        return [c for c in (checks.get("rejects") or []) if c in (401, 403)]
 
     def _hook_label(self, fn, owner) -> str:
         if isinstance(fn, dict):
@@ -876,8 +882,7 @@ class ExpressPlugin(FrameworkPlugin):
                 continue
             label = f"{self._hook_label(f, owner)} ({kind})"
             node, _name, conf = self.mw_of(f)
-            codes = self._rejects_auth(f, file, line)
-            checks = {"effect": "rejects", "rejects": codes} if codes else None
+            checks = self._guard_checks(f, file, line)
             filt = self._path_filter(f, file, line)
             extra = {}
             if checks:

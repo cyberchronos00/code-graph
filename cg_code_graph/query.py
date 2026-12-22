@@ -2775,7 +2775,8 @@ def api_calls(st: GraphStore, flt: str = "all") -> list[dict]:
                                 "url": a.get("url"), "via_helper": a.get("via_helper"), "body_keys": a.get("body_keys"),
                                 "query_keys": a.get("query_keys"), "response_keys": a.get("response_keys"),
                                 "tls_verify": a.get("tls_verify"),
-                                "url_from_input": a.get("url_from_input")})
+                                "url_from_input": a.get("url_from_input"),
+                                "headers": a.get("headers")})
     live_kinds = defaultdict(list)
     for r in st.q("SELECT node_id, entry_kind FROM node_entry WHERE entry_kind != 'test'"):
         live_kinds[r["node_id"]].append(r["entry_kind"])
@@ -2922,6 +2923,10 @@ def render_api_calls(rows: list[dict], max_calls=4) -> str:
             rk = _response_key_names(c.get("response_keys"))
             if rk:
                 out.append(f"      response keys: {', '.join(rk)}")
+            from .guard_checks import format_client_headers
+            hh = format_client_headers(c.get("headers"))
+            if hh:
+                out.append(f"      headers: {hh}")
         if len(r["calls"]) > max_calls:
             out.append(f"   <- ... {len(r['calls']) - max_calls} more")
     return "\n".join(out)

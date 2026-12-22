@@ -998,8 +998,10 @@ class LaravelPlugin(FrameworkPlugin):
     # ------------------------------------------------------------------ contribute
     def contribute(self, project: Project, builder: GraphBuilder, prog: PhpProgram) -> dict:
         b = builder
+        self.root = project.root
         self._models_out()
         self._routes_out()
+        self._guard_checks_out()
         self._commands_out()
         self._schedules_out()
         self._jobs_listeners_admin_out()
@@ -1041,6 +1043,55 @@ class LaravelPlugin(FrameworkPlugin):
         for fn_id, cids in self.registered.items():
             for cid in cids:
                 b.add_edge(fn_id, cid, "REGISTERS_CONNECTION", None, None, RESOLVED)
+
+    def _guard_checks_out(self):
+        """Attach reject statuses, headers and HMAC scheme to resolved Laravel middleware (#189)."""
+        from ...guard_checks import php_this_helpers, scan_php_guard
+        aliases = self._middleware_aliases()
+        root = getattr(self, "root", None) or getattr(self.prog, "root", None)
+        if root is None:
+            return
+        for n in list(self.b.nodes.values()):
+            if n.kind != "route":
+                continue
+            mws = n.attrs.get("middleware")
+            if not mws:
+                continue
+            out = []
+            changed = False
+            for mw in mws:
+                name = mw if isinstance(mw, str) else (mw.get("name") if isinstance(mw, dict) else None)
+                if not name:
+                    out.append(mw)
+                    continue
+                alias = name.split(":")[0]
+                cls = aliases.get(alias) or (name if self.prog.cls(name) else None)
+                checks = None
+                if cls and self.prog.cls(cls):
+                    handle = self.prog.find_method(cls, "handle")
+                    if handle:
+                        body = ""
+                        try:
+                            src = (root / handle.file).read_text(encoding="utf-8", errors="replace")
+                            lines = src.splitlines()
+                            body = "\n".join(lines[max(0, handle.line - 1):handle.end_line or handle.line + 80])
+                        except OSError:
+                            body = ""
+                        helpers = []
+                        for hname in php_this_helpers(body):
+                            helper = self.prog.find_method(cls, hname)
+                            if helper:
+                                helpers.append((helper.file, helper.line, helper.end_line))
+                        checks = scan_php_guard(root, handle.file, handle.line, handle.end_line, helpers)
+                if checks:
+                    item = dict(mw) if isinstance(mw, dict) else {"name": name}
+                    item["checks"] = checks
+                    out.append(item)
+                    changed = True
+                else:
+                    out.append(mw)
+            if changed:
+                n.attrs["middleware"] = out
 
     def _middleware_aliases(self):
         aliases = {}

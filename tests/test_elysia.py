@@ -63,7 +63,9 @@ def test_bookstore_payments_routes_and_coverage():
     }
     # onRequest is copied onto every ancestor, so the root route is guarded too
     assert names(r["route:GET /"]) == ["signed-requests (onRequest)"]
-    assert r["route:GET /"]["middleware"][0]["checks"]["rejects"] == [401]
+    assert r["route:GET /"]["middleware"][0]["checks"]["rejects"] == [401, 503]
+    assert r["route:GET /"]["middleware"][0]["checks"]["headers"] == ["X-Book-Signature", "X-Book-Timestamp"]
+    assert r["route:GET /"]["middleware"][0]["checks"]["scheme"] == "hmac"
     for rid in ("route:POST /payments", "route:GET /payments/{id}", "route:POST /payments/{id}/cancel"):
         assert names(r[rid]) == ["signed-requests (onRequest)"], rid
         mw = r[rid]["middleware"][0]
