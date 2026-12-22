@@ -4,6 +4,8 @@
 
 A **plan** is an agreed scope in `<plans-dir>/<name>.yaml`. Loading or checking it never writes the graph DB. The same plan and the same code always produce the same report. Example: `examples/plans/preorders.yaml` (incomplete on purpose, so `plan check` has something to find).
 
+Without `--plans-dir` or `plans.dir` in `.cg.yaml`, cg looks in `plans/` under the indexed project root (each repo of a combined graph). The installed package directory is never searched. A missing plan names the folder(s) it looked in. If the name has no `.yaml` / `.yml` suffix and resolves as a graph symbol, the error says so and points at impact.
+
 ## File
 
 `cg plan validate` reports unknown keys and wrong shapes. `plan_version` is `1`. Specs match the rest of cg (exact id, `Class::method`, `table:<t>`, `route:<METHOD> <uri>`, …). In a plan, a class spec is the class node, and `Class::method` must resolve to one method.

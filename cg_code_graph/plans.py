@@ -15,6 +15,7 @@ import hashlib
 import json
 import re
 from collections import defaultdict
+from collections.abc import Sequence
 from pathlib import Path
 
 from . import presets
@@ -55,26 +56,93 @@ class PlanError(ValueError):
     pass
 
 
-def plans_dir(root: str | Path | None = None) -> Path:
-    return Path(root) if root else Path(__file__).resolve().parents[1] / "plans"
+PlansRoot = str | Path | Sequence[str | Path] | None
 
 
-def resolve_plans_dir(flag: str | None, db: str | None = None) -> str | None:
-    """--plans-dir, else plans.dir of the .cg.yaml recorded in the graph at `db`, else None (the default plans/)."""
+def plans_dirs(root: PlansRoot = None) -> list[Path]:
+    """Directories that hold plan YAML. `root` is one folder, several folders (combined graph), or None.
+
+    None means `plans/` under the current working directory. The installed package / site-packages is never used.
+    """
+    if root is None:
+        return [Path.cwd() / "plans"]
+    if isinstance(root, (str, Path)):
+        return [Path(root)]
+    return [Path(p) for p in root]
+
+
+def plans_dir(root: PlansRoot = None) -> Path:
+    """First plans directory (single-repo default). Prefer `plans_dirs` when a combined graph may list several."""
+    return plans_dirs(root)[0]
+
+
+def format_plans_dirs(root: PlansRoot = None) -> str:
+    return ", ".join(str(p) for p in plans_dirs(root))
+
+
+def default_plans_dirs(st) -> list[Path]:
+    """`plans.dir` of each indexed repo's `.cg.yaml`, else that repo root's `plans/` (from graph meta)."""
+    from .config import graph_configs, resolve_path
+    out, seen = [], set()
+    for _, cfg, root in graph_configs(st):
+        if not root:
+            continue
+        d = (cfg.get("plans") or {}).get("dir")
+        p = resolve_path(root, d) if d is not None else Path(root) / "plans"
+        key = str(p)
+        if key not in seen:
+            seen.add(key)
+            out.append(p)
+    return out
+
+
+def resolve_plans_dir(flag: str | None, db: str | None = None) -> str | list[str] | None:
+    """--plans-dir, else plans.dir of the .cg.yaml recorded in the graph at `db`, else `plans/` in the indexed
+    project root (each repo of a combined graph). Never the installed package directory."""
     if flag:
         return flag
     if db and Path(db).is_file():
-        from .config import configured_plans_dir
         from .core.store import GraphStore
         g = GraphStore(db)
         try:
-            d = configured_plans_dir(g)
+            dirs = default_plans_dirs(g)
         except Exception:  # noqa: BLE001  (not a graph yet)
-            d = None
+            dirs = []
         finally:
             g.db.close()
-        return str(d) if d else None
+        if not dirs:
+            return None
+        if len(dirs) == 1:
+            return str(dirs[0])
+        return [str(d) for d in dirs]
     return None
+
+
+def looks_like_plan_file(name: str) -> bool:
+    return Path(name).suffix.lower() in {".yaml", ".yml"}
+
+
+def resolves_as_symbol(st, spec: str) -> bool:
+    """True when `spec` has no plan-file suffix and names at least one node in the graph."""
+    if not spec or looks_like_plan_file(spec):
+        return False
+    from .query import resolve_targets
+    try:
+        return bool(resolve_targets(st, spec))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def plan_symbol_hint(st, name: str) -> str | None:
+    if st is None or not resolves_as_symbol(st, name):
+        return None
+    return f"`{name}` is a symbol, not a plan; switch mode to impact"
+
+
+def path_symbol_hint(st, specs: list[str]) -> str | None:
+    if len(specs) != 1 or st is None or not resolves_as_symbol(st, specs[0]):
+        return None
+    return "path takes `src, dst`. To see one symbol, use impact"
 
 
 def mention_dirs(st, repo: str | None) -> tuple[str, ...]:
@@ -88,19 +156,27 @@ def mention_dirs(st, repo: str | None) -> tuple[str, ...]:
     return TEXT_MENTION_DIRS
 
 
-def find_plan(name_or_path: str, root: str | Path | None = None) -> Path:
+def find_plan(name_or_path: str, root: PlansRoot = None) -> Path:
     p = Path(name_or_path)
     if p.suffix in (".yaml", ".yml") and p.is_file():
         return p
-    for cand in (plans_dir(root) / f"{name_or_path}.yaml", plans_dir(root) / f"{name_or_path}.yml"):
-        if cand.is_file():
-            return cand
-    raise PlanError(f"plan not found: {name_or_path} (looked in {plans_dir(root)})")
+    dirs = plans_dirs(root)
+    for d in dirs:
+        for cand in (d / f"{name_or_path}.yaml", d / f"{name_or_path}.yml"):
+            if cand.is_file():
+                return cand
+    raise PlanError(f"plan not found: {name_or_path} (looked in {format_plans_dirs(root)})")
 
 
-def list_plans(root: str | Path | None = None) -> list[dict]:
-    out = []
-    for p in sorted(plans_dir(root).glob("*.y*ml")):
+def list_plans(root: PlansRoot = None) -> list[dict]:
+    out, seen = [], set()
+    files = []
+    for d in plans_dirs(root):
+        files.extend(sorted(d.glob("*.y*ml")))
+    for p in files:
+        if p in seen:
+            continue
+        seen.add(p)
         try:
             d = _yaml(p)
             if "snapshot_version" in d and "plan_version" not in d:
@@ -200,7 +276,7 @@ def validate_schema(d: dict) -> list[str]:
     return errs
 
 
-def load_plan(name_or_path: str, root: str | Path | None = None) -> dict:
+def load_plan(name_or_path: str, root: PlansRoot = None) -> dict:
     p = find_plan(name_or_path, root)
     d = _yaml(p)
     d["_file"] = str(p)
@@ -765,20 +841,23 @@ def _check_clients(cx: Ctx, refs: list[dict], col: Collector, res: dict):
                               + (f"; sends {', '.join(c.get('sends') or [])}" if c.get("sends") else ""), [ev], "missing", anchor=hit[0]))
 
 
-def snapshot_clients(st, route_ids, root: str | Path | None = None) -> list[dict]:
+def snapshot_clients(st, route_ids, root: PlansRoot = None) -> list[dict]:
     """External client call sites (read-only snapshot files next to the plans: `snapshot_version` + `calls`) that match
     any of route_ids. Used by impact, so callers in apps that are not indexed show up without a plan."""
     from .link import match_endpoint
     want = set(route_ids)
     if not want:
         return []
-    d = plans_dir(root)
-    if not d.is_dir():
+    dirs = [d for d in plans_dirs(root) if d.is_dir()]
+    if not dirs:
         return []
     combined = bool(st.meta().get("repos"))
     routes = None
     out = []
-    for f in sorted(d.glob("*.y*ml")):
+    files = []
+    for d in dirs:
+        files.extend(sorted(d.glob("*.y*ml")))
+    for f in files:
         try:
             snap = _yaml(f)
         except Exception:  # noqa: BLE001

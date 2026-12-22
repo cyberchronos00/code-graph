@@ -1034,20 +1034,31 @@ def _main(argv=None):
                        out=lambda m: print(m, flush=True))      # live progress when stdout is a file or pipe
     if getattr(a, "plans_dir", None) is None and a.cmd in ("plan", "serve", "viz-plan", "impact") and getattr(a, "db", None):
         from .plans import resolve_plans_dir
-        a.plans_dir = resolve_plans_dir(None, a.db)     # plans.dir of the indexed project's .cg.yaml
+        a.plans_dir = resolve_plans_dir(None, a.db)     # plans.dir of the indexed project, else <root>/plans
     if a.cmd == "detect":
         from .core.detect import detect
         print(json.dumps(detect(a.root), indent=2))
         return
     if a.cmd == "viz-export":
         from .viz.server import export_html
-        print(export_html(a.db, a.out, a.mode, a.specs, a.min_confidence, a.sinks.split(",") if a.sinks else None))
+        try:
+            print(export_html(a.db, a.out, a.mode, a.specs, a.min_confidence, a.sinks.split(",") if a.sinks else None))
+        except ValueError as ex:
+            print(f"cg viz-export: {ex}", file=sys.stderr)
+            return 2
         return
     if a.cmd == "plan":
         return plan_cmd(a)
     if a.cmd == "viz-plan":
         from .viz.server import export_plan_html
-        print(export_plan_html(a.db, a.out, a.name, plans_root=a.plans_dir))
+        from .plans import PlanError, plan_symbol_hint
+        try:
+            print(export_plan_html(a.db, a.out, a.name, plans_root=a.plans_dir))
+        except PlanError as ex:
+            msg = str(ex)
+            hint = plan_symbol_hint(GraphStore(a.db), a.name) if a.db else None
+            print(f"plan error: {msg}" + (f"; {hint}" if hint and hint not in msg else ""), file=sys.stderr)
+            return 2
         return
     if a.cmd == "parity":
         from . import parity as PA
@@ -1723,7 +1734,15 @@ def plan_cmd(a) -> int:
         return 0
     if not a.name:
         raise SystemExit("plan name (or path) required")
-    plan = P.load_plan(a.name, a.plans_dir)
+    try:
+        plan = P.load_plan(a.name, a.plans_dir)
+    except P.PlanError as ex:
+        msg = str(ex)
+        hint = None
+        if a.db:
+            hint = P.plan_symbol_hint(GraphStore(a.db), a.name)
+        print(f"plan error: {msg}" + (f"; {hint}" if hint and hint not in msg else ""), file=sys.stderr)
+        return 2
     if a.action == "load":
         if a.json:
             print(json.dumps({k: v for k, v in plan.items() if not k.startswith("_") or k == "_schema_errors"}, indent=1, default=str))

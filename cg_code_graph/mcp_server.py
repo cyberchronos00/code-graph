@@ -420,6 +420,15 @@ def _run_call(fn, args, kwargs) -> tuple[str, dict]:
             txt = fn(*args, **kwargs)
         except PlanError as e:  # missing plan, invalid YAML: a readable reply, not a bare tool error
             txt = f"plan error: {e}"
+            name = kwargs.get("name") or (args[0] if args else None)
+            if isinstance(name, str) and "plan not found" in str(e):
+                from .plans import plan_symbol_hint
+                try:
+                    hint = plan_symbol_hint(_st(), name)
+                except Exception:  # noqa: BLE001
+                    hint = None
+                if hint and hint not in txt:
+                    txt = f"{txt}; {hint}"
         except PlatformError as e:
             txt = f"platform error: {e}"
         scope, pf, extra = _SCOPE.get(), _PF.get(), _EXTRA.get()
@@ -1945,8 +1954,8 @@ def api_calls(filter: str = "all", max_items: int = 60) -> str:
     return "\n".join(out)
 
 
-def _plans_dir() -> str | None:
-    """--plans, else plans.dir of the indexed project's .cg.yaml, else the default plans/."""
+def _plans_dir() -> str | list[str] | None:
+    """--plans, else plans.dir of the indexed project's .cg.yaml, else plans/ in the project root."""
     if STATE["plans"]:
         return STATE["plans"]
     from .plans import resolve_plans_dir
