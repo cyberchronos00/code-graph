@@ -16,6 +16,10 @@ HEADS: dict[str, tuple[str, str]] = {
               "starting-scope pack (starting points, connections, reuse, tests, snippets). explore answers "
               "\"how does X work\"; brief is the edit-ready pack.",
               'brief(task="place an order")'),
+    "pack": ("Use when you already know the symbol, file or diff you are about to edit: one token-budgeted "
+             "context slice (definition, 1-hop signatures, tests) with coverage confidence. brief starts from "
+             "a task description; snippet reads one body.",
+             'pack(target="OrderService::place", budget=4000)'),
     "check": ("Use last, at the end of a task and before opening a PR: one pass/fail gate of what the diff "
               "changed, what it affects, and new findings versus already on base. verify checks a cg-plan; "
               "diff_impact lists review scope.",
@@ -113,6 +117,7 @@ HEADS: dict[str, tuple[str, str]] = {
 SUBJECT = ("symbol", "method", "name", "target", "id", "id_or_symbol", "spec", "query", "task", "prop", "table", "column",
            "text", "concept", "question")
 FILEISH = ("file", "path", "files", "paths")
+# pack takes `file` as a string; do not remap it onto a list-valued `files` of another tool.
 
 
 def describe(name: str, doc: str) -> str:
@@ -183,7 +188,7 @@ def bad_args_hint(name: str, params: dict, required: list[str], args: dict, erro
 def unknown_tool_hint(name: str, tools: list[str]) -> str:
     close = difflib.get_close_matches(name, tools, n=3, cutoff=0.5)
     alias = {"diff-impact": "diff_impact", "tests": "tests_covering", "tests-for": "tests_for",
-             "find": "search", "grep": "search",
+             "context": "pack", "find": "search", "grep": "search",
              "who_calls": "callers", "usages": "callers", "source": "snippet", "show": "node", "api-calls": "api_calls"}
     if name in alias and alias[name] in tools:
         close = [alias[name]] + [c for c in close if c != alias[name]]

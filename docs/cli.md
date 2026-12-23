@@ -25,6 +25,7 @@
 | `snippet SPEC` | Source from the index: `path:start-end`, then numbered lines. `--context`, `--max-lines` (default 200). `--compact` (or `CG_OUTPUT=compact`) caps the body at 40 lines unless `--max-lines` is set and shortens the path. Ambiguous name lists candidates and exits nonzero; that reply and a miss end with a `cg search <name>` hint (the MCP `snippet` tool says the same). | [specs](#query-targets-specs) |
 | `explore QUERY` | Question or spec → source, entry points, call paths, blast radius in one answer. `--budget`, `--json`. | [explore](#explore) |
 | `brief TASK` | Task or issue → budgeted starting-scope pack: starting points, connections, reuse, tests, snippets. `--files`, `--symbols`, `--max-lines`, `--no-snippets`, `--json`. | [brief](#brief) |
+| `pack TARGET` | Token-budgeted context for a symbol, `--file` or `--diff` / `--since`. `--budget` (default 4000), `--format markdown\|json`, `--auto-refresh`. Reports omitted counts and coverage confidence. With no target, `--db` still writes a prebuilt graph bundle. | [pack](#pack-context) |
 | `check` | Pre-PR pass/fail gate: overlay + diff findings. `--db`, `--base`, `--head`, `--scope`, `--new-only`, `--all`, `--json`. Exit 0 clean, 1 blocking findings, 2 missing DB / usage. | [check](#check) |
 | `node SPEC` | Location, fqn, platforms, attrs, and edges (one site, with a count). | `cg node -h` |
 | `stats` | Project, languages, coverage line, node and edge counts. `--session` (`--usage`) summarizes logged MCP tool calls: totals, per tool, per repo, average latency, bytes, errors. `--since`, `--json`. | `cg stats -h` |
@@ -59,7 +60,7 @@
 | `install` / `uninstall` | Register or remove the cg MCP server (key `cg`) in a host config. `--host`, `--global`, `--dry-run`. | [install](#install) |
 | `hooks install\|uninstall\|status` | Opt-in git hooks that refresh the index after commit, checkout and merge. `--with-check` also installs `pre-push` `cg check`. Nothing is installed by default. | [hooks](#hooks) |
 | `refresh ROOT --db DB` | Re-index when sources changed. Incremental when the change set is small. `--name`, `--quiet`. Hooks run this in the background. | [hooks](#hooks) |
-| `pack --db DB` | Package a graph DB into `code-graph.tar.gz` with commit, schema version, `cg` version and a SHA-256 sidecar. | [pack and fetch](#pack-and-fetch) |
+| `pack --db DB` | With no target: package a graph DB into `code-graph.tar.gz` with commit, schema version, `cg` version and a SHA-256 sidecar. With a target, `--file` or `--diff`: token-budgeted context pack. | [pack](#pack-context) · [bundle](#pack-and-fetch) |
 | `fetch [SOURCE]` | Restore a prebuilt graph from a path, `file://` / `http(s)` URL, or GitHub artifact / release. `--refresh`, `--fallback-index`. | [pack and fetch](#pack-and-fetch) |
 | `watch ROOT --db DB` | Incrementally re-index on save, debounced (`watchfiles` if installed, else polling). Ctrl-C or SIGTERM stops. | [watch](#watch) |
 | `clean [ROOT]` | Cache entries for one project, `--stale` ones, or `--all`. | [clean](#clean) |
@@ -310,6 +311,28 @@ Sections, trimmed to the line budget:
 
 `cg check` is the pre-PR gate: one command that overlays the graph, lists what the diff changed and which symbols / routes / contracts it affects, and reports findings (siblings not changed, possible duplicates) as new in this PR or `[already on base]`. The same answer is the MCP tool `check`. `--db` is optional (`verify.find_db`). `--base` defaults to the auto-detected base branch; `--head` defaults to the working tree. `--scope` keeps files matching a glob (linked graphs). Default gate fails only on new findings; `--all` includes already-on-base findings; `--new-only` hides those rows. `--json` prints status, counts and findings. Exit 0 clean, 1 blocking findings, 2 missing DB or usage error.
 
+## pack (context)
+
+`cg pack <target> --budget N` packs the highest-value context for one symbol inside a token budget (default 4000). `--file PATH` packs the symbols in that file. `--diff` (working tree when the value is omitted, `staged`, or a range such as `main..HEAD`) and `--since SHA` pack the touched hunks and their enclosing symbols. `--format markdown` (default) or `json`. `--auto-refresh` refreshes a stale graph first.
+
+Priority, in order:
+
+1. Target definition and body, or the diff hunks plus enclosing symbols.
+2. 1-hop callers, callees, implemented interfaces / types, and route / API / schema contracts. Compact signatures and locations come first; snippets fill remaining budget.
+3. Covering tests from `cg tests-for`, then nearby high-reuse helpers in the same module.
+
+The token estimate is deterministic (4 characters per token, rounded up). The rendered reply never exceeds the budget. JSON reports `tokens_used`, `budget`, `omitted` counts, `truncated_sections` and a `confidence` object: extraction mode per language (`exact` / `heuristic`), completeness, and graph freshness.
+
+```bash
+cg pack catalog.api.create_book --budget 4000 --db out/graph.db
+cg pack --file catalog/api.py --format json --db out/graph.db
+cg pack --diff --since HEAD~1 --budget 2000 --db out/graph.db
+```
+
+No target, `--file`, `--diff` or `--since` with a context flag (`--budget`, `--format`, `--auto-refresh`) exits 2. A miss exits 1. `cg pack --db DB` with none of those inputs still writes a prebuilt bundle ([pack and fetch](#pack-and-fetch)).
+
+`impact --json` and `search --json` include the same `confidence` object.
+
 ## explore
 
 `cg explore` answers a question in one call: matching symbols, then entry points, call paths, blast radius and source. The same answer is the MCP tool `explore` ([MCP server](mcp.md)).
@@ -474,7 +497,7 @@ The database file and its sidecars (`<db>`, `<db>.*` and `<db>-*`, including `-w
 
 ## pack and fetch
 
-`cg pack --db DB [-o BUNDLE]` writes a gzip tar with `manifest.json` (commit SHA, schema version, `cg` version, node count, SHA-256 of `graph.db`), the checkpointed database, and the `.cg-head` stamp when one exists. It also writes `BUNDLE.sha256`. A 0-node database is refused.
+`cg pack --db DB [-o BUNDLE]` with no target writes a gzip tar with `manifest.json` (commit SHA, schema version, `cg` version, node count, SHA-256 of `graph.db`), the checkpointed database, and the `.cg-head` stamp when one exists. It also writes `BUNDLE.sha256`. A 0-node database is refused. A target, `--file`, `--diff` or `--since` switches `cg pack` to the context packer ([pack](#pack-context)).
 
 `cg fetch [SOURCE] --db DB` restores that bundle. `--db` defaults to `out/graph.db`. `SOURCE` is a local file or directory, a `file://` path, or an `http(s)` URL (`--from` is the same). `--auth-env NAME` sends `Authorization: Bearer` from that environment variable; the token is never a flag. `--gh-repo owner/repo` downloads the latest successful Actions artifact named `--artifact` (default `code-graph`) with the `gh` CLI, or a GitHub Release asset when `--release-tag` is set. If `gh` is missing or the artifact is absent, fetch exits 2 unless `--fallback-index` is set.
 

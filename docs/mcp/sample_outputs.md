@@ -27,6 +27,7 @@ Server: `code-graph`, DB: combined graph of `examples/bookstore-api` + `examples
 - `tests_covering`: Use for which tests exercise a symbol, route or table (direct and transitive). affected starts from changed files instead.
 - `affected`: Use with a list of changed files (or a git base): the tests and entry points they reach. For a review of a whole diff with callers and siblings use diff_impact. tests_for adds runner-ready commands and uncovered symbols.
 - `tests_for`: Use to pick the tests to run for a diff, a --since SHA, or named symbols / files: covering tests, why each matched, runner-ready commands, and production symbols with no test.
+- `pack`: Use when you already know the symbol, file or diff you are about to edit: one token-budgeted context slice (definition, 1-hop signatures, tests) with coverage confidence. brief starts from a task description; snippet reads one body.
 - `node`: Use to inspect one symbol without reading its file: kind, file:line, doc, edge counts. search finds candidates; snippet prints the source.
 - `snippet`: Use instead of opening a whole file: the source of one symbol with line numbers. node gives metadata only.
 - `search`: Use to find a symbol's id or file when you only know part of its name (instead of grep). For one symbol's details use node; for its source use snippet.
@@ -37,6 +38,7 @@ Server: `code-graph`, DB: combined graph of `examples/bookstore-api` + `examples
 - `doctor`: Use when indexing looks incomplete: what this cg install can index and what to install.
 - `coverage`: Use when cg finds nothing or you need to know whether a file is indexed.
 - `starters`: Use when you do not know where to start: ready-made queries for this graph.
+- `status`: Use to see whether the graph matches the working tree: indexed git HEAD, dirty files, freshness.
 - `stats`: Use for index metadata and node / edge counts.
 - `downstream`: Use for what X ends up calling or reading (forward: page -> routes -> tables). impact / reaches go backwards.
 - `path`: Use for "how does A reach B": the shortest forward chain between two nodes.
@@ -260,6 +262,102 @@ targets: 1 node(s): Services\StockService::reserve
 tests: 0 direct, 0 nearby transitive (app depth <= 3) (of 0 test cases in the graph)
 no indexed test reaches the target (the graph has no test code: no test files or test cases were indexed)
 coverage: every source file cg found is indexed (php, typescript); code outside these languages or generated at runtime is not in the graph.
+```
+
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}}}`
+
+## `tests_for {'symbol': ['StockService::reserve'], 'format': 'text'}`  (204 chars)
+
+```
+changed: 0 file(s), 1 symbol(s); tests: 0 in 0 file(s); uncovered: 1
+
+tests (0):
+  (none)
+
+runners (0):
+  (none)
+
+uncovered symbols (1):
+  bookstore-api/app/Services/StockService.php:10  reserve  (method)
+```
+
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}}}`
+
+## `pack {'target': 'StockService::reserve', 'budget': 800}`  (3054 chars)
+
+```
+# pack StockService::reserve
+confidence: php exact; complete; graph unknown
+## target
+method App\Services\StockService::reserve  bookstore-api/app/Services/StockService.php:10
+  public function reserve(string $isbn): array
+bookstore-api/app/Services/StockService.php:10-18
+10|     public function reserve(string $isbn): array
+11|     {
+12|         $local = $this->reserveLocal($isbn);
+13|         if ($local !== null) {
+14|             return $local;
+15|         }
+16| 
+17|         return $this->reserveFromWarehouse($isbn);
+18|     }
+## neighbors
+caller store  bookstore-api/app/Http/Controllers/OrderController.php:17  CALLS
+  public function store(Request $request)
+bookstore-api/app/Http/Controllers/OrderController.php:17-30
+17|     public function store(Request $request)
+18|     {
+19|         $result = $this->stock->reserve($request->input('isbn'));
+20|         $order = Order::create([
+21|             'user_id' => $request->user()->id,
+22|             'book_id' => $result['book_id'] ?? null,
+23|             'book_isbn' => $request->input('isbn'),
+24|             'total' => $result['price'] ?? 0,
+25|         ]);
+26|         $this->stock->recordSale((int) ($result['book_id'] ?? 0));
+27|         event(new \App\Events\OrderShipped($order));
+28| 
+29|         return response()->json($order);
+30|     }
+caller reserve  bookstore-api/app/Http/Controllers/StockController.php:14  CALLS
+  public function reserve(Request $request)
+bookstore-api/app/Http/Controllers/StockController.php:14-17
+14|     public function reserve(Request $request)
+15|     {
+16|         return response()->json($this->stock->reserve($request->input('isbn')));
+17|     }
+callee reserveLocal  bookstore-api/app/Services/StockService.php:20  CALLS
+  private function reserveLocal(string $isbn): ?array
+bookstore-api/app/Services/StockService.php:20-28
+20|     private function reserveLocal(string $isbn): ?array
+21|     {
+22|         $book = Book::where('isbn', $isbn)->where('is_active', true)->first();
+23|         if (! $book || $book->isSoldOut()) {
+24|             return null;
+25|         }
+26| 
+27|         return ['success' => true, 'book_id' => $book->id, 'price' => $book->price];
+28|     }
+callee reserveFromWarehouse  bookstore-api/app/Services/StockService.php:30  CALLS
+  private function reserveFromWarehouse(string $isbn): array
+bookstore-api/app/Services/StockService.php:30-38
+30|     private function reserveFromWarehouse(string $isbn): array
+31|     {
+32|         $item = WarehouseItem::where('isbn', $isbn)->where('is_active', 1)->first();
+33|         if (! $item || $item->isSoldOut()) {
+34|             return ['success' => false];
+35|         }
+36| 
+37|         return ['success' => true, 'warehouse_id' => $item->id, 'price' => $item->price];
+38|     }
+## helpers
+helper recordSale  bookstore-api/app/Services/StockService.php:40  reuse=1
+  public function recordSale(int $bookId): void
+helper StockService  bookstore-api/app/Services/StockService.php:8  reuse=0
+  class StockService
+omitted: none
+truncated_sections: helpers
+budget: 764/800 tokens
 ```
 
 structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}}}`
