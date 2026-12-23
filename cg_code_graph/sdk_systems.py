@@ -118,7 +118,10 @@ MARK_INFRA = re.compile(
 # above uses an uppercase escape (\\S, \\W...), so lowering the pattern keeps its meaning.
 MARK_LOWER = re.compile(MARK_MAIL.pattern.lower() + "|" + MARK_INFRA.pattern.lower())
 CONFIG_FILES = ("filesystems.php", "mail.php", "services.php", "firebase.php", "broadcasting.php")
-_TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec)(/|$)|\.(test|spec)\.[cm]?[jt]sx?$|Test\.php$|(^|/)test_.*\.py$")
+_TEST_PATH = re.compile(
+    r"(^|/)(tests?|__tests__|spec)(/|$)|\.(test|spec)\.[cm]?[jt]sx?$|Test\.php$|(^|/)test_.*\.py$"
+    r"|_test\.(?:rs|dart|kt)$|Tests?\.swift$"
+)
 _CRED_KW = ("aws_access_key_id", "aws_secret_access_key", "aws_session_token", "accessKeyId", "secretAccessKey", "sessionToken")
 
 
@@ -2573,6 +2576,8 @@ def collect(root) -> list:
         elif rel.endswith(("config/broadcasting.php", "config/services.php")):
             mail_ctx["apn_cfg"] = _apn_config_cred(text) or mail_ctx.get("apn_cfg")
     facts += _collect_infra(infra, mail_ctx)
+    from .sdk_native import collect as collect_native
+    facts += collect_native(root)
     # dedupe
     seen = set()
     out = []
@@ -2640,6 +2645,12 @@ def attach_sdk(builder, root, node, cred, st) -> None:
             llm_done.add((e.src, e.dst))
     for f in facts:
         src = _owner(builder, f["file"], f["line"])
+        if not src:
+            # Native SDK facts can land on an import line; keep the node on the file when no function owns it.
+            for n in builder.nodes.values():
+                if (n.file or "").replace("\\", "/") == f["file"] and n.kind in ("function", "method", "module", "script"):
+                    src = n.id
+                    break
         if not src or _skip_src(builder, src):
             continue
         if _http_same_host(builder, src, f.get("endpoint")) and f["protocol"] in ("http", "https"):
@@ -2690,6 +2701,8 @@ def attach_sdk(builder, root, node, cred, st) -> None:
         st["connects"] += 1
         if f.get("resource_env"):
             eid = f"env:{f['resource_env']}"
+            if eid not in builder.nodes and f.get("ensure_env"):
+                builder.add_node("env", f["resource_env"], lang="env")
             if eid in builder.nodes:
                 builder.add_edge(nid, eid, "CONFIGURED_BY", None, None, f["confidence"])
         if f["auth"] == "explicit" and f.get("creds"):

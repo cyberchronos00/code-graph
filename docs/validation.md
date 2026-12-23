@@ -59,6 +59,7 @@ These are the same runs, split by change. Open the log for the table.
 | Webhooks and local IPC | [Receivers](validation-log.md#webhook-receivers-37-part-1), [Senders](validation-log.md#webhook-senders-37-part-2), [IPC](validation-log.md#local-ipc-in-js--ts-38-part-1) |
 | Plain JavaScript, C macros | [JS](validation-log.md#plain-javascript-without-tsconfig--jsconfig-136), [C/C++](validation-log.md#cc-file-level-macro-statements-and-lock-annotations-131) |
 | Datasources and HTTP hosts | [Prisma](validation-log.md#prisma-datasources-as-external-systems-41), [HTTP hosts](validation-log.md#third-party-http-hosts-as-external-nodes-42-part-1), [Cloud SDKs](validation-log.md#cloud--saas-sdks-as-external-nodes-42-part-2) |
+| External connections remaining languages (#42) | Hermetic fixtures in `tests/external_fixture/http42`, `sdk42-*` and `link42-*`: third-party HTTP hosts for TS, Dart, Kotlin, Swift, Python, PHP and Rust; native S3 / SQS / Secrets Manager / GCS / FCM / OpenAI; `cg link` own-API matching; SSRF / plaintext / hardcoded-key marks. Public-corpus numbers for these languages are not re-measured here |
 
 ## Re-run
 

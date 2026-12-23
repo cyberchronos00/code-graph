@@ -148,6 +148,9 @@ class RustPlugin(LanguagePlugin):
         self._macro_body_refs(stats)
         self._impls(stats, mode)
         self._facts(stats, mode)
+        from .http_client import emit as emit_http
+        if (n_http := emit_http(self.b, root, self.files)):
+            stats["http_clients"] = n_http
         self._route_guards(stats)
         self._entries(stats)
         self._gating(stats)

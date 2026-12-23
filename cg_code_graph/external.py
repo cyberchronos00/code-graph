@@ -720,6 +720,7 @@ def table_connections(builder) -> int:
 
 def attach(builder, root: Path) -> dict:
     root = Path(root)
+    builder.root = root
     table_connections(builder)
     envs = {n.id[len("env:"):]: n for n in builder.nodes.values() if n.kind == "env"}
     conns = [n for n in builder.nodes.values() if n.kind == "connection"]
@@ -1270,15 +1271,127 @@ def _worst_conf(confs) -> str:
     return min(cs, key=lambda c: CONFIDENCE_RANK[c]) if cs else "exact"
 
 
+_OWN_API_ENV = re.compile(
+    r"(?:^|_)(?:APP_URL|API_URL|API_BASE(?:_URL)?|BASE_URL|SERVER_URL|BACKEND_URL|API_ORIGIN|"
+    r"PUBLIC_API(?:_URL)?|NEXT_PUBLIC_API_URL|VITE_API_URL)$",
+    re.I,
+)
+_ENV_PH = re.compile(r"\{(?:env[.:]|config\.)?([A-Za-z_][A-Za-z0-9_]*)\}")
+_AUTH_ENV = re.compile(
+    r"""(?:Authorization|X-Api-Key|X-API-KEY|Api-Key|api[_-]?key).{0,80}?"""
+    r"""(?:process\.env\.|os\.environ(?:\.get)?\(?\[?['\"]?|os\.getenv\(['\"]|env\(['\"]|getenv\(['\"]|"""
+    r"""std::env::var\(['\"]|System\.getenv\(['\"]|Platform\.environment\[['\"])([A-Z][A-Z0-9_]*)""",
+    re.I | re.S,
+)
+_AUTH_LIT = re.compile(
+    r"""(?:Authorization|X-Api-Key|Api-Key)\s*[:=]\s*['\"]?(?:Bearer\s+)?[A-Za-z0-9_\-\.]{12,}""",
+    re.I,
+)
+
+
+def _http_env_key(a: dict) -> str | None:
+    base = a.get("base") if isinstance(a.get("base"), dict) else {}
+    for text in (base.get("placeholder"), a.get("origin"), a.get("base") if isinstance(a.get("base"), str) else None):
+        if not text:
+            continue
+        m = _ENV_PH.search(str(text))
+        if m:
+            return m.group(1)
+        m = re.search(r"env[.:]([A-Za-z_][A-Za-z0-9_]*)", str(text))
+        if m:
+            return m.group(1)
+    return None
+
+
+def _http_sample_url(a: dict) -> str | None:
+    base = a.get("base") if isinstance(a.get("base"), dict) else {}
+    val = (base or {}).get("value") or ""
+    if isinstance(val, str) and "://" in val:
+        return val
+    origin = a.get("origin") or ""
+    if "://" in origin:
+        return origin
+    return None
+
+
+def _http_calls_of(builder, incoming, n) -> list:
+    calls = []
+    for e in incoming.get(n.id, ()):
+        if str(e.kind).startswith("TEST_"):
+            continue
+        src_n = builder.nodes.get(e.src)
+        if e.src.startswith("test:") or (src_n is not None and (
+                src_n.kind == "test" or (src_n.attrs or {}).get("test"))):
+            continue
+        calls.append(e)
+    return calls
+
+
+def _http_cred_from_calls(builder, calls) -> tuple[list[str], bool]:
+    """Env keys named by Authorization / API-key headers, and whether a key is written in the code."""
+    keys, literal = [], False
+    for e in calls:
+        headers = (e.attrs or {}).get("headers") or []
+        if isinstance(headers, list):
+            for h in headers:
+                if not isinstance(h, dict):
+                    continue
+                name = (h.get("name") or "").lower()
+                if name not in ("authorization", "x-api-key", "api-key", "x-api-token"):
+                    continue
+                if h.get("env"):
+                    keys.append(h["env"])
+                if h.get("literal"):
+                    literal = True
+        src_n = builder.nodes.get(e.src)
+        rel = (e.file or (src_n.file if src_n else "") or "").replace("\\", "/")
+        if not rel:
+            continue
+        # Source scan is best-effort: the graph never stores the secret value.
+        root = getattr(builder, "root", None)
+        text = None
+        if root:
+            try:
+                text = (Path(root) / rel).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = None
+        if not text:
+            continue
+        lines = text.splitlines()
+        # Stay inside the calling function so a neighbour's hardcoded key is not attributed here.
+        if src_n and src_n.line:
+            lo = max(1, src_n.line)
+            hi = src_n.end_line or min(len(lines), lo + 24)
+            chunk = "\n".join(lines[lo - 1 : min(len(lines), hi)])
+        else:
+            line = e.line or 1
+            chunk = "\n".join(lines[max(0, line - 1) : min(len(lines), line + 8)])
+        for m in _AUTH_ENV.finditer(chunk):
+            keys.append(m.group(1))
+        if _AUTH_LIT.search(chunk):
+            literal = True
+    # unique, stable
+    seen, out = set(), []
+    for k in keys:
+        if k not in seen:
+            seen.add(k)
+            out.append(k)
+    return out, literal
+
+
 def _attach_http_hosts(builder, node, st) -> None:
-    """Group `http` nodes with `origin_kind` other into `external:http(s):<host>:<port>`.
+    """Group third-party HTTP client calls under `external:http(s):<host>:<port>`.
 
     Scheme selects the protocol and default port (`http` → 80, `https` → 443; an explicit port wins).
-    CONNECTS_TO runs from the calling function to the host (`via` http, `op` request). Several call sites
-    from one function are one edge with `count`. Hosts `parse_dsn` rejects (`{...}`, `${...}`) stay
-    unattached. Loopback (`localhost`, `127.0.0.1`, `::1`, ...) is skipped. Calls only from tests are left out.
-    These nodes are not routes: `match_endpoint` already ignores `origin_kind` other, and nothing here
-    writes MATCHES_ROUTE.
+    `origin_kind` `other` with a literal host is the common case. `origin_kind` `env` (and unresolved
+    `{env.KEY}` placeholders) become the sample host from `.env.example` when it is a third-party URL,
+    otherwise `env:<KEY>` — own-API keys (`API_URL`, `APP_URL`, …) stay client endpoints so `cg link`
+    matching is unchanged. CONNECTS_TO runs from the calling function to the host (`via` http,
+    `op` = method + path). Several call sites from one function are one edge with `count`.
+    Loopback is skipped. Calls only from tests are left out. These nodes are not routes:
+    `match_endpoint` already ignores `origin_kind` other, and nothing here writes MATCHES_ROUTE.
+    Authorization / API-key headers become CREDENTIAL_FROM; a key written in the code is
+    `credential_literal` (the value is never stored). Plain `http://` is `tls=false`.
     """
     incoming: dict = {}
     for e in builder.edges.values():
@@ -1288,47 +1401,105 @@ def _attach_http_hosts(builder, node, st) -> None:
         if n.kind != "http":
             continue
         a = n.attrs or {}
-        if a.get("origin_kind") != "other" or a.get("test_only"):
+        okind = a.get("origin_kind")
+        if a.get("test_only") or okind not in ("other", "env"):
             continue
-        origin = a.get("origin") or ""
-        if "://" not in origin:
+        env_key = _http_env_key(a)
+        if okind == "env" and env_key and _OWN_API_ENV.search(env_key):
             continue
-        d = parse_dsn(origin)
-        if not d or d["protocol"] not in ("http", "https") or (d.get("host") or "").lower() in LOOPBACK:
+        sample = _http_sample_url(a)
+        d = None
+        proto = key = None
+        address_source = "literal"
+        heuristic = False
+        if sample:
+            origin = sample if "://" in sample else (a.get("origin") or "")
+            # parse_dsn wants a URL; a host:port origin from urlsplit is `https://host`
+            d = parse_dsn(origin if "://" in origin else "")
+            if not d or d["protocol"] not in ("http", "https") or (d.get("host") or "").lower() in LOOPBACK:
+                d = None
+            else:
+                proto = d["protocol"]
+                key = target_of(d["host"], d["port"])
+                if okind == "env":
+                    address_source = "env-example" if (isinstance(a.get("base"), dict) and a["base"].get("value")) else "env"
+        if d is None and env_key and not (env_key and _OWN_API_ENV.search(env_key)):
+            proto, key = "https", f"env:{env_key}"
+            address_source = "env"
+            heuristic = True
+            d = {"protocol": "https", "tls": True, "scheme": "https", "host": None, "port": 443}
+        if d is None or not proto or not key:
             continue
-        # Skip TEST_* edges and edges from test nodes (tests_index remaps later; attach runs first).
-        calls = []
-        for e in incoming.get(n.id, ()):
-            if str(e.kind).startswith("TEST_"):
-                continue
-            src_n = builder.nodes.get(e.src)
-            if e.src.startswith("test:") or (src_n is not None and (
-                    src_n.kind == "test" or (src_n.attrs or {}).get("test"))):
-                continue
-            calls.append(e)
+        calls = _http_calls_of(builder, incoming, n)
         if not calls:
             continue
-        proto = d["protocol"]
-        key = target_of(d["host"], d["port"])
-        g = groups.setdefault((proto, key), {"tls": d["tls"], "scheme": d["scheme"], "paths": set(), "by_src": {}, "confs": []})
+        g = groups.setdefault((proto, key), {
+            "tls": d["tls"], "scheme": d["scheme"], "paths": set(), "by_src": {}, "confs": [],
+            "address_source": address_source, "env_key": env_key, "host": d.get("host"), "port": d.get("port"),
+            "heuristic": heuristic, "http_nodes": [],
+        })
         g["confs"].extend(e.confidence for e in calls)
+        g["http_nodes"].append(n)
         if a.get("path") and a["path"] not in ("", "/"):
             g["paths"].add(a["path"])
+        if heuristic:
+            g["heuristic"] = True
+        if address_source != "literal" and g["address_source"] == "literal":
+            g["address_source"] = address_source
         for e in calls:
-            g["by_src"].setdefault(e.src, []).append(e)
+            g["by_src"].setdefault(e.src, []).append((e, a))
     for (proto, key), g in groups.items():
-        nid = node(proto, key, {
-            "scheme": g["scheme"], "tls": g["tls"], "address_source": "literal",
+        attrs = {
+            "scheme": g["scheme"], "tls": g["tls"], "address_source": g["address_source"],
             "paths": sorted(g["paths"]) or None,
-        }, _worst_conf(g["confs"]))
-        for src, es in g["by_src"].items():
+        }
+        if g.get("host"):
+            attrs["host"] = g["host"]
+        if g.get("port"):
+            attrs["port"] = g["port"]
+        if proto == "http":
+            attrs["plaintext"] = True
+        conf = "heuristic" if g.get("heuristic") else _worst_conf(g["confs"])
+        nid = node(proto, key, attrs, conf)
+        if g.get("env_key"):
+            eid = f"env:{g['env_key']}"
+            if eid not in builder.nodes:
+                builder.add_node("env", g["env_key"], lang="env")
+            builder.add_edge(nid, eid, "CONFIGURED_BY", None, None, conf)
+        cred_keys, cred_lit = [], False
+        for src, pairs in g["by_src"].items():
+            es = [p[0] for p in pairs]
             es.sort(key=lambda e: ((e.file or ""), e.line or 0))
             e0 = es[0]
-            extra = {"via": "http", "op": "request"}
+            http_a = pairs[0][1]
+            method = http_a.get("method") or "GET"
+            path = http_a.get("path") or "/"
+            extra = {"via": "http", "op": f"{method} {path}", "method": method, "path": path}
             if len(es) > 1:
                 extra["count"] = len(es)
+            keys, lit = _http_cred_from_calls(builder, es)
+            cred_keys.extend(keys)
+            cred_lit = cred_lit or lit
+            if lit:
+                extra["literal_credential"] = True
             builder.add_edge(src, nid, "CONNECTS_TO", e0.file, e0.line, _worst_conf([e.confidence for e in es]), **extra)
             st["connects"] += 1
+        n = builder.nodes[nid]
+        if cred_keys:
+            n.attrs["credential_source"] = "env"
+            n.attrs["auth"] = "explicit"
+            for k in cred_keys:
+                eid = f"env:{k}"
+                if eid not in builder.nodes:
+                    builder.add_node("env", k, lang="env")
+                builder.add_edge(nid, eid, "CREDENTIAL_FROM", None, None, "resolved", secret_kind=_cred_kind(k))
+        if cred_lit:
+            n.attrs["credential_literal"] = True
+            n.attrs["auth"] = "explicit"
+            if not cred_keys:
+                n.attrs["credential_source"] = "literal"
+        if g.get("heuristic"):
+            n.attrs["heuristic_host"] = True
 
 
 def _cred_kind(key: str) -> str:
@@ -1338,7 +1509,7 @@ def _cred_kind(key: str) -> str:
 
 # ------------------------------------------------------------------ query: cg external / MCP external_systems
 def external(st, pattern: str | None = None, protocol: str | None = None, source: str | None = None,
-             tls_off: bool = False, max_items: int = 200) -> dict:
+             tls_off: bool = False, max_items: int = 200, host: str | None = None) -> dict:
     import fnmatch
     rows = list(st.q("SELECT id, name, attrs FROM nodes WHERE kind='external'"))
     systems = []
@@ -1354,6 +1525,11 @@ def external(st, pattern: str | None = None, protocol: str | None = None, source
             continue
         if tls_off and a.get("tls") is not False:
             continue
+        if host:
+            h = host.lower()
+            hay = " ".join(str(x) for x in (s["id"], a.get("host"), a.get("target"), a.get("resource")) if x).lower()
+            if h not in hay:
+                continue
         if pattern and not (fnmatch.fnmatchcase(s["id"], pattern) or pattern.lower() in s["id"].lower()):
             continue
         users = []
@@ -1385,7 +1561,7 @@ def external(st, pattern: str | None = None, protocol: str | None = None, source
     for s in out:
         summ[s["protocol"]] = summ.get(s["protocol"], 0) + 1
     return {"summary": dict(sorted(summ.items())), "systems": out[:max_items], "selected": len(out),
-            "filters": {"pattern": pattern, "protocol": protocol, "source": source, "tls_off": tls_off}}
+            "filters": {"pattern": pattern, "protocol": protocol, "source": source, "tls_off": tls_off, "host": host}}
 
 
 def render_external(res: dict, max_items: int = 60) -> str:

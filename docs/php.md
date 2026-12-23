@@ -126,6 +126,8 @@ A route's `attrs.request.keys` holds validated keys (FormRequest `rules()`, `$re
 
 `Illuminate\Support\Facades\Http`, an injected `Illuminate\Http\Client\Factory` or `PendingRequest`, and Guzzle
 `Client` become `http:` client endpoints (`HTTP_CALLS`). `cg link` matches them to another backend's routes.
+A literal other-origin host is also `external:https:<host>:443` (or `external:http:<host>:80`). A third-party
+`env()` base uses the `.env.example` sample when it is a URL; `API_URL` / `APP_URL` stay client endpoints.
 
 Detected calls: `get` / `post` / `put` / `patch` / `delete` / `head`, and `send($method, $url)` / Guzzle
 `request($method, $uri)` when the verb is a literal or a small set of literals from a parameter. A verb that does
