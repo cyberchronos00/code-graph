@@ -44,9 +44,11 @@ platforms:
   file_suffixes: true                  # React Native .ios.ts / .android.ts / .native.ts / .web.ts
   path_conventions: true               # C / C++ win/ unix/ posix/ directories and *_win.c names
   compile_commands: {linux: build-linux/compile_commands.json}  # one C / C++ database per target
+  c_scip: {linux: build-linux/index.scip}  # optional prebuilt scip-clang index per target
   swift_index_stores: {ios: idx/ios}   # one Swift index store per SDK
   kotlin_scip: {android: idx/android.scip}  # one Kotlin SCIP index per KMP target
   jvm: jvm                             # plain KMP jvm(): jvm (default) or desktop
+  processes: {"src/main/**": main}     # Electron / Tauri process roles (bridges.md)
 rust:
   targets: off                         # extra rust-analyzer runs: auto (default), off, or [windows, macos]
 protocols:
