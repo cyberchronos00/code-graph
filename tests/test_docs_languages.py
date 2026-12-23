@@ -70,6 +70,18 @@ def test_framework_lists_include_react_router():
     assert "touches" not in page.lower()
 
 
+def test_framework_lists_include_sveltekit():
+    """TypeScript framework lists name Svelte and SvelteKit."""
+    row = next(line for line in README.read_text(encoding="utf-8").splitlines()
+               if line.startswith("| ![TypeScript]"))
+    assert "Svelte" in row and "SvelteKit" in row
+    stacks = STACKS.read_text(encoding="utf-8")
+    assert "Svelte" in stacks and "SvelteKit" in stacks
+    page = (ROOT / "docs" / "ts-frameworks.md").read_text(encoding="utf-8")
+    assert "## Svelte and SvelteKit" in page
+    assert "touches" not in page.lower()
+
+
 def test_framework_lists_include_angular():
     """TypeScript framework lists name Angular."""
     row = next(line for line in README.read_text(encoding="utf-8").splitlines()

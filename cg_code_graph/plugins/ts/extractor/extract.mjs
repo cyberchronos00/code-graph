@@ -57,7 +57,11 @@ const GENERATED_REL = cfg.generated_re ? new RegExp(cfg.generated_re) : null
 const excludedRel = r => !!(EXCLUDE_REL && EXCLUDE_REL.test(r)) || (!included(r.replace(/\/$/, '')) && (!!(GENERATED_REL && GENERATED_REL.test(r)) || EXCLUDE_FILES.has(r)))
 const SRC_EXT = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/
 const SFC_RE = /\.(vue|astro|svelte)$/
-const SFC_TS_RE = /\.(vue|astro|svelte)\.ts$/
+// Vue / Astro virtual sources are `<file>.vue.ts` / `<file>.astro.ts`. Svelte cannot use `.svelte.ts`:
+// SvelteKit rune modules are real files with that suffix (`cart.svelte.ts`).
+const SFC_TS_RE = /\.(vue|astro)\.ts$/
+const SVELTE_VIRT = '.cg.ts'   // BookCard.svelte -> BookCard.svelte.cg.ts
+const sfcVirt = f => f.endsWith('.svelte') ? f + SVELTE_VIRT : f + '.ts'
 // test code (Vitest / Jest / Playwright / Cypress): indexed as test nodes unless cfg.index_tests === false; kept out of
 // the application graph by the indexer (TEST_* edges)
 const INDEX_TESTS = cfg.index_tests !== false
@@ -72,6 +76,13 @@ const isTestRel = r => TEST_FILE_RE.test(r) || /(^|\/)__tests__\//.test(r) || TE
 
 // ---------- file kinds (from the framework plugin: [[prefix, kind], ...]) ----------
 function fileKind(r) {
+  if (cfg.sveltekit) {
+    const routes = String(cfg.sveltekit.routes || 'src/routes').replace(/\/$/, '')
+    if (r.startsWith(routes + '/') || r.startsWith(routes + '\\')) {
+      if (r.endsWith('/+page.svelte')) return 'page'
+      if (r.endsWith('/+layout.svelte')) return 'layout'
+    }
+  }
   for (const [prefix, kind] of cfg.kinds || []) if (r.startsWith(prefix)) return kind
   return SFC_RE.test(r) ? 'component' : 'module'
 }
@@ -189,6 +200,15 @@ if (noConfig || cfg.allow_js) Object.assign(options, { allowJs: true, checkJs: f
 if (noConfig) Object.assign(options, { jsx: ts.JsxEmit.Preserve, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
   target: ts.ScriptTarget.ESNext, resolveJsonModule: true, esModuleInterop: true, allowSyntheticDefaultImports: true })
 if (options.moduleResolution === ts.ModuleResolutionKind.Classic) options.moduleResolution = ts.ModuleResolutionKind.Bundler
+// SvelteKit `$lib` / `kit.alias` when `.svelte-kit/tsconfig.json` is missing (no `svelte-kit sync`)
+if (cfg.sveltekit && cfg.sveltekit.paths) {
+  options.paths = { ...(options.paths || {}) }
+  if (!options.baseUrl && !options.pathsBasePath) options.pathsBasePath = ROOT
+  for (const [k, targets] of Object.entries(cfg.sveltekit.paths)) {
+    if (!options.paths[k]) options.paths[k] = targets
+  }
+  options.allowJs = true
+}
 // React Native / Expo platform files (storage.ios.ts, storage.android.ts): `import './storage'` resolves the way Metro
 // does (the project's own tsconfig moduleSuffixes win); the Python side links the sibling variants
 if (cfg.platform_suffixes && !options.moduleSuffixes) options.moduleSuffixes = cfg.platform_suffixes
@@ -757,10 +777,48 @@ function buildVirtualAstro(file) {
 }
 for (const f of astroFiles) virtual.set(f + '.ts', buildVirtualAstro(f))
 
-// ---------- virtual sources for .svelte (#111) ----------
-// The <script> blocks (instance and `context="module"`) are kept at their own lines; event-handler attributes
-// (`onclick={save}`, `on:click={() => save(1)}`) become stubs after them, so their references stay on the component.
-// The rest of the template is not read yet.
+// ---------- virtual sources for .svelte (#111, #170) ----------
+// Instance and module `<script>` bodies stay at their real offsets. Template expressions, handlers
+// (`on:click={save}`, Svelte 5 `onclick={save}`) and component tags become stubs after the file, with a
+// line map back to the `.svelte` source. Virtual suffix is `.svelte.cg.ts` so real `*.svelte.ts` rune
+// modules stay ordinary TypeScript.
+function svelteExprEnd(src, i) {
+  if (src[i] !== '{') return -1
+  let depth = 0, q = null
+  for (let j = i; j < src.length; j++) {
+    const c = src[j]
+    if (q) { if (c === '\\') { j++; continue } if (c === q) q = null; continue }
+    if (c === '"' || c === "'" || c === '`') { q = c; continue }
+    if (c === '{') depth++
+    else if (c === '}') { depth--; if (depth === 0) return j + 1 }
+  }
+  return -1
+}
+function svelteBlockExpr(inner) {
+  const t = inner.trim()
+  if (!t) return null
+  if (t.startsWith('#if ') || t.startsWith(':else if ')) return t.replace(/^(?:#if|:else if)\s+/, '')
+  if (t.startsWith('#each ')) {
+    const m = /^#each\s+([\s\S]+?)(?:\s+as\s+|\s*$)/.exec(t)
+    return m ? m[1].trim() : null
+  }
+  if (t.startsWith('#await ')) {
+    const m = /^#await\s+([\s\S]+?)(?:\s+then\s+|\s+catch\s+|\s*$)/.exec(t)
+    return m ? m[1].trim() : null
+  }
+  if (t.startsWith('#key ')) return t.slice(5).trim()
+  if (t.startsWith('@html ') || t.startsWith('@render ') || t.startsWith('@const ') || t.startsWith('@debug '))
+    return t.replace(/^@(?:html|render|const|debug)\s+/, '')
+  if (t.startsWith('#') || t.startsWith(':') || t.startsWith('/')) return null
+  return t
+}
+function svelteHrefTemplate(raw) {
+  if (!raw || typeof raw !== 'string') return raw
+  return raw.replace(/\{([^{}]+)\}/g, (_, e) => {
+    const last = e.trim().split('.').pop().replace(/\(.*$/, '').trim()
+    return `{${/^[A-Za-z_$][\w$]*$/.test(last) ? last : '?'}}`
+  })
+}
 function buildVirtualSvelte(file) {
   let src
   try { src = fs.readFileSync(file, 'utf8') } catch (e) { process.stderr.write(`cg: skipping ${rel(file)}: ${e.code || e}\n`); return '' }
@@ -782,26 +840,77 @@ function buildVirtualSvelte(file) {
   const lineAt = i => { let lo = 0, hi = starts.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= i) lo = mid; else hi = mid - 1 } return lo + 1 }
   const stubs = []
   let n = 0
-  const handlerRe = /\s(on:?[a-zA-Z][\w-]*(?:\|[\w|]+)?)\s*=\s*\{/g
+  const addStub = (code, line) => {
+    if (!astroStubOk(code)) return false
+    stubs.push([code, line]); stats.template_stubs++
+    n++
+    return true
+  }
   for (const [a, b] of tpl) {
-    const part = src.slice(a, b)
-    handlerRe.lastIndex = 0
-    let h
-    while ((h = handlerRe.exec(part))) {
-      const open = a + h.index + h[0].length - 1
-      const e = astroExprEnd(src, open)
-      if (e < 0 || e > b) continue
-      const body = src.slice(open + 1, e - 1).trim()
-      if (!body) continue
-      const code = `function __tpl_${n} () { return (${body}) }`
-      if (!astroStubOk(code)) continue
-      n++
-      stubs.push([code, lineAt(open)]); stats.template_stubs++
-      handlerRe.lastIndex = e - a
+    let i = a
+    while (i < b) {
+      if (src.startsWith('<!--', i)) { const e = src.indexOf('-->', i + 4); i = e < 0 ? b : Math.min(b, e + 3); continue }
+      if (src[i] === '{') {
+        const e = svelteExprEnd(src, i)
+        if (e < 0 || e > b) { i++; continue }
+        const expr = svelteBlockExpr(src.slice(i + 1, e - 1))
+        if (expr) addStub(`function __tpl_${n} () { return (${expr}) }`, lineAt(i))
+        i = e
+        continue
+      }
+      if (src[i] === '<' && /[A-Za-z]/.test(src[i + 1] || '')) {
+        const tm = /^<([A-Za-z][\w$.:-]*)/.exec(src.slice(i, i + 200))
+        if (!tm) { i++; continue }
+        const tag = tm[1]
+        let j = i + tm[0].length
+        const attrs = []
+        while (j < b && src[j] !== '>' && !(src[j] === '/' && src[j + 1] === '>')) {
+          if (/\s/.test(src[j])) { j++; continue }
+          if (src[j] === '{') { const e = svelteExprEnd(src, j); if (e < 0) { j++; continue } const expr = src.slice(j + 1, e - 1).trim(); if (expr) addStub(`function __tpl_${n} () { return (${expr}) }`, lineAt(j)); j = e; continue }
+          const am = /^[^\s=>\/{]+/.exec(src.slice(j, j + 200))
+          if (!am) { j++; continue }
+          const name = am[0]; const as = j; j += name.length
+          let value = null
+          if (src[j] === '=') {
+            j++
+            if (src[j] === '"' || src[j] === "'") { const q = src[j]; const e = src.indexOf(q, j + 1); value = src.slice(j + 1, e < 0 ? src.length : e); j = e < 0 ? src.length : e + 1 }
+            else if (src[j] === '{') {
+              const e = svelteExprEnd(src, j)
+              if (e < 0) { j++; continue }
+              const body = src.slice(j + 1, e - 1).trim()
+              if (tag === 'a' && name === 'href' && body) {
+                addStub(`function __tplnav_${n} () { return __cgNav("href", (${body})) }`, lineAt(j))
+              } else if (body) {
+                addStub(`function __tpl_${n} () { return (${body}) }`, lineAt(j))
+              }
+              j = e
+            } else {
+              const vm = /^[^\s>]+/.exec(src.slice(j, j + 200)); value = vm ? vm[0] : ''; j += value.length
+            }
+          }
+          attrs.push([name, value, as])
+        }
+        j = src[j] === '>' ? j + 1 : j + 2
+        if (/^[A-Z]/.test(tag) || tag.includes('-')) {
+          const cname = pascal(tag.split('.')[0])
+          addStub(`function __tplc_${n}() { return typeof ${/^[A-Za-z_$][\w$]*$/.test(cname) ? cname : 'undefined'} }`, lineAt(i))
+          stats.template_component_tags++
+        }
+        if (tag === 'a') {
+          const h = attrs.find(x => x[0] === 'href' && x[1] != null)
+          if (h && (internalHref(h[1]) || /\{/.test(h[1]))) {
+            const path = svelteHrefTemplate(h[1])
+            if (internalHref(path) || path.startsWith('/')) sfcNav.push({ file: rel(file), line: lineAt(h[2]), via: 'href', raw: path })
+          }
+        }
+        i = j
+        continue
+      }
+      i++
     }
   }
   const text = blank(src, keep)
-  const vp = file + '.ts'
+  const vp = sfcVirt(file)
   const lm = {}
   let out = text, vl = text.split('\n').length
   for (const [code, l] of stubs) { const parts = code.split('\n'); parts.forEach((_, k) => { lm[vl + 1 + k] = l + k }); vl += parts.length; out += '\n' + code }
@@ -809,13 +918,18 @@ function buildVirtualSvelte(file) {
   lineMaps.set(vp, lm)
   return out
 }
-for (const f of svelteFiles) virtual.set(f + '.ts', buildVirtualSvelte(f))
+for (const f of svelteFiles) virtual.set(sfcVirt(f), buildVirtualSvelte(f))
 
 // ---------- compiler host ----------
 const host = ts.createCompilerHost(options, true)
 const origGetSourceFile = host.getSourceFile.bind(host)
 const origFileExists = host.fileExists.bind(host)
 const origReadFile = host.readFile.bind(host)
+const isSfcVirtual = fn => virtual.has(fn) && (SFC_TS_RE.test(fn) || (typeof fn === 'string' && fn.endsWith('.svelte' + SVELTE_VIRT)))
+const sfcRealName = fn => {
+  if (!isSfcVirtual(fn)) return fn
+  return fn.endsWith('.svelte' + SVELTE_VIRT) ? fn.slice(0, -SVELTE_VIRT.length) : fn.slice(0, -3)
+}
 host.getSourceFile = (fn, lang, onErr, should) => virtual.has(fn)
   ? ts.createSourceFile(fn, virtual.get(fn), lang, true, fn.endsWith('.astro.ts') ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
   : origGetSourceFile(fn, lang, onErr, should)
@@ -834,12 +948,33 @@ function resolveVuePath(spec, containing) {
   }
   return cands.find(c => vueSet.has(c)) || null
 }
+function resolveSvelteRune(spec, containing) {
+  // `$lib/cart.svelte` -> `src/lib/cart.svelte.ts` (SvelteKit rune modules)
+  const bases = []
+  if (spec.startsWith('.')) bases.push(path.resolve(path.dirname(containing), spec))
+  else for (const [pat, targets] of Object.entries(options.paths || {})) {
+    const star = pat.indexOf('*')
+    if (star < 0 ? spec === pat : spec.startsWith(pat.slice(0, star))) {
+      const rest = star < 0 ? '' : spec.slice(star)
+      for (const t of targets) bases.push(path.resolve(pathsBase, t.replace('*', rest)))
+    }
+  }
+  for (const b of bases) {
+    for (const ext of ['.ts', '.js']) {
+      const cand = b.endsWith('.svelte') ? b + ext : b
+      if (fs.existsSync(cand) && /\.svelte\.[jt]s$/.test(cand)) return cand
+    }
+  }
+  return null
+}
 host.resolveModuleNameLiterals = (lits, containing, redirected, opts) => lits.map(l => {
   const spec = l.text
-  const containingReal = SFC_TS_RE.test(containing) ? containing.slice(0, -3) : containing
+  const containingReal = sfcRealName(containing)
   if (SFC_RE.test(spec)) {
     const p = resolveVuePath(spec, containingReal)
-    if (p) return { resolvedModule: { resolvedFileName: p + '.ts', extension: ts.Extension.Ts, isExternalLibraryImport: false } }
+    if (p) return { resolvedModule: { resolvedFileName: sfcVirt(p), extension: ts.Extension.Ts, isExternalLibraryImport: false } }
+    const rune = resolveSvelteRune(spec, containingReal)
+    if (rune) return { resolvedModule: { resolvedFileName: rune, extension: rune.endsWith('.ts') ? ts.Extension.Ts : ts.Extension.Js, isExternalLibraryImport: false } }
   }
   return ts.resolveModuleName(spec, containingReal, opts, host)
 })
@@ -887,13 +1022,13 @@ const projectSf = sf => {
   const fn = sf.fileName
   let v = projectSfMemo.get(fn)
   if (v !== undefined) return v
-  const real = SFC_TS_RE.test(fn) ? fn.slice(0, -3) : fn
+  const real = sfcRealName(fn)
   v = testFiles.has(real) || extraJs.has(real) || (!sourceSkipped(rel(real)) && (srcFiles.has(real) || srcDirs.some(d => real.startsWith(d + path.sep))) && !SKIP_FILE.test(real) && !real.endsWith('.d.ts') && !(SKIP_REL && SKIP_REL.test(rel(real))) && !excludedRel(rel(real)))
   projectSfMemo.set(fn, v)
   return v
 }
 const realFile = sf => {
-  const fn = SFC_TS_RE.test(sf.fileName) ? sf.fileName.slice(0, -3) : sf.fileName
+  const fn = sfcRealName(sf.fileName)
   return fn.endsWith('.js') && extraJs.has(fn.slice(0, -3)) ? fn.slice(0, -3) : fn
 }
 function lineOf(node, sf = node.getSourceFile()) {
@@ -1932,7 +2067,9 @@ function resolveSymbol(sym, conf = 'exact', via = []) {
       const imp = ad && (ts.isImportClause(ad) ? ad.parent : (ts.isImportSpecifier(ad) ? ad.parent.parent.parent : null))
       if (imp && ts.isImportDeclaration(imp) && SFC_RE.test(imp.moduleSpecifier.text)) {
         const ms = checker.getSymbolAtLocation(imp.moduleSpecifier); const sd = ms && (ms.declarations || [])[0]
-        if (sd && ts.isSourceFile(sd) && fileNode.has(realFile(sd))) return { id: fileNode.get(realFile(sd)), conf, via: [...via, 'import'] }
+        const real = sd && ts.isSourceFile(sd) ? realFile(sd) : null
+        // `$lib/cart.svelte` may resolve to the rune module `cart.svelte.ts`, which is ordinary TypeScript
+        if (real && SFC_RE.test(real) && fileNode.has(real)) return { id: fileNode.get(real), conf, via: [...via, 'import'] }
       }
       try { sym = checker.getAliasedSymbol(sym) } catch { return null } via.push('import'); continue
     }
@@ -3654,6 +3791,10 @@ function isParamBinding(id) {
 function navCall(node, callee) {
   if (!ts.isCallExpression(node) || !node.arguments.length) return null
   if (ts.isIdentifier(callee) && callee.text === 'navigateTo') return { via: 'navigateTo', arg: node.arguments[0] }
+  if (cfg.sveltekit && ts.isIdentifier(callee) && callee.text === 'goto' && node.arguments[0]) return { via: 'goto', arg: node.arguments[0] }
+  // SvelteKit `redirect(303, '/x')`: status first. Astro `redirect('/x', 303)` keeps the path first.
+  if (cfg.sveltekit && ts.isIdentifier(callee) && callee.text === 'redirect' && node.arguments[1]
+      && ts.isNumericLiteral(node.arguments[0])) return { via: 'redirect', arg: node.arguments[1] }
   if (cfg.astro && ts.isPropertyAccessExpression(callee) && /^(redirect|rewrite)$/.test(callee.name.text)) {
     const recv = unwrap(callee.expression)
     if (ts.isIdentifier(recv) && (recv.text === 'Astro' || isParamBinding(recv))) return { via: callee.name.text, arg: node.arguments[0] }

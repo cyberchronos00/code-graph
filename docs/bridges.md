@@ -146,7 +146,7 @@ and unlinked. While the repo still has a dynamic name, its literal names get no 
 is a literal), including `EventTarget::Any` and the other `EventTarget` values. `emit_filter` / `emit_str_filter` take the event name first and
 record `attrs.target.kind = filter`. Webview files are scanned when they import
 `@tauri-apps/api` or use `window.__TAURI__`. `.svelte` components are read like `.vue` ones:
-their `<script>` blocks and `on*={...}` handler attributes, with references on the component node.
+their `<script>` blocks, template expressions, component tags and `on*={...}` handler attributes, with references on the component node.
 
 Tauri IPC channels (`tauri::ipc::Channel<T>`) stream from a command to the webview. The
 endpoint is `endpoint:tauri-channel:<command>#<arg>` using the Rust argument name; a JS
@@ -225,7 +225,6 @@ listed at the end as `unresolved` (`stats.bridges.dynamic`: a count and up to 20
   and this file creates more than one channel.
 - Bridge registration is still a separate scan from the language plugins.
 - Tauri helper forwarding deeper than the helper's own call sites, a Channel stored and
-  sent from another function, and Svelte template code other than `on*` handler attributes
-  (`{#each}`, `{expr}`, `bind:`). Plain-HTML frontends.
+  sent from another function, and Svelte `bind:` directives. Plain-HTML frontends.
 
 Public-app results: [web / native bridges](validation-log.md#web--native-bridges).

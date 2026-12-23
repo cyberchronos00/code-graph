@@ -1586,6 +1586,12 @@ Angular (shallow clone, `CG_NO_CACHE=1`). Counts are `page:angular:` nodes, Http
 |---|---|---|---|---|---|---|---|
 | realworld-apps/angular-realworld-example-app (a7a19c5) | 50 TS | 2.3 s | 530 / 1,519 | 10 | 19 | 40 | Standalone `provideRouter` with `loadComponent`, nested `children` and `loadChildren` of a default-exported `Routes` array. Spot-checked every route against `app.routes.ts` / `profile.routes.ts`. One `router.navigate([], { relativeTo })` stays unresolved |
 
+SvelteKit (`examples/bookstore-svelte`, `CG_NO_CACHE=1`). Counts are `page:` / `layout:` nodes, `route:` nodes and NAVIGATES_TO edges.
+
+| project | pages | layouts | routes | NAVIGATES_TO | notes |
+|---|---|---|---|---|---|
+| `examples/bookstore-svelte` | 4 | 1 | 3 | 6 | File routes under `src/routes`, including `(shop)`, `[id]` and `[...rest]`. `POST /cart` and `POST /cart?/checkout` are form actions. Linked to `examples/bookstore-django` (`GET /api/books/{id}` matches `GET /api/books/{book_id}/`) |
+
 ## `cg affected` hand-check (#199)
 
 20 changed files sampled at random (seeded) from each corpus, excluding test files; for each, one reported test picked at random from `cg affected <file> --json` (direct or transitive) and its path read by hand against the source. A pair is valid when the test reaches a symbol in the changed file.

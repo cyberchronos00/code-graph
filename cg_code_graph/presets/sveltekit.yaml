@@ -1,0 +1,3 @@
+name: sveltekit
+kind: framework
+docs: https://svelte.dev/docs/kit/routing
