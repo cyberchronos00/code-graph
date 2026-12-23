@@ -198,7 +198,8 @@ def _pick(builder, proto: str, host: str | None = None):
                 return n
             if host.lower() in n.id.lower():
                 return n
-    return hits[0] if len(hits) == 1 else (hits[0] if hits else None)
+        return None
+    return hits[0] if hits else None
 
 
 def attach_laravel_clients(builder, root, st) -> None:
@@ -235,6 +236,8 @@ def attach_laravel_clients(builder, root, st) -> None:
             port = int(_lit_in(port_expr))
         elif _env_default(port_expr) and str(_env_default(port_expr)).isdigit():
             port = int(_env_default(port_expr))
+        elif port_expr and re.fullmatch(r"\d{2,5}", port_expr.strip()):
+            port = int(port_expr.strip())
         port = port or PORTS.get(proto)
         host_l = host.lower()
         if host_l in LOOPBACK:
@@ -427,7 +430,7 @@ def attach_laravel_clients(builder, root, st) -> None:
                 if not nid:
                     continue
                 line = _line_at(txt, m.start())
-                connect(fn_at(rel, line), nid, rel, line, name if name != "mailer" else "mailer", "laravel Mail")
+                connect(fn_at(rel, line), nid, rel, line, "send", "laravel Mail")
         if "Storage::" in txt:
             for m in STORAGE_DISK.finditer(txt):
                 disk = m.group(1)

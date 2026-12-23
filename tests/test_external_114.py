@@ -85,7 +85,7 @@ def test_existing_laravel_disk_and_mail_still_link(tmp_path):
     st = GraphStore(mail)
     ids = _ext(st)
     assert "external:saas:mailgun" in ids and "external:saas:postmark" in ids
-    assert not any(i.startswith("external:smtp:") for i in ids)
+    assert any(i.startswith("external:smtp:") for i in ids)
 
 
 def test_internal_host_rule():

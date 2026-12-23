@@ -1,0 +1,1 @@
+{"name": "fixture/mail44-php", "require": {"phpmailer/phpmailer": "^6.0", "pear/net_smtp": "^1.10"}}

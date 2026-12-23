@@ -111,9 +111,11 @@ def test_laravel_mailers_and_channels(tmp_path):
     assert any(s.endswith("OrderPacked::via") for s in mg)
     assert e["external:saas:mailgun"]["resource"] == "env:MAILGUN_DOMAIN"
     assert ("external:saas:mailgun", "env:MAILGUN_SECRET") in creds
-    # Mail::mailer('postmark') picks the named mailer; smtp is ignored (SMTP is #44)
+    # Mail::mailer('postmark') picks the named mailer; Mail::mailer('smtp') is the SMTP relay (#44)
     assert any(s.endswith("OrderController::receipt") for s, d, _a in ct if d == "external:saas:postmark")
-    assert not any(s.endswith("OrderController::viaSmtp") for s, _d, _a in ct)
+    assert any(s.endswith("OrderController::viaSmtp") and d.startswith("external:smtp") for s, d, _a in ct)
+    assert not any(s.endswith("OrderController::viaSmtp") and d.startswith("external:saas:") for s, d, _a in ct)
+    assert not any(s.endswith("OrderController::ship") and d.startswith("external:smtp") for s, d, _a in ct)
     assert e["external:aws:ses"]["auth"] == "ambient"
     assert any(s.endswith("OrderController::archive") for s, d, _a in ct if d == "external:aws:ses")
     # notification channels
@@ -123,7 +125,7 @@ def test_laravel_mailers_and_channels(tmp_path):
     sg = _edge(ct, "sendgrid", "Bulk::blast")
     assert sg["auth"] == "explicit"
     assert ("external:saas:sendgrid", "env:SENDGRID_API_KEY") in creds
-    assert not any(d.startswith("external:smtp") for _s, d, _a in ct)
+    assert any(d.startswith("external:smtp") for _s, d, _a in ct)
 
 
 def test_django_anymail(tmp_path):

@@ -1,0 +1,1 @@
+{ "name": "mail44-ts", "private": true, "dependencies": { "nodemailer": "6", "imapflow": "1", "imap": "0.8" } }
