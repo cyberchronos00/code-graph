@@ -309,6 +309,29 @@ def plain_js_program(project: Project) -> list[str]:
     return dirs
 
 
+def nested_js_program(project: Project) -> list[str]:
+    """Plain-JS / TS packages under a monorepo root that has no root package.json / tsconfig."""
+    root = Path(project.root)
+    if project.exists("package.json") or project.exists("tsconfig.json") or project.exists("jsconfig.json"):
+        return []
+    out = []
+    try:
+        kids = sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith("."))
+    except OSError:
+        return []
+    for d in kids:
+        if (d / "package.json").is_file() or (d / "tsconfig.json").is_file():
+            out.append(d.name)
+            continue
+        try:
+            for sub in d.iterdir():
+                if sub.is_dir() and ((sub / "package.json").is_file() or (sub / "tsconfig.json").is_file()):
+                    out.append(f"{d.name}/{sub.name}")
+        except OSError:
+            continue
+    return out
+
+
 class TypeScriptPlugin(LanguagePlugin):
     name = "typescript"
 
@@ -316,7 +339,8 @@ class TypeScriptPlugin(LanguagePlugin):
         self.program: TsContext | None = None
 
     def detect(self, project: Project) -> bool:
-        return self.detect_configured(project) or bool(plain_js_program(project))   # any other plain JS project (#136)
+        return (self.detect_configured(project) or bool(plain_js_program(project))
+                or bool(nested_js_program(project)))   # any other plain JS project (#136); nested monorepo packages
 
     def detect_configured(self, project: Project) -> bool:
         """The projects indexed before #136: a tsconfig / jsconfig, or one of the plain-JS special cases."""
@@ -376,6 +400,10 @@ class TypeScriptPlugin(LanguagePlugin):
             from ..tsweb.common import TEST_SKIP_RE, merge_extractor_cfg
             merge_extractor_cfg(ctx.extractor_cfg, src_dirs=pj, skip_re=TEST_SKIP_RE, walk_src=True, allow_js=True)
             ctx.synthesized_js = pj
+        elif not self.detect_configured(project) and (nj := nested_js_program(project)):
+            from ..tsweb.common import TEST_SKIP_RE, merge_extractor_cfg
+            merge_extractor_cfg(ctx.extractor_cfg, src_dirs=nj, skip_re=TEST_SKIP_RE, walk_src=True, allow_js=True)
+            ctx.synthesized_js = nj
         # the walks' directory rules (cg_code_graph/presets: common + typescript skip_dirs, the test walk's
         # test_walk_skip_dirs, the tsconfig files that are resolution input only), adjusted by .cg.yaml skip_dirs.add /
         # keep and include; exclude globs and skip_dirs.add names also drop files the tsconfig itself lists

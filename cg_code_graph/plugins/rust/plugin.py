@@ -89,8 +89,8 @@ class RustPlugin(LanguagePlugin):
     def detect(self, project: Project) -> bool:
         if project.exists("Cargo.toml"):
             return True
-        from .cargo import tauri_crates
-        return bool(tauri_crates(project.root))
+        from .cargo import tauri_crates, nested_crates
+        return bool(tauri_crates(project.root) or nested_crates(project.root))
 
     # ------------------------------------------------------------------ main
     def index(self, project: Project, builder: GraphBuilder, frameworks: list[FrameworkPlugin]) -> dict:

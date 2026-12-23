@@ -118,5 +118,5 @@ Gin and Echo forms are covered by fixtures, not by the example.
 ## Limits
 
 - Fiber, Beego, Buffalo, ent, Bun, and `database/sql` / sqlx raw SQL beyond sqlc are not extracted.
-- gRPC servers and clients wait on Go protocol links.
+- gRPC servers (`pb.Register<Svc>Server`) and clients (`pb.New<Svc>Client`) link to `endpoint:grpc:<Service>.<Method>` from the project's `.proto` files. See [Protocol links](protocols.md#rpc-contracts).
 - Subprocess tests: `exec.Command` / `exec.CommandContext` of `go run ./cmd/x`, a binary produced by `go build -o … ./cmd/x`, or `os.Args[0]` / `os.Executable()` in a `package main` test link to that package's `main` (`via: subprocess`). See [tests](channels-and-tests.md#tests).

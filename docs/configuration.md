@@ -47,6 +47,7 @@ rust:
   targets: off                         # extra rust-analyzer runs: auto (default), off, or [windows, macos]
 protocols:
   external: ["kafka:audit.*"]          # <protocol>:<name glob> handled outside the analysed repos
+  contracts: ["../idl/protos"]         # extra .proto / .thrift directories or files
 jobs:
   wrappers:                            # project job-queue wrappers (#135)
     - {call: JobRunner.enqueue, framework: rq, arg: 1}
