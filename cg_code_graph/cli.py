@@ -15,6 +15,7 @@
   python -m cg_code_graph.cli search <name> --db ... [--kind route] [--compact]
   python -m cg_code_graph.cli brief <task> --db ... [--files F] [--symbols S] [--max-lines N] [--no-snippets] [--json]
   python -m cg_code_graph.cli check [--db DB] [--base REF] [--head REF] [--scope GLOB] [--new-only|--all] [--json]
+  python -m cg_code_graph.cli check --diff [REF] [--since SHA] [--fail-on error|warning|none] [--format text|json|sarif]
   python -m cg_code_graph.cli rules [--dir ROOT] [--target agents|claude|cursor] [--all] [--dry-run]
   python -m cg_code_graph.cli pack --db out/graph.db [-o code-graph.tar.gz]
   python -m cg_code_graph.cli pack <target> --budget 4000 --db ...   (token-budgeted context pack)
@@ -747,6 +748,7 @@ def _main(argv=None):
     p.add_argument("--root", help="checkout the source is read from (default: the indexed root)")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("check", help="pre-PR pass/fail gate: overlay + diff-impact findings (new vs already on base); "
+                       "--diff / --since run the structural diff gate; "
                        "exit 0 clean, 1 blocking findings, 2 missing DB / usage error")
     p.add_argument("--db", help="graph DB (default: out/graph.db, .codegraph/graph.db or graph.db in the checkout)")
     p.add_argument("--root", help="checkout to diff (default: the one you are in)")
@@ -757,6 +759,15 @@ def _main(argv=None):
                    "(the default gate already ignores already-on-base findings)")
     p.add_argument("--all", action="store_true", help="include already-on-base findings in the pass/fail gate")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--diff", nargs="?", const="", default=None,
+                   help="structural diff gate: working tree (no value), staged, or a git range such as main..HEAD")
+    p.add_argument("--since", help="structural diff gate: working tree versus this SHA (same as --diff SHA)")
+    p.add_argument("--fail-on", dest="fail_on", default="error", choices=["error", "warning", "none"],
+                   help="diff gate: exit 1 when a finding at this severity or higher remains (default: error)")
+    p.add_argument("--format", dest="fmt", default=None, choices=["text", "json", "sarif"],
+                   help="diff gate output: text (default), json, or SARIF 2.1.0")
+    p.add_argument("--auto-refresh", action="store_true",
+                   help="incrementally refresh stale files before checking")
     p = sub.add_parser("agents", help="opt-in: add cg usage guidance (and the cg MCP entry) to AGENTS.md / CLAUDE.md / Cursor rules; previews and asks first")
     p.add_argument("action", choices=["install", "update", "remove", "show"])
     p.add_argument("--dir", default=".", help="project root (default: current directory)")
@@ -1703,6 +1714,27 @@ def stale_cmd(a) -> int:
 def check_cmd(a) -> int:
     """`cg check`: exit 0 clean, 1 blocking findings, 2 missing DB / usage error."""
     from . import check as C
+    diff_mode = a.diff is not None or bool(a.since)
+    if diff_mode:
+        from . import check_diff as D
+        if a.new_only or a.all:
+            print("cg check: --new-only / --all apply to the default gate; use --fail-on with --diff / --since",
+                  file=sys.stderr)
+            return 2
+        fmt = "json" if a.json and not a.fmt else (a.fmt or ("json" if a.json else "text"))
+        try:
+            res = D.run(a.db, root=a.root, diff=a.diff, since=a.since, fail_on=a.fail_on or "error",
+                        auto_refresh=bool(a.auto_refresh), scope=a.scope)
+        except D.DiffCheckError as ex:
+            print(f"cg check: {ex}", file=sys.stderr)
+            return 2
+        if fmt == "json":
+            print(D.to_json(res))
+        elif fmt == "sarif":
+            print(json.dumps(D.to_sarif(res), indent=1))
+        else:
+            print(D.render(res))
+        return res["exit_code"]
     if a.new_only and a.all:
         print("cg check: --new-only and --all cannot be used together", file=sys.stderr)
         return 2
@@ -1712,7 +1744,10 @@ def check_cmd(a) -> int:
     except C.CheckError as ex:
         print(f"cg check: {ex}", file=sys.stderr)
         return 2
-    print(C.to_json(res) if a.json else C.render(res))
+    if a.fmt == "sarif":
+        print("cg check: --format sarif needs --diff or --since", file=sys.stderr)
+        return 2
+    print(C.to_json(res) if a.json or a.fmt == "json" else C.render(res))
     return res["exit_code"]
 
 

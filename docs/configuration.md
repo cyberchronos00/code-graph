@@ -68,6 +68,10 @@ diff_impact:
   siblings: true                             # `cg diff-impact`: add the `Siblings not changed` section by default
   duplicates: true                           # `cg diff-impact --overlay` / `cg verify`: possible duplicates of new symbols
   siblings_limit: 10                         # `cg diff-impact` / `cg verify`: siblings shown, strongest first (0: all)
+boundaries:                                  # `cg check --diff`: from glob must not import forbid glob
+  - {from: "app/api/**", forbid: "app/db/**", message: "API talks to services, not the DB", severity: error}
+forbidden_imports:                           # alias of boundaries (same rule shape)
+  - {from: "src/ui/**", forbid: "src/internal/**"}
 ```
 
 Comments in the file are the meanings. Flags and env vars that override a key:

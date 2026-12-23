@@ -58,7 +58,7 @@ A registry entry may set `tools` (written by `cg install --migrate` from that ho
 | `diff_impact` | what a diff of the server's checkout affects: changed symbols, callers, callees, tests, siblings not changed, possible duplicates (`base`, `head`, `siblings`, `siblings_limit`, `overlay`, `duplicates`) |
 | `brief` | start here for an unfamiliar task or issue, before grep: budgeted starting points, connections, reuse, tests and snippets (`files`, `symbols`, `max_lines`, `include_snippets`) |
 | `pack` | token-budgeted context for a `target` symbol, `file` or `diff` / `since`: definition, 1-hop signatures, covering tests, omission counts and coverage confidence (`budget`, default 4000; `format` `markdown` or `json`) |
-| `check` | end of task, before opening a PR: pass/fail gate of what the diff changed, what it affects, new findings versus already on base (`base`, `head`, `scope`, `new_only`, `all`, `json`) |
+| `check` | end of task, before opening a PR: pass/fail gate of what the diff changed, what it affects, new findings versus already on base (`base`, `head`, `scope`, `new_only`, `all`, `json`). `diff` / `since` run the structural diff gate (`fail_on`, `format` `text`\|`json`\|`sarif`, `auto_refresh`) |
 | `explore` | start here for a broad question: matching symbols' source, entry points, call paths and blast radius, within a token budget |
 | `reaches` | what depends on the targets, grouped by entry classification; `connection` keeps one database connection and an edge on another one shows `conn=<name>` ([connections](cli.md#database-connections)) |
 | `impact` | callers of a method up to entry points; overrides listed apart from callers; a `connections:` line when the method uses a non-default database connection |

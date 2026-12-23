@@ -1750,14 +1750,36 @@ def _check_root() -> str | None:
 
 @tool
 def check(base: str = "", head: str = "", scope: str = "", new_only: bool = False,
-          all: bool = False, json: bool = False) -> str:
+          all: bool = False, json: bool = False, diff: str | None = None, since: str | None = None,
+          fail_on: str = "error", format: str = "text", auto_refresh: bool = False) -> str:
     """Use at the end of a task, before opening a PR: one pass/fail gate over the overlay and the diff.
     Lists what changed, which symbols / routes / contracts it affects, and findings (siblings not changed,
     possible duplicates) marked new in this PR or already on base. Default gate fails only on new findings
     so pre-existing base issues do not fail the PR; all=true includes already-on-base findings.
     new_only=true hides the already-on-base rows. json=true returns pure JSON with status, counts and
-    findings. base defaults to the auto-detected base branch; head defaults to the working tree."""
+    findings. base defaults to the auto-detected base branch; head defaults to the working tree.
+    Pass diff (working tree when empty, staged, or a range such as main..HEAD) or since=<sha> to run
+    the structural diff gate: unupdated callers, dangling / dead exports, contract drift, new cycles,
+    .cg.yaml boundaries, and untested production changes, plus an affected-test summary.
+    fail_on is error (default), warning or none. format is text, json or sarif. auto_refresh
+    incrementally re-indexes stale files first."""
     from . import check as C
+    diff_mode = diff is not None or bool(since)
+    want_json = json or format == "json"
+    if diff_mode:
+        from . import check_diff as D
+        if new_only or all:
+            err = "check: new_only / all apply to the default gate; use fail_on with diff / since"
+            return D.to_json({"ok": False, "status": "error", "exit_code": 2, "error": err}) if want_json else err
+        try:
+            res = D.run(STATE.get("db"), root=_check_root(), diff=diff, since=since,
+                        fail_on=fail_on or "error", auto_refresh=auto_refresh, scope=scope or None)
+        except D.DiffCheckError as ex:
+            err = f"check: {ex}"
+            return D.to_json({"ok": False, "status": "error", "exit_code": 2, "error": str(ex)}) if want_json else err
+        if format == "sarif":
+            return D.to_json(D.to_sarif(res))
+        return D.to_json(res) if want_json else D.render(res)
     if new_only and all:
         err = "check: new_only and all cannot be used together"
         return C.to_json({"ok": False, "status": "error", "exit_code": 2, "error": err}) if json else err
