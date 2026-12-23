@@ -75,6 +75,7 @@ cg describes the indexed code. It does not model what a process does at run time
 - A project-specific guard name counts when it matches `auth.extra_patterns` or `--auth-pattern`.
 - A sent-but-not-forwarded key is an object literal passed to a helper whose request keys are known, one call level deep. Spreads, runtime keys, and opaque objects are omitted, so no gap is reported for them.
 - A realtime subscription wrapper (the channel is a parameter of the function that calls `echo.private(name)`) is expanded at its call sites, with one extra wrapper level. A third level, a call-site argument that is not a literal or template (a runtime value), a wrapper stored in an object or passed as a callback, and pusher-js `subscribe` wrappers stay unresolved: no `channel_sub` is emitted and `cg coverage --details` counts the call site.
+- Raw WebSocket message names use the dispatch keys `type`, `event`, `kind` and `op`. A `switch` on another field is ignored. SSE records named `event:` values and `addEventListener` names; the default `message` event stays on the connection. SignalR, Phoenix and Action Cable extraction covers the JS / TS client APIs listed in [protocols](protocols.md); C# hubs, Elixir channels and Ruby Action Cable servers are not read. A Socket.IO receive wrapper in Dart / Kotlin / Swift (`socket.on(event, handler)` whose event is a parameter) expands one call-site level when the event is a literal.
 
 ## Attack surface
 

@@ -111,6 +111,25 @@ def index(prog, b, walk_body) -> dict:
     if not objs:
         return {}
 
+    client_ns: dict[tuple[str, str], str] = {}
+    for m in prog.modules.values():
+        for sub in ast.walk(m.tree):
+            if not (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr == "connect"
+                    and isinstance(sub.func.value, ast.Name)):
+                continue
+            if objs.get((m.name, sub.func.value.id)) != "client":
+                imp = m.imports.get(sub.func.value.id)
+                if not (imp and imp[0] == "sym" and objs.get((imp[1], imp[2])) == "client"):
+                    continue
+            nsv = _kw(sub, "namespaces")
+            names = []
+            if isinstance(nsv, (ast.List, ast.Tuple)):
+                names = [_str(x) for x in nsv.elts if _str(x)]
+            elif _str(nsv):
+                names = [_str(nsv)]
+            if len(names) == 1:
+                client_ns[(m.name, sub.func.value.id)] = names[0] if names[0].startswith("/") else "/" + names[0]
+
     def obj_of(m, name):
         if (m.name, name) in objs:
             return objs[(m.name, name)]
@@ -182,7 +201,7 @@ def index(prog, b, walk_body) -> dict:
             if not role:
                 continue
             a = sub.func.attr
-            ns = _str(_kw(sub, "namespace")) or "/"
+            ns = _str(_kw(sub, "namespace")) or client_ns.get((m.name, sub.func.value.id), "/")
             if a == "on" and len(sub.args) >= 2:          # sio.on('event', handler)
                 ev = _event(sub.args[0])
                 h = prog.infer(sub.args[1], _ctx(prog, f))

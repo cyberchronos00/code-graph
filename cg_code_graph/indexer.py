@@ -377,6 +377,12 @@ def _index_project(root: str | Path, db_path: str | Path, name: str | None = Non
     if (nsst := apply_native_sio(project, builder)):
         nsst["seconds"] = round(time.time() - t_ns, 2)
         stats["realtime_native"] = nsst
+    # realtime follow-ups (#147): message names, more clients / servers, SignalR / Phoenix / Action Cable
+    from .realtime_followups import apply as apply_rt_follow
+    t_rf = time.time()
+    if (rfst := apply_rt_follow(project, builder)):
+        rfst["seconds"] = round(time.time() - t_rf, 2)
+        stats["realtime_followups"] = rfst
     # webhook receivers: signature checks on routes and the provider events they handle (#37)
     from .webhooks import apply as apply_webhooks
     t_wh = time.time()

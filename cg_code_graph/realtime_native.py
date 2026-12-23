@@ -40,6 +40,7 @@ class Native(BrokerScan):
     def __init__(self, project, b, sock=None):
         super().__init__(project, b, sock)
         self._consts = {}
+        self.wrappers = []          # (fn, event param, namespace, role, lib, file, pos)
 
     def val(self, f, pos, expr):
         """value() plus Dart / Kotlin `'$x/${y}'` and Swift `"\\(x)"` interpolation and `Owner.CONST` string
@@ -90,6 +91,7 @@ class Native(BrokerScan):
             if len(hits) != 1:
                 continue                                    # none, or a Rust file with both server and client
             self.file(f, src, ext, *hits[0])
+        self.expand_wrappers()
         out = {k: v for k, v in self.st.items() if v}
         if out and self.samples:
             out["samples"] = dict(self.samples)
@@ -218,6 +220,11 @@ class Native(BrokerScan):
             if re.match(r"(?:clientEvent\s*:|Socket\s*\.\s*EVENT_|SocketClientEvent\.|\.)", first):
                 continue                                    # Swift `on(clientEvent: .connect)`, Kotlin Socket.EVENT_CONNECT
             ev, econf = self.val(f, pos, first)
+            if (ev is None or _whole_ph(ev)) and meth in ("on", "once") and re.fullmatch(r"[A-Za-z_]\w*", first):
+                wrap_fn, _lo, _hi = self.s.fn_bounds(f, pos)
+                if wrap_fn and first in [p for p, _d in self.s.params(f, wrap_fn)]:
+                    self.wrappers.append((wrap_fn, first, ns or "/", role, lib, f, pos))
+                    continue
             if ev is None or _whole_ph(ev):
                 self.miss(f"socketio_{'receive' if meth in ('on', 'once') else 'send'}_unresolved", f"{f}:{self.s.line_of(f, pos)}")
                 continue
@@ -260,6 +267,66 @@ class Native(BrokerScan):
                               library=lib, process=role, room=rv, broadcast=True if re.search(r"\.\s*broadcast\b", chain) else None,
                               node_attrs={"namespace": ns, "event": ev})
                 self.st["socketio_sends"] += 1
+
+    def expand_wrappers(self):
+        """`socket.on(event, handler)` whose event is a parameter: resolve at call sites with a literal event."""
+        if not self.wrappers:
+            return
+        from collections import defaultdict
+        by_fn = defaultdict(list)
+        for w in self.wrappers:
+            by_fn[w[0]].append(w)
+        into = defaultdict(list)
+        for e in self.b.edges.values():
+            if e.kind in ("CALLS", "TEST_CALLS") and e.dst in by_fn and e.file and e.line:
+                into[e.dst].append(e)
+        from .protocols import protocol_receive
+        for fn, ws in by_fn.items():
+            n = self.b.nodes.get(fn)
+            if n is None or not n.file:
+                continue
+            params = [p for p, _d in self.s.params(n.file, fn)]
+            short = re.split(r"[.#:]", n.name or fn)[-1]
+            sites = list(into.get(fn, ()))
+            # same-file call sites the call graph missed (`state.socket` wrappers called as `listen('e', h)`)
+            if n.file:
+                src = self.s.text(n.file)
+                for m in re.finditer(rf"\b{re.escape(short)}\s*\(", src):
+                    if self.s.masked(n.file, m.start()):
+                        continue
+                    sites.append(type("E", (), {"file": n.file, "line": self.s.line_of(n.file, m.start()), "src": self.fn_at(n.file, m.start())})())
+            seen = set()
+            for e in sites:
+                src = self.s.text(e.file)
+                lo = self.s.off(e.file, e.line)
+                window = src[lo:lo + 400]
+                cm = re.search(rf"\b{re.escape(short)}\s*\(", window)
+                if not cm:
+                    continue
+                a = _args(window, cm.end() - 1)
+                for wrap_fn, param, ns, role, lib, wf, pos in ws:
+                    if param not in params:
+                        continue
+                    idx = params.index(param)
+                    if idx >= len(a):
+                        continue
+                    ev, econf = self.val(e.file, lo, a[idx])
+                    if not ev or _whole_ph(ev) or ev in LIFECYCLE or ev in LIFE_EXTRA:
+                        continue
+                    hid = e.src or self.fn_at(e.file, lo)
+                    if hid is None or self.is_test(e.file, hid):
+                        continue
+                    name = f"{ns}#{ev}"
+                    key = ("r", name, hid, e.line)
+                    if key in self.done or key in seen:
+                        continue
+                    seen.add(key)
+                    self.done.add(key)
+                    protocol_receive(self.b, "socketio", name, hid, e.file, e.line, econf or EXACT,
+                                     guards=[] if role == "server" else None, library=lib, process=role,
+                                     via=fn, node_attrs={"namespace": ns, "event": ev})
+                    self.st["socketio_receivers"] += 1
+                    self.st["socketio_wrappers"] += 1
 
 
 def apply(project, builder, sock=None) -> dict:

@@ -10,12 +10,16 @@ A = "adapter"
 register(Protocol("http", "tcp", "HTTP request: client endpoint http:<METHOD> <path> -> route (MATCHES_ROUTE, cg link)",
                   matcher=M.path, ports=(80, 443), schemes=("http", "https"), source=A, kinds=("http", "route"), guards=True))
 register(Protocol("ws", "tcp", "WebSocket connection: client endpoint http:WS <path> (browser WebSocket, ws, Dart "
-                  "web_socket_channel) -> route:WS <path> (ws servers, express-ws, @fastify/websocket, Hono, FastAPI / "
-                  "Starlette, Django Channels consumers, python websockets)", matcher=M.path, ports=(80, 443),
-                  schemes=("ws", "wss"), source=A, kinds=("http", "route"), guards=True))
+                  "web_socket_channel, Python websockets / aiohttp, Rust tungstenite) -> route:WS <path> (ws servers, "
+                  "express-ws, @fastify/websocket, Hono, FastAPI / Starlette, Django Channels consumers, python "
+                  "websockets, Dart shelf / WebSocketTransformer). Message names inside a connection are "
+                  "endpoint:ws:<path>#<type> (dispatch key `type`)", matcher=M.path_hash, ports=(80, 443),
+                  schemes=("ws", "wss"), kinds=("endpoint", "http", "route"), guards=True, directional=True))
 register(Protocol("sse", "tcp", "Server-Sent Events stream: EventSource / fetchEventSource client endpoint (http:GET with "
-                  "stream sse) -> a route answering text/event-stream (Nest @Sse, Hono streamSSE, EventSourceResponse)",
-                  matcher=M.path, ports=(80, 443), schemes=("http", "https"), source=A, kinds=("http", "route"), guards=True))
+                  "stream sse) -> a route answering text/event-stream (Nest @Sse, Hono streamSSE, EventSourceResponse). "
+                  "Named events are endpoint:sse:<path>#<event>",
+                  matcher=M.path_hash, ports=(80, 443), schemes=("http", "https"), kinds=("endpoint", "http", "route"),
+                  guards=True, directional=True))
 register(Protocol("graphql", "tcp", "GraphQL field <Type>.<field> (cg_code_graph/graphql.py): "
                   "operations (useQuery / client.query / codegen hooks / gql documents / Apollo mobile / Ferry) -> "
                   "schema resolvers (resolver maps, graphene, strawberry, ariadne, Nest, Lighthouse, async-graphql, "
@@ -82,8 +86,15 @@ register(Protocol("redis-pubsub", "tcp", "Redis PUBLISH -> SUBSCRIBE / PSUBSCRIB
 register(Protocol("redis-stream", "tcp", "Redis stream key: XADD -> XREAD / XREADGROUP (consumer group)", fanout=True,
                   ports=(6379,), schemes=("redis", "rediss")))
 register(Protocol("socketio", "tcp", "Socket.IO event (<namespace>#<event>; emit -> on, both directions; python-socketio "
-                  "and JS / TS socket.io servers, socket.io-client and Nest gateways)", matcher=M.template, ports=(80, 443), schemes=("ws", "wss", "http", "https"), guards=True,
+                  "and JS / TS socket.io servers, socket.io-client and Nest gateways, Dart / Kotlin / Swift / Rust "
+                  "clients, Java netty-socketio servers)", matcher=M.template, ports=(80, 443), schemes=("ws", "wss", "http", "https"), guards=True,
                   directional=True))
+register(Protocol("signalr", "tcp", "SignalR hub method (<hub>#<method>; invoke / send -> On / Hub method)",
+                  matcher=M.template, ports=(80, 443), schemes=("http", "https", "ws", "wss"), directional=True))
+register(Protocol("phoenix", "tcp", "Phoenix channel event (<topic>#<event>; push -> on / handle_in)",
+                  matcher=M.template, ports=(80, 443), schemes=("ws", "wss", "http", "https"), directional=True))
+register(Protocol("actioncable", "tcp", "Action Cable channel (<channel>; subscriptions.create -> Channel)",
+                  matcher=M.template, ports=(80, 443), schemes=("ws", "wss", "http", "https"), directional=True))
 register(Protocol("webhook", "tcp", "Webhook event <provider>:<event> (cg_code_graph/webhooks.py): a provider (Stripe, GitHub, "
                   "svix, Twilio, ...) posts it to a receiver route; receivers record their signature check as a guard",
                   matcher=M.webhook, fanout=True, guards=True, ports=(443,), schemes=("https",), framework_senders=("*",)))

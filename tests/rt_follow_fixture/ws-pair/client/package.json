@@ -1,0 +1,1 @@
+{"name": "live-web", "dependencies": {"@microsoft/signalr": "^8.0.0", "phoenix": "^1.7.0", "@rails/actioncable": "^7.0.0"}}
