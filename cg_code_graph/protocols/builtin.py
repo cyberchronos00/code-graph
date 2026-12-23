@@ -88,6 +88,24 @@ register(Protocol("redis-pubsub", "tcp", "Redis PUBLISH -> SUBSCRIBE / PSUBSCRIB
                   fanout=True, ports=(6379,), schemes=("redis", "rediss")))
 register(Protocol("redis-stream", "tcp", "Redis stream key: XADD -> XREAD / XREADGROUP (consumer group)", fanout=True,
                   ports=(6379,), schemes=("redis", "rediss")))
+register(Protocol("sqs", "tcp", "Amazon SQS queue (SendMessage -> ReceiveMessage / @SqsListener)", fanout=True,
+                  ports=(443,), schemes=("https",)))
+register(Protocol("sns", "tcp", "Amazon SNS topic (Publish -> subscription / Lambda)", fanout=True,
+                  ports=(443,), schemes=("https",)))
+register(Protocol("eventbridge", "tcp", "Amazon EventBridge `<source>/<detail-type>` (PutEvents -> rule)", fanout=True,
+                  ports=(443,), schemes=("https",)))
+register(Protocol("pubsub", "tcp", "Google Pub/Sub topic (publish -> subscription)", fanout=True,
+                  ports=(443,), schemes=("https",)))
+register(Protocol("servicebus", "tcp", "Azure Service Bus queue or topic (sender -> receiver)", fanout=True,
+                  ports=(443, 5671), schemes=("https", "amqps")))
+register(Protocol("eventhub", "tcp", "Azure Event Hub (producer -> consumer)", fanout=True,
+                  ports=(443, 5671), schemes=("https", "amqps")))
+register(Protocol("stomp", "tcp", "STOMP destination (send / publish -> subscribe; Spring @MessageMapping)",
+                  matcher=M.mqtt, fanout=True, ports=(61613,), schemes=("stomp",)))
+register(Protocol("zmq", "tcp", "ZeroMQ socket endpoint (connect -> bind)", fanout=True,
+                  ports=(), schemes=("tcp", "ipc", "inproc")))
+register(Protocol("zmq-pubsub", "tcp", "ZeroMQ PUB/SUB topic (send -> SUBSCRIBE prefix)", matcher=M.glob, fanout=True,
+                  ports=(), schemes=("tcp", "ipc")))
 register(Protocol("socketio", "tcp", "Socket.IO event (<namespace>#<event>; emit -> on, both directions; python-socketio "
                   "and JS / TS socket.io servers, socket.io-client and Nest gateways, Dart / Kotlin / Swift / Rust "
                   "clients, Java netty-socketio servers)", matcher=M.template, ports=(80, 443), schemes=("ws", "wss", "http", "https"), guards=True,

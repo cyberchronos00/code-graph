@@ -1,6 +1,6 @@
 # Java
 
-What `.java` adds beyond [Install](install.md), [CLI specs](cli.md#query-targets-specs), and [Graph schema](schema.md): the heuristic syntax layer and the ids those pages do not spell out. Toolchain fit: `cg doctor`. Why a file stayed heuristic: `cg coverage`.
+What `.java` adds beyond [Install](install.md), [CLI specs](cli.md#query-targets-specs), and [Graph schema](schema.md): the heuristic syntax layer and the ids those pages do not spell out. Toolchain fit: `cg doctor`. Why a file stayed heuristic: `cg coverage`. Kafka (`kafka-clients`, Spring `@KafkaListener` / `KafkaTemplate`), Spring AMQP (`@RabbitListener`, `RabbitTemplate.convertAndSend`) and the RabbitMQ Java client (`basicPublish` / `basicConsume`) are [protocol links](protocols.md).
 
 ## Modes
 

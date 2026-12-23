@@ -49,7 +49,7 @@ Java in that index becomes `java` nodes with the [Java plugin's ids](java.md#wha
 
 | spec or id | selects |
 |---|---|
-| `method:<Type>.<name>`, `function:<pkg>.<name>` | a member, or a top-level / extension function (`receiver` on an extension) |
+| `method:<Type>.<name>`, `function:<pkg>.<name>` | a member, or a top-level / extension function (`receiver` on an extension). A file with no `package` declaration uses `function:<path>#<name>` (`function:Send.kt#main`), so two default-package `fun main` functions stay distinct nodes |
 | `class:<Owner>.1`, `method:<Owner>.1.f` | an anonymous `object : X { override fun f() }`. Numbering matches [Java anonymous classes](java.md#what-is-extracted): `Foo.1` on a class or property, `Foo.method.1` when the `object :` sits in a method. Calls inside that object belong to `Foo.1.f`, not to a same-named member of the enclosing class |
 | `function:pkg.name@android` | one platform's `actual` (`IMPLEMENTED_BY` from `expect`). Source sets (`androidMain`, `iosMain`, `iosTest`, …) carry platform tags — `cg platforms`, `--platform` |
 | `page:kotlin:orders/{id}` | Compose Navigation, typed routes, or Navigation 3 `entry`. A nested destination keeps its outer class (`page:kotlin:SettingsRoute.Standard`); a wrapper of `composable<T>` still yields a page (`attrs.wrapper`) |

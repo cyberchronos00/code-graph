@@ -9,6 +9,15 @@ key, channel or subject, within a repo and across repos (`cg link`).
   endpoint:redis-stream:<key>            XADD -> XREAD / XREADGROUP (attrs.group)
   endpoint:mqtt:<topic>                  publish -> subscribe (`+` / `#`)
   endpoint:nats:<subject>                publish / request -> subscribe (`*` / `>`, attrs.group: queue group)
+  endpoint:sqs:<queue>                   SQS SendMessage / ReceiveMessage / @SqsListener
+  endpoint:sns:<topic>                   SNS Publish / subscribe
+  endpoint:eventbridge:<source>/<type>   EventBridge PutEvents
+  endpoint:pubsub:<topic>                Google Pub/Sub publish / subscribe
+  endpoint:servicebus:<queue-or-topic>   Azure Service Bus sender / receiver
+  endpoint:eventhub:<hub>                Azure Event Hubs producer / consumer
+  endpoint:stomp:<destination>           STOMP send / subscribe; Spring @MessageMapping / convertAndSend
+  endpoint:zmq:<endpoint>                ZeroMQ bind / connect
+  endpoint:zmq-pubsub:<topic>            ZeroMQ PUB / SUB topics
 
 Libraries:
   JS / TS   kafkajs, @confluentinc/kafka-javascript, node-rdkafka; amqplib, amqp-connection-manager; ioredis,
@@ -16,6 +25,9 @@ Libraries:
   Python    confluent-kafka, kafka-python, aiokafka, faust; pika, aio-pika; redis-py (redis.asyncio); paho-mqtt,
             aiomqtt / asyncio-mqtt, gmqtt; nats-py
   PHP       php-amqplib; Laravel `Redis::publish` / `Redis::subscribe`, Predis / phpredis; php-mqtt/client
+  Java      kafka-clients, Spring Kafka / Spring AMQP, RabbitMQ Java client (see brokers_part2)
+  Go        sarama, kafka-go, confluent-kafka-go, amqp091-go, nats.go, paho.mqtt.golang
+  Dart / Swift / C++  mqtt_client, dart_amqp, CocoaMQTT, NATS, librdkafka, cppzmq, paho.mqtt.cpp
 
 Names: string literals, constants (same file, imported upper-case constants, TS enums / `as const` members), locals
 and `this.x` / `self.x` fields assigned one, templates / f-strings / concatenation (`orders.{id}`, heuristic),
@@ -64,6 +76,13 @@ KT_LIBS = {
 RS_LIBS = {
     "kafka": r"rdkafka", "amqp": r"lapin|amqprs", "nats": r"async_nats|nats", "mqtt": r"rumqttc|paho_mqtt",
     "redis": r"redis",
+}
+GO_LIBS = {
+    "kafka": r"github.com/IBM/sarama|github.com/Shopify/sarama|github.com/segmentio/kafka-go|github.com/confluentinc/confluent-kafka-go",
+    "amqp": r"github.com/rabbitmq/amqp091-go|github.com/streadway/amqp",
+    "nats": r"github.com/nats-io/nats.go",
+    "mqtt": r"github.com/eclipse/paho.mqtt.golang",
+    "redis": r"github.com/redis/go-redis|github.com/go-redis/redis",
 }
 # object names that tell the protocol of a `.publish(` / `.subscribe(` without an import in the file
 HINTS = {"kafka": r"kafka|producer|consumer", "amqp": r"amqp|rabbit|channel|\bch\b|chan\b",
@@ -326,6 +345,14 @@ class Scan:
             if re.fullmatch(r"[A-Z][A-Z0-9_]{2,}", name):
                 return self.ident(file, pos, name, field=False, depth=depth, globals_only=True)
             return self.settings_field(name, depth)
+        m = re.fullmatch(r"\$\{([^}:]+)(?::([^}]*))?\}", e)
+        if m:
+            hit = self.cfg_lookup(m.group(1).strip())
+            if hit:
+                return hit, HEURISTIC
+            if m.group(2) is not None and m.group(2) != "":
+                return m.group(2).strip().strip("'\""), HEURISTIC
+            return f"env:{m.group(1).strip()}", HEURISTIC
         return None, None
 
 
@@ -524,6 +551,7 @@ class Scan:
     # ---------------------------------------------------------------- endpoints
     def send(self, proto, name, conf, file, pos, lib, how, role="publish", **attrs):
         from .protocols import protocol_send
+        name, conf = self.cfg_name(name, conf)
         if name is None or _whole_ph(name):
             self.miss(f"{proto}_send_unresolved", f"{file}:{self.s.line_of(file, pos)}")
             return
@@ -543,6 +571,7 @@ class Scan:
 
     def recv(self, proto, name, conf, file, pos, handler, lib, how, **attrs):
         from .protocols import protocol_receive
+        name, conf = self.cfg_name(name, conf)
         if name is None or _whole_ph(name) or re.match(r"(?:queue:)?\{[^{}]*\}[./:]", name):
             # unknown, or an unknown prefix (`{base_topic}/#`): as a wildcard it would take every topic
             self.miss(f"{proto}_receive_unresolved", f"{file}:{self.s.line_of(file, pos)} {name or ''}")
@@ -574,6 +603,10 @@ class Scan:
             table, imp = KT_LIBS, r"^\s*import\s+(?:{p})\b"
         elif file.endswith(".rs"):
             table, imp = RS_LIBS, r"^\s*(?:pub\s+)?use\s+(?:{p})\b|\b(?:{p})::"
+        elif file.endswith(".java"):
+            table, imp = KT_LIBS, r"^\s*import\s+(?:{p})\b"
+        elif file.endswith(".go"):
+            table, imp = GO_LIBS, r"\"(?:{p})(?:/[\w./-]*)?\""
         else:
             return set()
         return {k for k, p in table.items() if re.search(imp.replace("{p}", p), src, re.M)}
@@ -623,27 +656,32 @@ class Scan:
         return None
 
     def run(self) -> dict:
-        files = [f for f in sorted(self.s.files) if f.endswith(JS_EXT + (".py", ".php", ".kt", ".rs")) and not f.endswith(".d.ts")]
+        extra = (".java", ".go", ".dart", ".swift", ".cc", ".cpp", ".cxx", ".c++", ".kts")
+        files = [f for f in sorted(self.s.files)
+                 if f.endswith(JS_EXT + (".py", ".php", ".kt", ".rs") + extra) and not f.endswith(".d.ts")]
         libs = {}
         for f in files:
             src = self.s.text(f)
             libs[f] = self.libs_of(f, src)
             self.used |= libs[f]
-        if not self.used:
-            return {}
+        from .brokers_part2 import apply_part2
         for f in files:
             src = self.s.text(f)
             if f.endswith(JS_EXT):
                 self.js_file(f, src, libs[f])
             elif f.endswith(".py"):
                 self.py_file(f, src, libs[f])
-            elif f.endswith(".kt"):
+            elif f.endswith((".kt", ".kts")):
                 self.kt_file(f, src, libs[f])
             elif f.endswith(".rs"):
                 self.rs_file(f, src, libs[f])
-            else:
+            elif f.endswith(".php"):
                 self.php_file(f, src, libs[f])
+        apply_part2(self, files, libs)
+        if not self.used and not any(self.st.values()):
+            return {}
         self.finish_amqp()
+        self.attach_broker_externals()
         out = {k: v for k, v in self.st.items() if v}
         if not out:
             return {}
@@ -727,6 +765,23 @@ class Scan:
                 self.send("redis-stream", v, c, f, pos, self._lib("redis", "js"), "XADD", role="publish")
             elif meth in ("xreadgroup", "xReadGroup", "xread", "xRead") and self.proto_for(fl, obj, ("redis",), cl, meth) == "redis":
                 self.redis_stream_read(f, pos, a, meth)
+        # kafkajs: kafka.producer().send({ topic, messages }) without a local producer binding
+        if "kafka" in self.used:
+            for m in re.finditer(r"\.producer\s*\(\s*\)\s*\.\s*(send|sendBatch)\s*\(", src):
+                if self.s.masked(f, m.start()):
+                    continue
+                a = _args(src, m.end() - 1)
+                if not a:
+                    continue
+                pos = m.start()
+                if m.group(1) == "send" and _key(a[0], "topic") is not None and _key(a[0], "messages") is not None:
+                    v, c = self.value(f, pos, _key(a[0], "topic"))
+                    self.send("kafka", v, c, f, pos, "kafkajs", "producer.send()", role="produce")
+                elif m.group(1) == "sendBatch":
+                    tm = _key(a[0], "topicMessages") or ""
+                    for t in re.finditer(r"\btopic\s*:\s*([^,}\n]+)", tm):
+                        v, c = self.value(f, pos, t.group(1))
+                        self.send("kafka", v, c, f, pos, "kafkajs", "producer.sendBatch()", role="produce")
 
     def _lib(self, p, lang):
         return {"js": {"redis": "ioredis / node-redis", "mqtt": "mqtt", "nats": "nats", "kafka": "kafkajs", "amqp": "amqplib"},
@@ -1090,7 +1145,7 @@ class Scan:
 
     # ---------------------------------------------------------------- Kotlin (JVM clients, Spring)
     def kt_file(self, f, src, fl):
-        if not fl:
+        if not fl and "@SqsListener" not in src and "@MessageMapping" not in src:
             return
         # Spring listeners: @KafkaListener(topics = ["a", "b"], groupId = "g"), @RabbitListener(queues = ["q"]),
         # @RabbitListener(bindings = [QueueBinding(value = Queue("q"), exchange = Exchange("ex"), key = ["k"])])
@@ -1110,6 +1165,14 @@ class Scan:
                         v, c = _regex_glob(v), HEURISTIC
                     self.recv("kafka", v, c, f, m.start(), h, "spring-kafka", "@KafkaListener",
                               group=self.value(f, m.start(), g)[0] if g else None)
+            elif m.group(1) == "SqsListener":
+                qs = _kw(a, "value") or _kw(a, "queueNames") or (a[0] if a else None)
+                for q in _list(_kt_arr(qs)):
+                    v, c = self.value(f, m.start(), q)
+                    if v and ("/" in v or v.startswith("http") or v.startswith("arn:")):
+                        v = v.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+                    self.recv("sqs", v, c, f, m.start(), h, "spring-cloud-aws", "@SqsListener")
+                    self.used.add("sqs")
             elif m.group(1) == "RabbitListener" and "amqp" in fl:
                 qs = _kw(a, "queues") or _kw(a, "queuesToDeclare")
                 for q in _list(_kt_arr(qs)):
@@ -1205,6 +1268,8 @@ class Scan:
     def annotated_fn(self, f, src, at):
         """The function declared after an annotation ending near `at`."""
         m = re.compile(r"[\s\S]{0,400}?\bfun\s+(?:<[^>]*>\s*)?(\w+)").match(src, at)
+        if not m:
+            m = re.compile(r"[\s\S]{0,400}?(?:public|protected|private|static|final|synchronized|\s)+[\w.<>,\[\]\s]+\s+(\w+)\s*\(").match(src, at)
         if not m:
             return None
         line = self.s.line_of(f, m.start(1))
@@ -1405,6 +1470,64 @@ class Scan:
                 self.recv("amqp", f"queue:{qid[2:]}", RESOLVED, f, pos, h, lib, how, queue=qid[2:])
             elif not got:
                 self.miss("amqp_anonymous_queue_unbound", f"{f}:{self.s.line_of(f, pos)}")
+
+    def cfg_lookup(self, key):
+        idx = self.config_index()
+        if key in idx:
+            return idx[key]
+        low = {k.lower(): v for k, v in idx.items()}
+        return low.get(key.lower()) or low.get(key.replace(".", "_").lower()) or low.get(key.replace("_", ".").lower())
+
+    def cfg_name(self, name, conf):
+        """Replace `env:KEY` with a value from application.yml / Helm / `.env.example` when one is indexed."""
+        if not name or not str(name).startswith("env:"):
+            return name, conf
+        hit = self.cfg_lookup(name[4:])
+        return (hit, HEURISTIC) if hit else (name, conf)
+
+    def config_index(self):
+        if getattr(self, "_cfg", None) is not None:
+            return self._cfg
+        from .brokers_part2 import load_config_index
+        self._cfg = load_config_index(self.root)
+        return self._cfg
+
+    def attach_broker_externals(self):
+        """CONNECTS_TO from each broker endpoint to the matching `external:` system (#40 / #137)."""
+        proto_of = {"kafka": "kafka", "amqp": "amqp", "mqtt": "mqtt", "nats": "nats",
+                    "redis-pubsub": "redis", "redis-stream": "redis",
+                    "sqs": "aws", "sns": "aws", "eventbridge": "aws",
+                    "pubsub": "gcp", "servicebus": "azure", "eventhub": "azure"}
+        systems = [(nid, n) for nid, n in self.b.nodes.items() if n.kind == "external"]
+        if not systems:
+            return
+        for nid, n in list(self.b.nodes.items()):
+            if n.kind != "endpoint":
+                continue
+            proto = (n.attrs or {}).get("protocol") or (nid.split(":")[1] if nid.count(":") >= 2 else "")
+            want = proto_of.get(proto)
+            if not want:
+                continue
+            hits = []
+            for sid, sn in systems:
+                sp = (sn.attrs or {}).get("protocol") or ""
+                target = str((sn.attrs or {}).get("target") or "")
+                if proto in ("sqs", "sns", "eventbridge") and (sp == "aws" or sid.startswith("external:aws:")):
+                    if proto in sid or proto in target:
+                        hits.append(sid)
+                elif proto == "pubsub" and ("pubsub" in sid or sp in ("gcp", "pubsub")):
+                    hits.append(sid)
+                elif proto in ("servicebus", "eventhub") and (sp == "azure" or proto in sid):
+                    hits.append(sid)
+                elif sp == want or sid.startswith(f"external:{want}:"):
+                    hits.append(sid)
+            if len(hits) == 1:
+                self.b.add_edge(nid, hits[0], "CONNECTS_TO", confidence=RESOLVED, via="broker endpoint")
+                self.st["broker_externals"] += 1
+            elif len(hits) > 1:
+                for sid in hits:
+                    self.b.add_edge(nid, sid, "CONNECTS_TO", confidence=HEURISTIC, via="broker endpoint")
+                self.st["broker_externals"] += 1
 
 
 def _kt_arr(e):
