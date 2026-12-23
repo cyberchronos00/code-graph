@@ -733,6 +733,26 @@ def link_many(repos: list[tuple[str, str, str]], out_db: str, *, allow: dict | N
             member = {}
         if member.get("commit"):
             commits[name] = member["commit"]
+    member_starters = []
+    for name, path, _role in repos:
+        try:
+            member_st = GraphStore(path)
+            try:
+                member_starters.append((name, ((member_st.meta().get("stats") or {}).get("starters") or [])))
+            finally:
+                member_st.db.close()
+        except Exception:
+            member_starters.append((name, []))
+    try:
+        db.commit()
+        gst = GraphStore(out_db)
+        try:
+            from .starters import linked as linked_starters
+            stats["starters"] = linked_starters(gst, member_starters)
+        finally:
+            gst.db.close()
+    except Exception as ex:  # noqa: BLE001  (never fails a link)
+        stats["starters"], stats["starters_error"] = [], f"{type(ex).__name__}: {str(ex)[:200]}"
     store.set_meta(project="+".join(names), stats=stats, repos=names, coverage=cov,
                    sources={name: str(Path(path).resolve()) for name, path, _role in repos},
                    repo_roles={name: role for name, _path, role in repos}, link_clients=clients, link_allow=allow,

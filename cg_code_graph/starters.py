@@ -193,14 +193,111 @@ def generate(st: GraphStore, budget_s: float = 20.0, report: dict | None = None)
     return out
 
 
+def _repo_of(nid: str, attrs_repo: str | None = None) -> str | None:
+    if attrs_repo:
+        return attrs_repo
+    return None
+
+
+def cross_app(st: GraphStore) -> list[dict]:
+    """Cross-app starters on a linked graph: a frontend page that reaches a backend table, and unmatched endpoints."""
+    out: list[dict] = []
+    pages = st.q("SELECT id, name, attrs FROM nodes WHERE kind='page' ORDER BY id LIMIT 80")
+    tables = {r["id"] for r in st.q("SELECT id FROM nodes WHERE kind='table'")}
+    match_dst = {r["src"] for r in st.q("SELECT src FROM edges WHERE kind='MATCHES_ROUTE'")}
+    # page -> backend table
+    if pages and tables:
+        prop = set(PROPAGATING) | {"MATCHES_ROUTE", "HTTP_CALLS", "ROUTES_TO"}
+        fwd: dict[str, list[str]] = {}
+        for e in st.q("SELECT src, dst, kind FROM edges"):
+            if e["kind"] in prop:
+                fwd.setdefault(e["src"], []).append(e["dst"])
+        best = None
+        for p in pages:
+            seen, dq = {p["id"]}, deque([p["id"]])
+            while dq and len(seen) < 2000:
+                for y in fwd.get(dq.popleft(), ()):
+                    if y not in seen:
+                        seen.add(y)
+                        dq.append(y)
+            reached = [t for t in seen if t in tables or t.startswith("table:")]
+            if reached:
+                key = (len(reached), p["id"])
+                if best is None or key > best[0]:
+                    best = (key, p, reached[0])
+        if best:
+            _, p, table = best
+            pid, tid = p["id"], table if table.startswith("table:") else f"table:{table}"
+            if Q.resolve_targets(st, pid) and Q.resolve_targets(st, tid):
+                out.append({
+                    "id": "starter_cross_app_page_table",
+                    "label": f"{_label(pid)} -> {tid[6:]} (frontend page to backend table)",
+                    "mode": "path", "specs": [pid, tid],
+                    "why": "a page in one app reaches a table in another through a matched route",
+                    "cli": f"cg path '{pid}' '{tid}' --db DB",
+                    "mcp": f"path('{pid}', '{tid}')",
+                    "starter": True, "cross_app": True,
+                })
+                out.append({
+                    "id": "starter_cross_app_page_downstream",
+                    "label": f"{_label(pid)} -> backend tables (cross-app downstream)",
+                    "mode": "downstream", "specs": [pid],
+                    "why": "the combined graph links this page to backend routes and tables",
+                    "cli": f"cg downstream '{pid}' --db DB",
+                    "mcp": f"downstream('{pid}')",
+                    "sinks": ["route", "table", "column"],
+                    "starter": True, "cross_app": True,
+                })
+    unmatched = [r["id"] for r in st.q("SELECT id FROM nodes WHERE kind='http' ORDER BY id")
+                 if r["id"] not in match_dst]
+    if unmatched:
+        hid = unmatched[0]
+        if Q.resolve_targets(st, hid):
+            out.append({
+                "id": "starter_unmatched_endpoints",
+                "label": f"unmatched client endpoint {_label(hid)} ({len(unmatched)} unmatched)",
+                "mode": "downstream", "specs": [hid],
+                "why": f"{len(unmatched)} client HTTP endpoint(s) matched no backend route",
+                "cli": "cg api-calls unmatched --db DB",
+                "mcp": "api_calls('unmatched')",
+                "starter": True, "cross_app": True,
+            })
+    return out
+
+
+def linked(st: GraphStore, member_starters: list[tuple[str, list]] | None = None) -> list[dict]:
+    """Starters recorded at link time: each input graph's starters (prefixed by repo), combined-graph
+    starters, then cross-app starters."""
+    out: list[dict] = []
+    seen = set()
+    for repo, rows in member_starters or []:
+        for s in rows or []:
+            e = dict(s)
+            e["id"] = f"{repo}:{s.get('id') or 'starter'}"
+            e["label"] = f"{repo}: {s.get('label') or e['id']}"
+            e["repo"] = repo
+            if e["id"] not in seen:
+                seen.add(e["id"])
+                out.append(e)
+    for s in generate(st):
+        if s["id"] not in seen:
+            seen.add(s["id"])
+            out.append(s)
+    for s in cross_app(st):
+        if s["id"] not in seen:
+            seen.add(s["id"])
+            out.append(s)
+    return out
+
+
 def for_graph(st: GraphStore) -> list[dict]:
-    """Starters recorded at index time (stats.starters; a combined graph: per repo, prefixed), else generated now."""
+    """Starters recorded at index or link time (stats.starters), else generated now."""
     try:
         m = st.meta()
     except Exception:  # noqa: BLE001
         return []
     s = (m.get("stats") or {}).get("starters")
-    if isinstance(s, list) and not m.get("repos"):
+    if isinstance(s, list):
         return s
     return generate(st)
 

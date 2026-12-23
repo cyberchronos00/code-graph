@@ -233,3 +233,13 @@ apply here too.
 when that name is in `config/webhook-client.php`. A controller that extends Cashier's webhook controller, or
 a subclass of one, receives one event per `handle<Event>` method
 ([Webhook verification](protocols.md#webhook-verification)).
+
+## Console commands
+
+Laravel console entry points come from the Laravel preset, listed by `cg config show`:
+
+- a class under `**/Console/Commands/*.php`, or a subclass of `Illuminate\Console\Command`, with `handle` or `__invoke` → `command:<signature>` (`artisan_command`);
+- `Artisan::command("name", …)` in `routes/console.php` or a console kernel → the same command node, handled by the closure;
+- `Schedule::command` / `Schedule::job` → `schedule:` nodes (`scheduled`).
+
+A project adds another convention under `.cg.yaml` `entry_points` ([configuration](configuration.md#framework-presets)).

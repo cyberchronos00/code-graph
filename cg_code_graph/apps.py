@@ -7,7 +7,8 @@
 
 `cg index <root> --db out/mono.db` writes `out/mono.<app>.db` per app and one combined `out/mono.db`.
 Client HTTP calls in every app are matched against every other backend; a frontend `links:` list limits that app.
-Each app is indexed with its own `.cg.yaml` (at the app root), like a separate checkout.
+Each app is indexed with its own `.cg.yaml` merged with the workspace root file (`exclude`,
+`auth.extra_patterns`, `entry_points`, ...).
 """
 from __future__ import annotations
 
@@ -36,6 +37,7 @@ def app_path(root: Path, rel: str) -> Path:
 def index_apps(root: str | Path, db: str | Path, cfg: dict, scip=None, python_roots=None,
                include_generated: bool = False) -> dict:
     """Index each app of `cfg["apps"]` and link them into one graph. Returns per-app and per-pair stats."""
+    from .config import load as load_config, merge_workspace_config
     from .indexer import index_project
     from .link import link_many
     t0 = time.time()
@@ -52,8 +54,9 @@ def index_apps(root: str | Path, db: str | Path, cfg: dict, scip=None, python_ro
     Path(db).parent.mkdir(parents=True, exist_ok=True)
     out = {"project": root.name, "config": fname, "apps": [], "links": []}
     for a, d in zip(apps, located):
+        app_cfg = merge_workspace_config(cfg, load_config(d), a["root"] or "")
         st = index_project(d, per_app[a["name"]], a["name"], scip, python_roots=python_roots,
-                           include_generated=include_generated)
+                           include_generated=include_generated, config=app_cfg)
         out["apps"].append({"name": a["name"], "root": a["root"] or ".", "role": a["role"], "db": str(per_app[a["name"]]),
                             "nodes": st.get("nodes"), "edges": st.get("edges"), "index_seconds": st.get("index_seconds"),
                             "frameworks": sorted(((st.get("presets") or {}).get("frameworks") or {})),

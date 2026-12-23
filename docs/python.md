@@ -165,7 +165,7 @@ A Flask subclass defined inside a function is a factory. Paths come from literal
 | Starlette | `Route`, `Mount`, `WebSocketRoute`, `Router`, `add_route`, `HTTPEndpoint` (one route per method). `{id:int}` → `{id}`. `Host("api.example.com", …)` sets `host`, not the path |
 | Flask | `@bp.route`, `@bp.get`, `add_url_rule`, `MethodView.as_view`, nested `register_blueprint` (the registration prefix replaces the blueprint's). `<int:id>` → `{id}`, `<path:p>` → `{p*}`. The endpoint name is what `url_for` takes. Built-in `GET /static/{filename}` (`static: true`; none when `static_folder=None`) |
 | class views | fastapi-utils / fastapi-restful `@cbv`, classy-fastapi `Routable`, flask-restful / flask-restx `add_resource` / `@ns.route`, Flask `View` / `MethodView` (`methods`, `dispatch_request`), Flask-Classful `X.register` |
-| Django | `http_route` (urls, django-ninja, DRF), `websocket` (Channels), `queue_job` (Celery), `listener` (signals), `management_command`, `admin_panel`. GraphQL root fields are protocol endpoints ([Protocol links](protocols.md)) |
+| Django | `http_route` (urls, django-ninja, DRF), `websocket` (Channels), `queue_job` (Celery), `listener` (signals), `management_command`, `admin_panel`. GraphQL root fields are protocol endpoints ([Protocol links](protocols.md)). Management commands come from the Django preset (`**/management/commands/*.py`, class `Command`, method `handle`); `cg config show` lists that convention |
 
 A router or blueprint no app includes keeps its routes with `mounted: false` and no entry point.
 A `for` over a literal list of `(path, view)` is unrolled, one registration per element.

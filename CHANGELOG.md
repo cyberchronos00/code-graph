@@ -8,6 +8,12 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+### Added
+- Entry-point conventions live on framework presets (#51): Django `management/commands/*.py` `Command.handle` and Celery periodic tasks, Laravel `Console/Commands` / `Illuminate\Console\Command`, `Artisan::command`, and `Schedule::command` / `Schedule::job`. A project adds its own under `.cg.yaml` `entry_points`. `cg config show` lists every convention with its source. See [configuration](docs/configuration.md#framework-presets).
+- Guard presets for axum (`route_layer`, `from_fn` middleware, extractor auth such as `Claims` / `AuthUser`) and actix-web (`wrap`, `guard`). Detection from `Cargo.toml` applies them, and `cg routes` lists those guards. See [native](docs/native.md).
+- `cg link` and a workspace `apps` index record starter queries on the combined graph: each input graph's starters, plus cross-app starters for a frontend page that reaches a backend table and for unmatched client endpoints. `cg starters` on that graph lists them. See [configuration](docs/configuration.md#viz-presets-and-starter-queries).
+- Workspace `apps` merge the root `.cg.yaml` (`exclude`, `auth.extra_patterns`, `entry_points`, and the other shared keys) into every app, together with that app's own `.cg.yaml`. A frontend linked to two backends is one combined graph. See [apps and workspace](docs/configuration.md#apps-and-workspace).
+
 ## [0.45.0] - 2026-12-22
 
 ### Fixed

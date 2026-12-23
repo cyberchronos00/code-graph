@@ -97,6 +97,7 @@ class RustPlugin(LanguagePlugin):
         t0 = time.time()
         root = project.root
         self.root, self.b = root, builder
+        self.project = project
         self.targets_setting = rust_targets_setting(project)
         self._tm = None
         self.rules = path_rules(project, "rust")
@@ -147,6 +148,7 @@ class RustPlugin(LanguagePlugin):
         self._macro_body_refs(stats)
         self._impls(stats, mode)
         self._facts(stats, mode)
+        self._route_guards(stats)
         self._entries(stats)
         self._gating(stats)
         self._platform_marks()
@@ -926,6 +928,117 @@ class RustPlugin(LanguagePlugin):
                 if owner is not None:
                     b.add_edge(self.nid(owner), rid, "REFERENCES_FN", rf.path, line, EXACT, how="router registration")
                 stats["routes"] += 1
+
+    def _route_guards(self, stats):
+        """axum `route_layer` / `from_fn` / extractor args and actix-web `wrap` / `guard` -> route attrs.middleware."""
+        from ... import presets as PR
+        applied = (getattr(self, "project", None) and self.project.options.get("presets")) or []
+        wrappers, factories, extractors, guard_methods = set(), set(), set(), set()
+        for p in applied:
+            if not PR.has(p):
+                continue
+            wrappers |= set(PR.values(p, "middleware", "wrappers", default=[]) or [])
+            factories |= set(PR.values(p, "middleware", "factories", default=[]) or [])
+            extractors |= set(PR.values(p, "auth", "extractors", default=[]) or [])
+            guard_methods |= set(PR.values(p, "middleware", "guards", default=[]) or [])
+        if not (wrappers or extractors or guard_methods):
+            return
+        wrappers_l = {w.lower() for w in wrappers}
+        factories_l = {f.lower() for f in factories}
+        guard_l = {g.lower() for g in guard_methods}
+        # owner function -> guard names from layer / wrap / guard calls in that function
+        by_owner: dict[str, list[str]] = defaultdict(list)
+        call_rx = re.compile(
+            r"\.(route_layer|layer|wrap|wrap_fn|guard)\s*\(\s*(?:[\w:]+::)?(?:from_fn(?:_with_state)?\s*\(\s*)?"
+            r"(?:[\w:]+::)?([A-Za-z_][\w:]*)",
+            re.I)
+        for rf in self.files.values():
+            for owner_key, form, path, name, line, col in rf.calls:
+                if form != "method" or name.lower() not in (wrappers_l | guard_l):
+                    continue
+                window = "\n".join(rf.lines[max(0, line - 1):min(len(rf.lines), line + 4)])
+                for m in call_rx.finditer(window):
+                    meth, raw = m.group(1).lower(), m.group(2)
+                    if meth not in wrappers_l and meth not in guard_l:
+                        continue
+                    gname = raw.split("::")[-1]
+                    if gname.lower() in factories_l:
+                        # from_fn(require_auth) — take the argument
+                        inner = re.search(rf"{re.escape(gname)}\s*\(\s*(?:[\w:]+::)?([A-Za-z_]\w*)", window)
+                        if inner:
+                            gname = inner.group(1)
+                    if gname and gname not in by_owner[owner_key]:
+                        by_owner[owner_key].append(gname)
+        n = 0
+        for rf in self.files.values():
+            for verb, path, handler, line, col, owner_key, fw in rf.routes:
+                rid = f"route:{verb} {path}"
+                node = self.b.nodes.get(rid)
+                if node is None:
+                    # WS rewrite may have changed the id
+                    node = next((nd for nd in self.b.nodes.values()
+                                 if nd.kind == "route" and nd.file == rf.path and nd.line == line), None)
+                if node is None:
+                    continue
+                guards = list(by_owner.get(owner_key) or [])
+                hid = None
+                for e in self.b.edges.values():
+                    if e.kind == "ROUTES_TO" and e.src == node.id:
+                        hid = e.dst
+                        break
+                if hid and extractors:
+                    guards += [g for g in self._handler_extractors(hid, extractors) if g not in guards]
+                # attribute routes: scan the handler signature too
+                if not hid and extractors:
+                    it = self.by_key.get(handler) or next((x for x in self.by_name.get(handler.split("::")[-1], [])
+                                                           if x.file == rf.path), None)
+                    if it:
+                        guards += [g for g in self._item_extractors(it, extractors) if g not in guards]
+                if guards:
+                    prev = list((node.attrs or {}).get("middleware") or [])
+                    node.attrs = {**(node.attrs or {}), "middleware": list(dict.fromkeys(prev + guards))}
+                    n += 1
+        # attribute-style actix routes (not in rf.routes)
+        for node in self.b.nodes.values():
+            if node.kind != "route" or node.lang != "rust":
+                continue
+            if (node.attrs or {}).get("middleware"):
+                continue
+            hid = next((e.dst for e in self.b.edges.values() if e.kind == "ROUTES_TO" and e.src == node.id), None)
+            guards = []
+            if hid and extractors:
+                guards += self._handler_extractors(hid, extractors)
+            # wrap/guard on the same file's App builder: apply file-level wraps
+            rf = self.files.get(node.file or "")
+            if rf:
+                for owner_key, names in by_owner.items():
+                    owner = self.by_key.get(owner_key)
+                    if owner and owner.file == rf.path:
+                        guards += [g for g in names if g not in guards]
+            if guards:
+                node.attrs = {**(node.attrs or {}), "middleware": guards}
+                n += 1
+        stats["route_guards"] = n
+
+    def _handler_extractors(self, hid: str, extractors: set[str]) -> list[str]:
+        n = self.b.nodes.get(hid)
+        if n is None or not n.file:
+            return []
+        it = self.by_key.get(hid.split(":", 1)[-1]) or next(
+            (x for x in self.items if x.file == n.file and x.line == n.line and x.kind in ("function", "method")), None)
+        return self._item_extractors(it, extractors) if it else []
+
+    def _item_extractors(self, it: RItem, extractors: set[str]) -> list[str]:
+        rf = self.files.get(it.file)
+        if rf is None:
+            return []
+        start = max(0, (it.start or it.line) - 1)
+        sig = "\n".join(rf.lines[start:min(len(rf.lines), start + 12)]).split("{", 1)[0]
+        found = []
+        for name in extractors:
+            if re.search(rf"\b{re.escape(name)}\b", sig):
+                found.append(name)
+        return found
 
     def _ws_upgrade(self, nid: str) -> bool:
         n = self.b.nodes.get(nid)

@@ -178,6 +178,7 @@ class LaravelPlugin(FrameworkPlugin):
         self.prog, self.b = prog, prog.b
         self.stats = defaultdict(int)
         self.observers, self.listeners, self.schedules, self.bindings = [], [], [], []
+        self.closure_commands = []
         self.seen_cols = set()
         self.records = {r["file"]: r for r in prog.records}
         self._apply_route_mounts()
@@ -858,6 +859,8 @@ class LaravelPlugin(FrameworkPlugin):
                 self._dispatch(fn, cls, line, EXACT)
             if cls == FACADES["artisan"] and ml in ("call", "queue") and args and args[0].get("k") == "str":
                 b.add_edge(fn.id, b.add_node("command", args[0]["v"].split(" ")[0]), "DISPATCHES", fn.file, line, EXACT, via="Artisan::call")
+            if cls == FACADES["artisan"] and ml == "command" and args and args[0].get("k") == "str":
+                self.closure_commands.append((fn, f, args[0]["v"]))
             if cls in (FACADES["event"],) and ml == "listen" and args:
                 self._listen(fn, args, line)
             if cls in (FACADES["event"], FACADES["bus"]) and ml in ("dispatch", "dispatchsync", "dispatchnow") and args and args[0].get("k") == "new":
@@ -999,10 +1002,12 @@ class LaravelPlugin(FrameworkPlugin):
     def contribute(self, project: Project, builder: GraphBuilder, prog: PhpProgram) -> dict:
         b = builder
         self.root = project.root
+        self.project = project
         self._models_out()
         self._routes_out()
         self._guard_checks_out()
         self._commands_out()
+        self._closure_commands_out()
         self._schedules_out()
         self._jobs_listeners_admin_out()
         self._bindings_out()
@@ -1258,27 +1263,83 @@ class LaravelPlugin(FrameworkPlugin):
         return n
 
     def _commands_out(self):
+        from ...entry_points import conventions as entry_conventions, file_matches, method_matches
         b, prog = self.b, self.prog
         self.command_by_class = {}
+        convs = [c for c in entry_conventions(getattr(self, "project", None))
+                 if c["entry_kind"] == "artisan_command" and not c.get("call")]
+        if not convs:
+            return
         for c in prog.classes.values():
-            if c.kind != "class" or prog.is_test_class(c.fqcn) or not prog.is_a(c.fqcn, "Illuminate\\Console\\Command"):
+            if c.kind != "class" or prog.is_test_class(c.fqcn):
                 continue
+            hit = None
+            for conv in convs:
+                base_ok = (not conv.get("class_base")) or prog.is_a(c.fqcn, conv["class_base"])
+                file_ok = file_matches(c.file, conv["files"], conv["skip_underscore"]) if conv["files"] else True
+                if conv.get("class_base") and not conv["files"]:
+                    file_ok = True
+                if not (base_ok and file_ok):
+                    continue
+                meths = conv.get("methods") or ["handle", "__invoke"]
+                h = None
+                for mn in meths:
+                    h = prog.find_method(c.fqcn, mn)
+                    if h:
+                        break
+                if h is None and conv.get("methods") and not any(method_matches(mn, conv) for mn in meths):
+                    continue
+                if h is None:
+                    continue
+                hit = (conv, h)
+                break
+            if not hit:
+                continue
+            conv, h = hit
             sig = prog.find_prop(c.fqcn, "signature") or prog.find_prop(c.fqcn, "name")
-            if not sig or not isinstance(sig.get("default"), str):
-                continue
-            name = sig["default"].strip().split()[0] if sig["default"].strip() else None
-            if not name:
-                continue
-            h = prog.find_method(c.fqcn, "handle") or prog.find_method(c.fqcn, "__invoke")
+            if sig and isinstance(sig.get("default"), str) and sig["default"].strip():
+                name = sig["default"].strip().split()[0]
+            else:
+                name = c.fqcn.split("\\")[-1]
             cid = b.add_node("command", name, name=name, file=c.file, line=c.line, module=module_of(c.file), lang="php",
                              entry_kind="artisan_command", doc=c.doc,
-                             attrs={"class": c.fqcn, "signature": sig["default"].strip()})
+                             attrs={"class": c.fqcn, "signature": (sig or {}).get("default") or name,
+                                    "convention": conv["id"], "source": conv["source"]})
             self.command_by_class[c.fqcn] = name
-            if h:
-                b.add_edge(cid, h.id, "HANDLED_BY", c.file, h.line, EXACT)
+            b.add_edge(cid, h.id, "HANDLED_BY", c.file, h.line, EXACT)
             self.stats["commands"] += 1
 
+    def _closure_commands_out(self):
+        """`Artisan::command('name', ...)` closures, when a preset / `.cg.yaml` convention names that call."""
+        from ...entry_points import conventions as entry_conventions, file_matches, matching as entry_matching
+        convs = [c for c in entry_matching(entry_conventions(getattr(self, "project", None)),
+                                          call="Artisan::command", entry_kind="artisan_command")]
+        if not convs:
+            return
+        b = self.b
+        conv = convs[0]
+        seen = set()
+        for fn, f, sig in getattr(self, "closure_commands", []):
+            if conv["files"] and not file_matches(fn.file, conv["files"], skip_underscore=False):
+                continue
+            name = sig.split(" ")[0]
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            line = f.get("line") or fn.line
+            cid = b.add_node("command", name, name=name, file=fn.file, line=line, module=module_of(fn.file),
+                             lang="php", entry_kind="artisan_command",
+                             attrs={"signature": sig, "convention": conv["id"], "source": conv["source"],
+                                    "via": "Artisan::command"})
+            b.add_edge(cid, fn.id, "HANDLED_BY", fn.file, line, EXACT)
+            self.stats["commands"] += 1
+            self.stats["closure_commands"] += 1
+
     def _schedules_out(self):
+        from ...entry_points import conventions as entry_conventions
+        convs = [c for c in entry_conventions(getattr(self, "project", None)) if c["entry_kind"] == "scheduled"]
+        if not convs:
+            return
         b = self.b
         for fn, f in self.schedules:
             a0 = (f.get("args") or [None])[0]

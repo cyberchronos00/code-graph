@@ -38,3 +38,37 @@ plans:
                    "App\\Jobs\\", "App\\Console\\Commands\\"]
   # where plan completeness looks for text mentions of columns / relations (application code and Blade views)
   text_mention_dirs: [app, resources/views]
+# non-route entry points: console command classes, Artisan::command closures, scheduler
+entry_points:
+  - id: artisan_class
+    files: "**/Console/Commands/*.php"
+    method: handle
+    alt_methods: [__invoke]
+    name_from: signature
+    entry_kind: artisan_command
+    node_kind: command
+    framework: laravel
+  - id: artisan_command_class
+    class_base: "Illuminate\\Console\\Command"
+    method: handle
+    alt_methods: [__invoke]
+    name_from: signature
+    entry_kind: artisan_command
+    node_kind: command
+    framework: laravel
+  - id: artisan_closure
+    call: Artisan::command
+    files: ["routes/console.php", "**/routes/console.php", "**/Console/Kernel.php", "app/Console/Kernel.php"]
+    entry_kind: artisan_command
+    node_kind: command
+    framework: laravel
+  - id: schedule_command
+    call: Schedule::command
+    entry_kind: scheduled
+    node_kind: schedule
+    framework: laravel
+  - id: schedule_job
+    call: Schedule::job
+    entry_kind: scheduled
+    node_kind: schedule
+    framework: laravel

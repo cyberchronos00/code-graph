@@ -91,6 +91,7 @@ class DjangoPlugin(FrameworkPlugin):
     def contribute(self, project: Project, builder: GraphBuilder, prog: PyProgram) -> dict:
         self.b = b = builder
         self.prog = prog
+        self.project = project
         self.access_rx = project_access_rx(project)
         st = {}
         self.schemas = Schemas(prog, self.models)

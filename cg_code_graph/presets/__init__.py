@@ -2,8 +2,9 @@
 
     common.yaml          every project: name-based auth / secret token patterns, directories no walk descends into
     <language>.yaml      php, typescript, python, dart, rust, c_cpp: skip directories / paths of that ecosystem
-    <framework>.yaml     laravel, django, djangorestframework, django-ninja, nest, next, express, nuxt: guard names
-                         (auth / not_auth / secret), plan defaults, framework-specific skip directories
+    <framework>.yaml     laravel, django, djangorestframework, django-ninja, nest, next, express, nuxt, axum,
+                         actix-web: guard names (auth / not_auth / secret), entry-point conventions, plan defaults,
+                         framework-specific skip directories
 
 Detection picks them: `select()` returns the applied names in merge order (common -> languages -> frameworks); the
 project's `.cg.yaml` and command-line flags come after them. The index records the applied names in its stats
@@ -19,7 +20,8 @@ LANGUAGE_ORDER = ("php", "typescript", "python", "dart", "rust", "c_cpp", "kotli
 # framework spellings accepted in .cg.yaml `frameworks.add/remove` -> framework plugin / preset name
 FRAMEWORK_ALIASES = {"nestjs": "nest", "next": "nextjs", "next.js": "nextjs", "koa": "express", "fastify": "express",
                      "hono": "express", "elysia": "express", "starlette": "fastapi", "drf": "djangorestframework",
-                     "ninja": "django-ninja", "chi": "goweb", "gin": "goweb", "echo": "goweb", "net/http": "goweb"}
+                     "ninja": "django-ninja", "chi": "goweb", "gin": "goweb", "echo": "goweb", "net/http": "goweb",
+                     "actix": "actix-web", "actix_web": "actix-web"}
 
 
 class PresetError(ValueError):

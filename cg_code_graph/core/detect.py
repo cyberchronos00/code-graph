@@ -89,12 +89,36 @@ def detect(root: Path) -> dict:
         langs.setdefault("typescript", ["package.json:typescript"])
     if _spring_build(root):
         fw["spring"] = {}
+    fw.update(_rust_frameworks(root))
     fw.update(_go_frameworks(root))
     _file_languages(root, langs, fw)
     out = {"languages": langs, "frameworks": fw}
     if "swift" in langs:
         out["modes"] = {"swift": _swift_mode(root)}
     return out
+
+
+def _rust_frameworks(root: Path) -> dict:
+    """axum / actix-web from the root Cargo.toml (and one directory down)."""
+    found = {}
+    tomls = [root / "Cargo.toml"]
+    try:
+        tomls += [p / "Cargo.toml" for p in root.iterdir() if p.is_dir() and (p / "Cargo.toml").is_file()]
+    except OSError:
+        pass
+    text = ""
+    for p in tomls:
+        if p.is_file():
+            try:
+                text += p.read_text(errors="replace") + "\n"
+            except OSError:
+                continue
+    low = text.lower()
+    if re.search(r"(?m)^\s*axum\s*=", low) or "axum =" in low:
+        found["axum"] = {}
+    if re.search(r"(?m)^\s*actix-web\s*=", low) or "actix-web" in low:
+        found["actix-web"] = {}
+    return found
 
 
 _GO_FW = (

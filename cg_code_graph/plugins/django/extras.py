@@ -261,7 +261,9 @@ def celery(p) -> dict:
                 b.add_edge(jid, f.id, "HANDLED_BY", f.file, f.line, EXACT)
                 tasks[f.qual] = jid
                 by_name[tname] = jid
-                if last in ("periodic_task", "db_periodic_task"):
+                from ...entry_points import conventions as entry_conventions, matching as entry_matching
+                if entry_matching(entry_conventions(getattr(p, "project", None)),
+                                  decorator=last, entry_kind="scheduled"):
                     sid = b.add_node("schedule", f"{f.qual}@{f.file}:{d.lineno}", name=f"schedule {f.name}", file=f.file,
                                      line=d.lineno, lang="python", entry_kind="scheduled")
                     b.add_edge(sid, jid, "SCHEDULES", f.file, d.lineno, EXACT)
@@ -348,22 +350,34 @@ def group_sends(p) -> int:
 
 # ------------------------------------------------------------------ management commands
 def commands(p) -> dict:
+    from ...entry_points import command_name, conventions as entry_conventions, matching as entry_matching
     prog, b = p.prog, p.b
+    convs = [c for c in entry_conventions(getattr(p, "project", None))
+             if c["entry_kind"] == "management_command" and not c.get("call") and not c.get("decorator")]
     cmds = {}
     for m in prog.modules.values():
-        parts = m.file.split("/")
-        if len(parts) >= 3 and parts[-2] == "commands" and parts[-3] == "management" and not parts[-1].startswith("_"):
-            c = m.classes.get("Command")
-            if not c:
-                continue
-            name = parts[-1][:-3]
-            cid = b.add_node("command", name, name=name, fqn=c.qual, file=m.file, line=c.line, module=mod_of(m.file),
-                             lang="python", entry_kind="management_command",
-                             doc=const_str((c.attrs.get("help") or (None,))[0]), attrs={"framework": "django"})
-            h = prog.find_method(c, "handle")
+        hits = entry_matching(convs, file=m.file, entry_kind="management_command")
+        if not hits:
+            continue
+        conv = hits[0]
+        cname = conv.get("class") or "Command"
+        c = m.classes.get(cname)
+        if not c:
+            continue
+        meths = conv.get("methods") or ["handle"]
+        name = command_name(m.file, c.name, meths[0], conv)
+        cid = b.add_node("command", name, name=name, fqn=c.qual, file=m.file, line=c.line, module=mod_of(m.file),
+                         lang="python", entry_kind="management_command",
+                         doc=const_str((c.attrs.get("help") or (None,))[0]),
+                         attrs={"framework": "django", "convention": conv["id"], "source": conv["source"]})
+        h = None
+        for mn in meths:
+            h = prog.find_method(c, mn)
             if h:
-                b.add_edge(cid, h.id, "HANDLED_BY", h.file, h.line, EXACT)
-            cmds[name] = cid
+                break
+        if h:
+            b.add_edge(cid, h.id, "HANDLED_BY", h.file, h.line, EXACT)
+        cmds[name] = cid
     n = 0
     for f in prog.funcs.values():
         ctx = Ctx(f.module, f, f.cls)

@@ -36,6 +36,8 @@ apps:                                  # workspace: one `cg index <root>` builds
   - {name: api, root: apps/api, role: backend}
   - {name: web, root: apps/web, role: frontend, links: [api]}   # backends it calls (default: every backend)
   - {name: orders, root: ../orders-api, role: backend}          # absolute or ../other-repo is allowed
+entry_points:                          # extra non-route entry-point conventions, merged with framework presets
+  - {files: "jobs/*.py", class: Nightly, method: run, entry_kind: scheduled}
 platforms:
   targets: [ios, android, web]         # build targets (default: detected)
   paths: {"src/win32/**": [windows]}   # files built only for some targets
@@ -108,7 +110,7 @@ default_db: linked                       # what a command without --db uses
 
 `cg index <root> --db out/mono.db` indexes each app into `out/mono.<app>.db` and writes **one** combined `out/mono.db` for every app. Per-pair databases are not written. With a single app, `out/mono.db` is that app's graph.
 
-Each app reads its own `.cg.yaml`. The root file's `apps` decides what is indexed. `root` is relative to the workspace, or absolute, or `../other-repo`, so separate checkouts can share one config. A missing directory is rejected with the same message as a missing in-repo root.
+Each app is indexed with the workspace root `.cg.yaml` merged into that app's own `.cg.yaml`. Lists such as `exclude`, `auth.extra_patterns` and `entry_points` concatenate (root first); mappings merge, and the app wins on a scalar conflict. Root `exclude` / `include` globs that start with the app root are rewritten relative to that app (`apps/api/legacy/**` becomes `legacy/**`). `apps` and `dbs` stay on the workspace root. The root file's `apps` decides what is indexed. `root` is relative to the workspace, or absolute, or `../other-repo`, so separate checkouts can share one config. A missing directory is rejected with the same message as a missing in-repo root. A frontend linked to two backends is one combined graph, not one graph per pair.
 
 `role` is `backend` (publishes routes, and may call other backends) or `frontend` (calls servers, does not publish routes). `links:` on a frontend is the allow-list of backends it calls; omit it to call every backend. Client calls in every app are matched against every other backend, including backend-to-backend HTTP.
 
@@ -126,13 +128,17 @@ A detected language or framework brings a preset from `cg_code_graph/presets/*.y
 |---|---|
 | `common` | auth and secret name patterns, shared skip directories |
 | `php`, `python`, `typescript`, `dart`, `rust`, `c_cpp`, `kotlin`, `java`, `swift` | per-language skip lists |
-| `laravel` | auth and signature middleware, plan prefixes, text-mention dirs |
-| `django`, `djangorestframework`, `django-ninja` | view access decorators, DRF permissions, ninja auth |
+| `laravel` | auth and signature middleware, plan prefixes, text-mention dirs, console entry points (`Console/Commands` `handle`, `Artisan::command`, `Schedule::command` / `Schedule::job`) |
+| `django`, `djangorestframework`, `django-ninja` | view access decorators, DRF permissions, ninja auth; Django management commands (`management/commands/*.py` `Command.handle`) and Celery `periodic_task` / `db_periodic_task` |
 | `nest`, `nextjs`, `express`, `nuxt` | Nest guards, Next.js auth helpers, Express-family middleware, Nuxt session helpers; the Express preset also lists `session_only` middleware (`session()`, `cookie-session`), which creates a session but is never an auth guard |
 | `react-router` | React Router and Remix route modules (`presets/react-router.yaml`) |
 | `spring` | Spring Security method annotations and `SecurityFilterChain` guard names (`presets/spring.yaml`) |
+| `axum` | `route_layer` / `layer` with `from_fn` middleware, and extractor auth such as a `Claims` or `AuthUser` handler argument |
+| `actix-web` | App / scope `.wrap` middleware and `.guard` route guards, plus `Identity` / `AuthUser` extractors |
 
-A guard matches on its name, ignoring namespace and arguments (`auth:sanctum`, `AuthGuard('jwt')`). Project guards match the shared name pattern or `auth.extra_patterns`. The same `auth.extra_patterns` select inline Laravel checks (`$this->assertCanManage($order)`) when the project is indexed. Merge order: `common`, languages, frameworks, `.cg.yaml`, then flags. `cg coverage` and `cg routes` name which presets and patterns matched. `cg config show` lists every preset value with its source.
+A guard matches on its name, ignoring namespace and arguments (`auth:sanctum`, `AuthGuard('jwt')`). Project guards match the shared name pattern or `auth.extra_patterns`. The same `auth.extra_patterns` select inline Laravel checks (`$this->assertCanManage($order)`) when the project is indexed. Merge order: `common`, languages, frameworks, `.cg.yaml`, then flags. `cg coverage` and `cg routes` name which presets and patterns matched. `cg config show` lists every preset value with its source, including each `entry_points` convention.
+
+Framework presets name non-route entry points as a file glob plus a class and method, a decorator, or a call. A project adds its own under `.cg.yaml` `entry_points`. A matching method becomes an entry point (`scheduled`, `cli_command`, …); a convention with `node_kind: command` also emits a `command:` node. `cg config show` lists the applied conventions and whether each came from a preset or from `.cg.yaml`.
 
 ## Settings accessors and HTTP wrappers
 
@@ -176,7 +182,7 @@ Rust, C and C++ scenarios can also switch Cargo features, `cfg` atoms and macros
 
 ## Viz presets and starter queries
 
-Starter cards are built in this order: `serve --presets FILE` or `viz.presets`; sample presets for the bundled apps whose targets exist; then starter queries derived at index time (an unguarded write route, the most-written and most-read tables, the busiest connection and env key, the widest page, the most-called functions). `cg starters --db DB` and the MCP `starters` tool list them.
+Starter cards are built in this order: `serve --presets FILE` or `viz.presets`; sample presets for the bundled apps whose targets exist; then starter queries derived at index time (an unguarded write route, the most-written and most-read tables, the busiest connection and env key, the widest page, the most-called functions). `cg link` and a workspace `apps` index record those input starters (prefixed by repo) plus cross-app starters: a frontend page that reaches a backend table, and client endpoints that matched no route. `cg starters --db DB` and the MCP `starters` tool list them.
 
 ```json
 [

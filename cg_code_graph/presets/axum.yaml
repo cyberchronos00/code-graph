@@ -1,0 +1,17 @@
+name: axum
+kind: framework
+docs: https://docs.rs/axum/latest/axum/middleware/index.html
+# Route layers and extractor-based auth. `cg routes` reads attrs.middleware on the route.
+auth:
+  guards:
+    - {name: Claims, source: "axum extractor convention: a JWT claims type as a handler argument"}
+    - {name: AuthUser, source: "axum extractor convention: authenticated user as a handler argument"}
+    - {name: CurrentUser, source: "axum extractor convention"}
+    - {name: AuthSession, source: "axum-login AuthSession extractor"}
+    - {name: RequireAuth, source: "common axum middleware / extractor name"}
+    - {name: require_auth, source: "common axum from_fn middleware name"}
+    - {name: auth_middleware, source: "common axum from_fn middleware name"}
+  extractors: [Claims, AuthUser, CurrentUser, AuthSession, RequireAuth]
+middleware:
+  wrappers: [route_layer, layer]
+  factories: [from_fn, from_fn_with_state]

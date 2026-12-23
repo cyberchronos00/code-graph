@@ -47,6 +47,8 @@ Records project-specific knowledge once, for the CLI, the MCP server and the vis
       - {name: api, root: apps/api, role: backend}
       - {name: web, root: apps/web, role: frontend, links: [api]}   # links: backends it calls (default: all)
       # root may also be absolute or ../other-repo (a workspace of separate checkouts)
+    entry_points:                            # extra non-route entry-point conventions (merged with framework presets)
+      - {files: "jobs/*.py", class: Nightly, method: run, entry_kind: scheduled}
 
 Command-line flags take precedence over the file. Top-level keys this version does not read are kept and reported
 in the index stats (and as a warning by `cg config validate`), so a file written for a newer cg still indexes."""
@@ -68,6 +70,7 @@ SCHEMA: dict[str, set | None] = {     # top-level key -> allowed sub-keys (None:
     "rust": {"targets"}, "go": {"scip"}, "protocols": {"external"}, "jobs": {"wrappers"}, "lossy": None, "surface": {"ignore"},
     "diff_impact": {"deep_paths", "siblings", "siblings_limit", "duplicates"},
     "dbs": None, "default_db": None, "settings": None, "http_wrappers": None, "stale": None,
+    "entry_points": None,
 }
 APP_KEYS = ("name", "root", "role", "links")
 APP_ROLES = ("backend", "frontend")
@@ -286,6 +289,8 @@ def parse(data: Any, fname: str = ".cg.yaml") -> dict:
             raise ConfigError(f"{fname}: include: '.' is the indexed root itself; name the directories to include")
     if data.get("apps") is not None:
         out["apps"] = _apps(data["apps"], fname)
+    if data.get("entry_points") is not None:
+        out["entry_points"] = _entry_points(data["entry_points"], fname)
     sd = _section(data, "skip_dirs", fname)
     if sd is not None:
         out["skip_dirs"] = {}
@@ -440,6 +445,110 @@ def _surface_ignores(v: Any, where: str) -> list[dict]:
                 raise ConfigError(f"{w}: {k} must be a non-empty string")
         out.append({"finding": f, **{k: x.strip() for k, x in sel.items()}, "reason": reason.strip()})
     return out
+
+
+ENTRY_POINT_FIELDS = ("id", "files", "class", "class_base", "method", "alt_methods", "call",
+                      "decorator", "entry_kind", "node_kind", "skip_underscore", "name_from", "framework")
+
+
+def _entry_points(v: Any, fname: str) -> list[dict]:
+    """`.cg.yaml` `entry_points`: a list of conventions (file glob + class / method, or call / decorator)."""
+    if not isinstance(v, list) or not v:
+        raise ConfigError(f"{fname}: entry_points: expected a non-empty list of conventions")
+    out = []
+    for i, e in enumerate(v):
+        where = f"{fname}: entry_points[{i}]"
+        if not isinstance(e, dict):
+            raise ConfigError(f"{where}: expected a mapping (keys: {', '.join(ENTRY_POINT_FIELDS)})")
+        bad = sorted(set(e) - set(ENTRY_POINT_FIELDS))
+        if bad:
+            raise ConfigError(f"{where}: unknown key {bad[0]!r} (keys: {', '.join(ENTRY_POINT_FIELDS)})")
+        if not any(e.get(k) for k in ("files", "class", "class_base", "method", "call", "decorator")):
+            raise ConfigError(f"{where}: name a files glob, class, method, call or decorator")
+        item = dict(e)
+        if isinstance(item.get("files"), str):
+            item["files"] = [item["files"]]
+        if item.get("files") is not None:
+            item["files"] = _strings(item["files"], f"{where}.files")
+        if item.get("alt_methods") is not None:
+            item["alt_methods"] = _strings(item["alt_methods"], f"{where}.alt_methods")
+        if item.get("skip_underscore") is not None and not isinstance(item["skip_underscore"], bool):
+            raise ConfigError(f"{where}.skip_underscore: expected true or false")
+        out.append(item)
+    return out
+
+
+# keys a workspace root `.cg.yaml` contributes to every app (apps / dbs stay on the root)
+WORKSPACE_MERGE_KEYS = ("exclude", "include", "skip_dirs", "generated", "frameworks", "auth", "secret",
+                        "entry_points", "jobs", "protocols", "surface", "rust", "go", "platforms",
+                        "plans", "viz", "diff_impact", "settings", "http_wrappers", "lossy",
+                        "gates", "stale")
+_WORKSPACE_ONLY = {"apps", "dbs", "default_db", "file", "version", "ignored_keys", "python"}
+
+
+def _rewrite_glob(glob: str, app_root: str) -> str:
+    """A workspace-relative glob rewritten for an app root (`apps/api/legacy/**` -> `legacy/**`)."""
+    g = glob.replace("\\", "/").lstrip("./")
+    root = (app_root or "").replace("\\", "/").strip("/")
+    if not root:
+        return glob
+    if g == root:
+        return "**"
+    if g.startswith(root + "/"):
+        return g[len(root) + 1:]
+    return glob
+
+
+def merge_workspace_config(root_cfg: dict, app_cfg: dict, app_root: str) -> dict:
+    """Root `.cg.yaml` keys merged into an app's config. Lists concatenate (root first); mappings merge with
+    the app winning on a scalar conflict. `apps` / `dbs` stay on the workspace root."""
+    root_cfg = root_cfg or {}
+    app_cfg = dict(app_cfg or {})
+    out = dict(app_cfg)
+    for k in WORKSPACE_MERGE_KEYS:
+        rv, av = root_cfg.get(k), app_cfg.get(k)
+        if rv is None:
+            continue
+        if k in ("exclude", "include", "lossy", "entry_points"):
+            left = list(rv or [])
+            if k in ("exclude", "include"):
+                left = [_rewrite_glob(x, app_root) if isinstance(x, str) else x for x in left]
+            right = list(av or [])
+            if k == "entry_points":
+                seen, merged = set(), []
+                for item in left + right:
+                    key = json_key(item)
+                    if key not in seen:
+                        seen.add(key)
+                        merged.append(item)
+                out[k] = merged
+            else:
+                out[k] = list(dict.fromkeys([*(x for x in left if isinstance(x, str)),
+                                             *(x for x in right if isinstance(x, str))]))
+        elif isinstance(rv, dict) or isinstance(av, dict):
+            merged = dict(rv or {})
+            for sk, sv in (av or {}).items():
+                if isinstance(sv, list) and isinstance(merged.get(sk), list):
+                    merged[sk] = list(dict.fromkeys([*merged[sk], *sv]))
+                elif isinstance(sv, dict) and isinstance(merged.get(sk), dict):
+                    merged[sk] = {**merged[sk], **sv}
+                else:
+                    merged[sk] = sv
+            out[k] = merged
+        elif av is None:
+            out[k] = rv
+    if root_cfg.get("file") and not out.get("file"):
+        out["file"] = app_cfg.get("file") or root_cfg.get("file")
+    out["_workspace_file"] = root_cfg.get("file")
+    return out
+
+
+def json_key(item) -> str:
+    if isinstance(item, dict):
+        return repr(sorted((k, json_key(v) if isinstance(v, (dict, list)) else v) for k, v in item.items()))
+    if isinstance(item, list):
+        return repr([json_key(x) for x in item])
+    return repr(item)
 
 
 def _apps(v: Any, fname: str) -> list[dict]:
@@ -652,6 +761,13 @@ def effective(root: str | Path, python_roots: list[str] | None = None, gates: st
                     ("path_conventions", "C / C++ win/ unix/ posix/ darwin/ directories and _win / _unix file names"),
                     ("cmake_membership", "C / C++ files CMake lists only under platform conditions")):
         row(f"platforms.{k}", pc.get(k, True), f"{fname} platforms.{k}" if k in pc else f"built-in ({what})")
+    from .entry_points import conventions as entry_conventions, labels as entry_labels
+    conv = entry_conventions(applied=plan["presets"], cfg=cfg)
+    if conv:
+        for c, lab in zip(conv, entry_labels(conv)):
+            row("entry_points", lab, c["source"])
+    else:
+        row("entry_points", [], "none")
     row("auth.token_pattern", PR.values("common", "auth", "token_pattern"), "preset common")
     for section in ("auth", "secret"):
         for key in ("guards", "not_auth", "session_only") if section == "auth" else ("guards",):

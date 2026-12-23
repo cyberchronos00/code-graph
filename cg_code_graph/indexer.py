@@ -177,7 +177,7 @@ def _existing_salt(db_path) -> str | None:
 
 def index_project(root: str | Path, db_path: str | Path, name: str | None = None, scip: list[str] | None = None,
                   gates: str | None = None, python_roots: list[str] | None = None, include_generated: bool = False,
-                  redact_salt: str | None = None) -> dict:
+                  redact_salt: str | None = None, config: dict | None = None) -> dict:
     """Index `root` into a new graph DB. The project config file (.cg.yaml at the root) is read automatically;
     python_roots (`cg index --python-root`) overrides its python.source_roots and `gates` its gates. Generated, copied
     and vendored files (cg_code_graph/core/generated.py) stay out of the graph unless include_generated
@@ -185,20 +185,21 @@ def index_project(root: str | Path, db_path: str | Path, name: str | None = None
     config.ConfigError for an invalid config file or root."""
     with fast_ast_walk():
         try:
-            return _index_project(root, db_path, name, scip, gates, python_roots, include_generated, redact_salt)
+            return _index_project(root, db_path, name, scip, gates, python_roots, include_generated, redact_salt,
+                                  config)
         finally:
             shutdown_pools()
 
 
 def _index_project(root: str | Path, db_path: str | Path, name: str | None = None, scip: list[str] | None = None,
                    gates: str | None = None, python_roots: list[str] | None = None, include_generated: bool = False,
-                   redact_salt: str | None = None) -> dict:
+                   redact_salt: str | None = None, config: dict | None = None) -> dict:
     from .config import ConfigError, load as load_config, norm_root, resolve_path
     t0 = time.time()
     timings = Timings()
     jobs = job_count()
     project = Project(root=Path(root).resolve(), name=name or Path(root).name)
-    project.options["config"] = cfg = load_config(project.root)
+    project.options["config"] = cfg = config if config is not None else load_config(project.root)
     if scip:
         project.options["scip"] = list(scip)     # a language plugin may consume its own index (Kotlin: scip-java)
     if python_roots:
@@ -468,6 +469,8 @@ def _index_project(root: str | Path, db_path: str | Path, name: str | None = Non
     progs = {lp.name: lp.program for lp in plan["language_plugins"] if getattr(lp, "program", None) is not None
              and lp.name in stats["plugins"] and "status" not in (stats["plugins"][lp.name] or {})}
     bspots = detect_blind_spots(project.root, scanned.paths, builder, progs)
+    from .entry_points import apply_custom
+    stats["entry_conventions"] = apply_custom(builder, project)
     t_tag = time.time()
     rows = tag_entries(builder)
     stats["entry_tagging_seconds"] = round(time.time() - t_tag, 2)
