@@ -1036,9 +1036,11 @@ class RustPlugin(LanguagePlugin):
         sig = "\n".join(rf.lines[start:min(len(rf.lines), start + 12)]).split("{", 1)[0]
         found = []
         for name in extractors:
-            if re.search(rf"\b{re.escape(name)}\b", sig):
-                found.append(name)
-        return found
+            m = re.search(rf"\b{re.escape(name)}\b", sig)
+            if m:
+                found.append((m.start(), name))
+        # order by first occurrence in the signature (ties by name) so the result does not depend on set iteration
+        return [name for _, name in sorted(found)]
 
     def _ws_upgrade(self, nid: str) -> bool:
         n = self.b.nodes.get(nid)
