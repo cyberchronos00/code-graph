@@ -67,7 +67,7 @@
   let presetsP = null
   const LEAF_FS = 12; const MIN_PX = 11; const MAX_FIT_ZOOM = 1.6
   const DEFAULT_MODE = { table: 'reaches', column: 'reaches', config: 'reaches', env: 'reaches', connection: 'reaches', setting: 'reaches',
-    request_key: 'reaches', resolution: 'reaches', page: 'downstream', route: 'downstream', component: 'downstream', layout: 'downstream',
+    request_key: 'reaches', resolution: 'reaches', external: 'reaches', page: 'downstream', route: 'downstream', component: 'downstream', layout: 'downstream',
     app: 'downstream', http: 'downstream' }
 
   function shortName (n) {

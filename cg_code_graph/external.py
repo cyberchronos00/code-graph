@@ -147,10 +147,66 @@ def read_env_example(root: Path) -> dict:
     return out
 
 
+def _repo_bound(root: Path) -> Path:
+    """Highest directory compose / sibling config discovery may walk: the git root, else two parents."""
+    cur = root.resolve()
+    for p in (cur, *cur.parents):
+        if (p / ".git").exists():
+            return p
+    bound = cur
+    for i, p in enumerate(cur.parents):
+        bound = p
+        if i >= 1:
+            break
+    return bound
+
+
+def _compose_candidates(root: Path) -> list[Path]:
+    """Compose files in the indexed root, then `docker/` and compose files in ancestor dirs up to the git bound."""
+    root = Path(root)
+    pats = ("docker-compose*.yml", "docker-compose*.yaml", "compose*.yml", "compose*.yaml",
+            "docker/docker-compose*.yml", "docker/docker-compose*.yaml")
+    found: list[Path] = []
+    seen: set[Path] = set()
+
+    def add_from(d: Path) -> None:
+        for pat in pats:
+            for p in sorted(d.glob(pat)):
+                rp = p.resolve()
+                if rp not in seen and p.is_file():
+                    seen.add(rp)
+                    found.append(p)
+
+    add_from(root)
+    bound = _repo_bound(root)
+    cur = root.resolve()
+    for anc in cur.parents:
+        try:
+            anc.relative_to(bound)
+        except ValueError:
+            break
+        add_from(anc)
+        if anc == bound:
+            break
+    return found
+
+
+def _rel_to(path: Path, root: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(root.resolve()))
+    except ValueError:
+        import os
+        return os.path.relpath(path.resolve(), root.resolve())
+
+
 def read_compose(root: Path) -> dict:
-    """docker-compose services with a known image: {service: {protocol, image, port, file}}."""
+    """docker-compose services with a known image: {service: {protocol, image, port, file}}.
+
+    Files in the indexed root are read first. When the app lives in a subdirectory, compose files in
+    `../docker/` and other ancestor directories inside the git / workspace bound are read too.
+    """
     out = {}
-    files = sorted({*root.glob("docker-compose*.y*ml"), *root.glob("compose*.y*ml"), *root.glob("docker/docker-compose*.y*ml")})
+    files = _compose_candidates(root)
     if not files:
         return out
     try:
@@ -175,8 +231,8 @@ def read_compose(root: Path) -> dict:
                 proto = next((p for k, p in IMAGES if k in name), None)
             if proto is None:
                 continue
-            out[str(svc)] = {"protocol": proto, "image": img or None, "port": PORTS.get(proto),
-                             "file": str(f.relative_to(root))}
+            out.setdefault(str(svc), {"protocol": proto, "image": img or None, "port": PORTS.get(proto),
+                                     "file": _rel_to(f, root)})
             for alias in ((spec.get("container_name"),) if spec.get("container_name") else ()):
                 out.setdefault(str(alias), out[str(svc)])
     return out
@@ -293,6 +349,348 @@ def read_spring_datasources(root: Path) -> list:
     return out
 
 
+def _flatten_map(obj, prefix="") -> dict:
+    out = {}
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            key = f"{prefix}.{k}" if prefix else str(k)
+            if isinstance(v, dict):
+                out.update(_flatten_map(v, key))
+            elif v is not None and not isinstance(v, (list, bool)):
+                out[key] = str(v)
+    return out
+
+
+def _spring_files(root: Path) -> list[Path]:
+    files = []
+    for pat in ("**/application*.properties", "**/application*.yml", "**/application*.yaml"):
+        files += [p for p in root.glob(pat) if _SKIP.isdisjoint(p.parts)]
+    return list(dict.fromkeys(files))[:20]
+
+
+def _spring_props(path: Path) -> dict:
+    try:
+        txt = path.read_text(errors="replace")
+    except OSError:
+        return {}
+    props = {}
+    if path.suffix == ".properties":
+        for m in re.finditer(r"^([A-Za-z0-9_.-]+)\s*=\s*(.+)$", txt, re.M):
+            props[m.group(1).strip()] = m.group(2).strip().strip("\"'")
+        return props
+    try:
+        import yaml
+        data = yaml.safe_load(txt)
+        if isinstance(data, dict):
+            return _flatten_map(data)
+    except Exception:  # noqa: BLE001
+        pass
+    return props
+
+
+_SPRING_URL = (
+    ("spring.data.redis.url", "redis"), ("spring.redis.url", "redis"),
+    ("spring.data.mongodb.uri", "mongodb"), ("spring.data.mongodb.uri", "mongodb"),
+    ("spring.elasticsearch.uris", "elasticsearch"), ("spring.kafka.bootstrap-servers", "kafka"),
+    ("spring.rabbitmq.addresses", "amqp"),
+)
+_SPRING_HOST = (
+    ("spring.data.redis.host", "spring.data.redis.port", "redis"),
+    ("spring.redis.host", "spring.redis.port", "redis"),
+    ("spring.mail.host", "spring.mail.port", "smtp"),
+    ("spring.rabbitmq.host", "spring.rabbitmq.port", "amqp"),
+    ("spring.data.mongodb.host", "spring.data.mongodb.port", "mongodb"),
+)
+
+
+def _spring_val(raw: str):
+    if not raw:
+        return None
+    em = re.fullmatch(r"\$\{(\w+)(?::([^}]*))?\}", raw.strip())
+    if em:
+        return ("env", em.group(1), em.group(2))
+    return ("lit", raw.strip().strip("\"'"))
+
+
+def read_spring_services(root: Path) -> list:
+    """Spring redis / mail / mongo / kafka / rabbit / elasticsearch besides `spring.datasource.url`."""
+    out = []
+    for f in _spring_files(root):
+        props = _spring_props(f)
+        rel = _rel_to(f, root)
+        for key, proto in _SPRING_URL:
+            raw = props.get(key)
+            if not raw:
+                continue
+            first = raw.split(",")[0].strip()
+            val = _spring_val(first)
+            if not val:
+                continue
+            fact = {"config_file": True, "protocol": proto, "file": rel, "line": 1, "var": key,
+                    "module": rel, "library": "spring", "src": f"file:{rel}"}
+            if val[0] == "lit" and "://" not in val[1] and proto == "kafka":
+                host, _, port = val[1].partition(":")
+                fact["host"] = ("lit", host)
+                fact["port"] = ("lit", port) if port.isdigit() else None
+            elif val[0] == "lit" and "://" not in val[1]:
+                fact["host"] = val
+            else:
+                fact["url"] = val if val[0] == "env" or "://" in str(val[1]) else None
+                if fact.get("url") is None and val[0] == "lit":
+                    fact["host"] = val
+            if fact.get("url") or fact.get("host"):
+                out.append(fact)
+        for host_k, port_k, proto in _SPRING_HOST:
+            raw = props.get(host_k)
+            if not raw:
+                continue
+            fact = {"config_file": True, "protocol": proto, "file": rel, "line": 1, "var": host_k,
+                    "module": rel, "library": "spring", "src": f"file:{rel}",
+                    "host": _spring_val(raw), "port": _spring_val(props[port_k]) if props.get(port_k) else None}
+            pw = props.get(host_k.rsplit(".", 1)[0] + ".password")
+            if pw and not str(pw).startswith("${"):
+                fact["password"] = ("lit", f"{rel}:1")
+            elif pw and (pm := re.fullmatch(r"\$\{(\w+)(?::([^}]*))?\}", str(pw))):
+                fact["password"] = ("env", pm.group(1), None)
+            out.append(fact)
+    return out
+
+
+_RAILS_ADAPTER = {"postgresql": "postgres", "postgres": "postgres", "postgis": "postgres",
+                  "mysql2": "mysql", "mysql": "mysql", "trilogy": "mysql",
+                  "sqlserver": "mssql", "oracle_enhanced": "oracle"}
+_ERB_ENV = re.compile(r"ENV(?:\.fetch)?\s*[\[(]\s*['\"]([A-Z][A-Z0-9_]*)['\"]")
+
+
+def _rails_val(v):
+    if v is None:
+        return None
+    s = str(v).strip()
+    m = _ERB_ENV.search(s)
+    if m:
+        return ("env", m.group(1), None)
+    if "<%" in s:
+        return None
+    return ("lit", s) if s else None
+
+
+def read_rails_database(root: Path) -> list:
+    """Rails `config/database.yml` adapters / hosts (sqlite skipped)."""
+    path = root / "config" / "database.yml"
+    if not path.is_file():
+        found = list(root.glob("**/config/database.yml"))
+        path = found[0] if found else None
+    if path is None or not path.is_file():
+        return []
+    try:
+        import yaml
+        data = yaml.safe_load(path.read_text(errors="replace")) or {}
+    except Exception:  # noqa: BLE001
+        return []
+    if not isinstance(data, dict):
+        return []
+    rel = _rel_to(path, root)
+    order = [k for k in ("production", "default", "development") if k in data] + [k for k in data if k not in ("production", "default", "development", "test")]
+    out, seen = [], set()
+    for name in order:
+        spec = data.get(name)
+        if not isinstance(spec, dict):
+            continue
+        adapter = str(spec.get("adapter") or "").lower()
+        proto = _RAILS_ADAPTER.get(adapter)
+        if not proto:
+            continue
+        fact = {"config_file": True, "protocol": proto, "file": rel, "line": 1,
+                "var": f"database.yml:{name}", "module": rel, "library": "rails", "src": f"file:{rel}",
+                "resource": spec.get("database") if isinstance(spec.get("database"), str) else None}
+        if spec.get("url"):
+            fact["url"] = _rails_val(spec.get("url"))
+        else:
+            fact["host"] = _rails_val(spec.get("host"))
+            fact["port"] = _rails_val(spec.get("port")) if spec.get("port") is not None else None
+        if not fact.get("url") and not fact.get("host"):
+            continue
+        key = (proto, str(fact.get("url") or fact.get("host")))
+        if key in seen:
+            continue
+        seen.add(key)
+        pw = spec.get("password")
+        if isinstance(pw, str) and "<%" not in pw and pw:
+            fact["password"] = ("lit", f"{rel}:1")
+        elif isinstance(pw, str) and (m := _ERB_ENV.search(pw)):
+            fact["password"] = ("env", m.group(1), None)
+        out.append(fact)
+    return out
+
+
+_HELM_PROTO = (
+    ("postgres", "postgres"), ("postgresql", "postgres"), ("mysql", "mysql"), ("mariadb", "mysql"),
+    ("redis", "redis"), ("mongodb", "mongodb"), ("mongo", "mongodb"), ("smtp", "smtp"), ("mail", "smtp"),
+    ("kafka", "kafka"), ("rabbitmq", "amqp"), ("amqp", "amqp"), ("elasticsearch", "elasticsearch"),
+    ("opensearch", "elasticsearch"), ("memcached", "memcached"),
+)
+_ADDR_TAIL = ("host", "hostname", "url", "uri", "endpoint", "address", "addr")
+
+
+def _helm_files(root: Path) -> list[Path]:
+    files = []
+    for pat in ("**/values.yaml", "**/values.yml", "**/charts/**/values.yaml"):
+        files += [p for p in root.glob(pat) if _SKIP.isdisjoint(p.parts)]
+    return list(dict.fromkeys(files))[:20]
+
+
+def read_helm_values(root: Path) -> list:
+    """Database / cache / mail addresses from Helm `values.yaml`."""
+    out = []
+    try:
+        import yaml
+    except ImportError:
+        return out
+    for f in _helm_files(root):
+        try:
+            data = yaml.safe_load(f.read_text(errors="replace")) or {}
+        except Exception:  # noqa: BLE001
+            continue
+        flat = _flatten_map(data)
+        rel = _rel_to(f, root)
+        for key, raw in flat.items():
+            low = key.lower()
+            tail = low.rsplit(".", 1)[-1]
+            if tail not in _ADDR_TAIL and not tail.endswith("host") and "url" not in tail:
+                continue
+            proto = next((p for tok, p in _HELM_PROTO if tok in low), None)
+            if not proto:
+                continue
+            val = _spring_val(raw)
+            if not val:
+                continue
+            fact = {"config_file": True, "protocol": proto, "file": rel, "line": 1, "var": key,
+                    "module": rel, "library": "helm", "src": f"file:{rel}"}
+            if (val[0] == "lit" and "://" in val[1]) or (val[0] == "env" and tail in ("url", "uri", "endpoint")):
+                fact["url"] = val
+            else:
+                fact["host"] = val
+            out.append(fact)
+    return out
+
+
+def read_k8s_env(root: Path) -> dict:
+    """Non-secret container env values from Kubernetes manifests: {KEY: (value, file:line)}."""
+    out = {}
+    try:
+        import yaml
+    except ImportError:
+        return out
+    files = []
+    for pat in ("**/*.yaml", "**/*.yml"):
+        for p in root.glob(pat):
+            if not _SKIP.isdisjoint(p.parts):
+                continue
+            name = p.name.lower()
+            if name in ("values.yaml", "values.yml") or "chart" in p.parts:
+                continue
+            files.append(p)
+            if len(files) >= 40:
+                break
+    for f in files:
+        try:
+            docs = list(yaml.safe_load_all(f.read_text(errors="replace")))
+        except Exception:  # noqa: BLE001
+            continue
+        rel = _rel_to(f, root)
+        for doc in docs:
+            if not isinstance(doc, dict) or doc.get("kind") not in (
+                    "Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob", "Pod", "ReplicaSet"):
+                continue
+            spec = doc.get("spec") or {}
+            tmpl = ((spec.get("template") or {}).get("spec") if isinstance(spec.get("template"), dict) else spec) or {}
+            if doc.get("kind") == "CronJob":
+                tmpl = ((((spec.get("jobTemplate") or {}).get("spec") or {}).get("template") or {}).get("spec")) or {}
+            for c in (tmpl.get("containers") or []) if isinstance(tmpl, dict) else []:
+                if not isinstance(c, dict):
+                    continue
+                for env in c.get("env") or []:
+                    if not isinstance(env, dict) or not env.get("name") or "value" not in env:
+                        continue
+                    k, v = str(env["name"]), str(env.get("value") or "")
+                    if not v or _secret(k) or k in out:
+                        continue
+                    if "://" in v:
+                        v = re.sub(r"(://[^:/@\s]*):[^@/\s]+@", r"\1:***@", v)
+                    out[k] = (v, f"{rel}:1")
+    return out
+
+
+_TF_ENGINE = {"postgres": "postgres", "postgresql": "postgres", "mysql": "mysql", "mariadb": "mysql",
+              "aurora-postgresql": "postgres", "aurora-mysql": "mysql", "sqlserver-ee": "mssql"}
+_TF_RES = {
+    "aws_db_instance": None, "aws_rds_cluster": None, "google_sql_database_instance": "postgres",
+    "azurerm_postgresql_flexible_server": "postgres", "azurerm_mysql_flexible_server": "mysql",
+    "aws_elasticache_cluster": "redis", "aws_elasticache_replication_group": "redis",
+    "aws_s3_bucket": "s3", "google_storage_bucket": "s3", "aws_mq_broker": "amqp",
+    "aws_msk_cluster": "kafka", "aws_elasticsearch_domain": "elasticsearch",
+    "aws_opensearch_domain": "elasticsearch",
+}
+_TF_BLOCK = re.compile(r'resource\s+"([^"]+)"\s+"([^"]+)"\s*\{', re.M)
+_TF_ATTR = re.compile(r'^\s*([A-Za-z0-9_]+)\s*=\s*"([^"]*)"', re.M)
+
+
+def read_terraform(root: Path) -> list:
+    """Terraform resources that name a database, cache, broker or bucket."""
+    out = []
+    files = [p for p in root.glob("**/*.tf") if _SKIP.isdisjoint(p.parts)][:40]
+    for f in files:
+        try:
+            txt = f.read_text(errors="replace")
+        except OSError:
+            continue
+        rel = _rel_to(f, root)
+        for m in _TF_BLOCK.finditer(txt):
+            kind, name = m.group(1), m.group(2)
+            if kind not in _TF_RES:
+                continue
+            start = m.end()
+            depth, i = 1, start
+            while i < len(txt) and depth:
+                if txt[i] == "{":
+                    depth += 1
+                elif txt[i] == "}":
+                    depth -= 1
+                i += 1
+            body = txt[start:i]
+            attrs = {a.group(1): a.group(2) for a in _TF_ATTR.finditer(body)}
+            proto = _TF_RES[kind]
+            if proto is None:
+                proto = _TF_ENGINE.get((attrs.get("engine") or attrs.get("engine_type") or "postgres").lower(), "postgres")
+            host = attrs.get("address") or attrs.get("endpoint") or attrs.get("host") or attrs.get("bucket") \
+                or attrs.get("cluster_endpoint") or attrs.get("fqdn")
+            line = txt[:m.start()].count("\n") + 1
+            fact = {"config_file": True, "protocol": proto, "file": rel, "line": line,
+                    "var": f"{kind}.{name}", "module": rel, "library": "terraform", "src": f"file:{rel}",
+                    "resource": attrs.get("bucket") or attrs.get("name") or attrs.get("identifier") or name}
+            if host:
+                if "://" in host:
+                    fact["url"] = ("lit", host)
+                else:
+                    # endpoint is often host:port
+                    h, _, p = host.partition(":")
+                    fact["host"] = ("lit", h)
+                    if p.isdigit():
+                        fact["port"] = ("lit", p)
+            else:
+                fact["host"] = ("lit", f"{kind}.{name}")
+                fact["address_as_config"] = True
+            if attrs.get("password"):
+                fact["password"] = ("lit", f"{rel}:{line}")
+            out.append(fact)
+    return out
+
+
+def read_config_formats(root: Path) -> list:
+    """Spring services, Rails database.yml, Helm values and Terraform resources as external facts."""
+    return [*read_spring_services(root), *read_rails_database(root), *read_helm_values(root), *read_terraform(root)]
+
+
 CONNECTION_EDGE_KINDS = ("READS_TABLE", "WRITES_TABLE", "READS_COLUMN", "WRITES_COLUMN", "MENTIONS_COLUMN")
 
 
@@ -332,12 +730,16 @@ def attach(builder, root: Path) -> dict:
         for f in spring:
             f["tables"] = jpa_orm
         builder.external_facts = getattr(builder, "external_facts", []) + spring
+    if (more := read_config_formats(root)):
+        builder.external_facts = getattr(builder, "external_facts", []) + more
     facts = getattr(builder, "external_facts", None) or []
     # model calls made from test code are fixtures, not systems the application talks to (as for third-party HTTP)
     llm = [n for n in builder.nodes.values() if (n.attrs or {}).get("llm_calls") and not n.attrs.get("test")]
     # Cloud SDK calls (boto3, S3Client, Storage::disk, …) can be the only signal — do not return
     # before attach_sdk. http_other / compose-only brokers still run through the loops below.
     ex = read_env_example(root)
+    for k, v in read_k8s_env(root).items():
+        ex.setdefault(k, v)
     compose = read_compose(root)
     readers: dict = {}
     for e in builder.edges.values():
@@ -558,9 +960,12 @@ def attach(builder, root: Path) -> dict:
                     r = resolve(proto, host_key=ek, port_val=pv)
                 elif lit:
                     r = resolve(proto, host_val=lit, port_val=pv, src_hint=("config", f"config:{h[1]}"))
-        if r is None:
+        if r is None and not f.get("address_as_config"):
             continue
-        target, attrs, conf, proto = r
+        if r is not None:
+            target, attrs, conf, proto = r
+        else:
+            target, attrs, conf, proto = f"config:{f['var']}", {}, "heuristic", f["protocol"]
         if attrs.get("address_source") == "env-example" and attrs.get("address_at") in defaults_at:
             attrs = {**attrs, "address_source": "code-default"}
         if f.get("datasource"):    # an ORM datasource (Prisma): the tables of its models live in the system (#41)
@@ -578,6 +983,23 @@ def attach(builder, root: Path) -> dict:
                 builder.nodes[nid].attrs.setdefault("credential_at", f"env:{u[1]}")
                 if f"env:{u[1]}" in builder.nodes:
                     builder.add_edge(nid, f"env:{u[1]}", "CREDENTIAL_FROM", None, None, "resolved", secret_kind="url password")
+        elif f.get("config_file"):   # Spring / Rails / Helm / Terraform (#114)
+            if f.get("address_as_config"):
+                proto = f["protocol"]
+                target = f"config:{f['var']}"
+                attrs = {"address_source": "config", "address_at": f"{f['file']}:{f['line']}",
+                         "resource": f.get("resource")}
+                conf = "heuristic"
+            else:
+                if r is None:
+                    continue
+                target, attrs, conf, proto = r
+            nid = node(proto, target, {**attrs, "setting": f["var"], "library": f.get("library"),
+                                       "resource": f.get("resource")}, conf)
+            src = f.get("src")
+            if src and src in builder.nodes:
+                builder.add_edge(src, nid, "CONNECTS_TO", f["file"], f["line"], conf, op="configure",
+                                 via=f"{f.get('library') or 'config'} {f['var']}")
         elif f.get("client"):        # a client constructor in code (#77)
             src = f["src"]
             src_n = builder.nodes.get(src)

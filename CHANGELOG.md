@@ -8,6 +8,9 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+### Added
+- External systems part 3 (#114): Node client options follow a function return, a destructured settings object, a caller-built argument (`createTransport(options)`), and a class-validator env DTO validated in another function. Spring `application.yml` / `.properties` cover Redis, mail, Mongo, Kafka and Rabbit besides `spring.datasource.url`. Rails `config/database.yml`, Helm `values.yaml`, Kubernetes container env, and Terraform `aws_db_instance` / `aws_s3_bucket` (plus related cache / broker / bucket resources) become external nodes. Compose files in `../docker/` and ancestor directories inside the git bound resolve hosts for an app indexed from a subdirectory. Python `CACHES` built from a `REDIS` dict with an f-string or `.get()` chain resolve. The visual view groups external nodes by protocol and defaults them to `reaches`; plans may name `external:` targets. PHP constructors, Laravel facades, `cg external --check`, and table-impact column grouping shipped earlier on this issue. See [external](docs/external.md).
+
 ## [0.47.0] - 2026-12-23
 
 ### Added

@@ -39,6 +39,9 @@ def group_of(n: dict) -> tuple[str, str]:
         return f"{repo or 'frontend'}:http", f"{repo or 'frontend'} · HTTP calls"
     if k in ("setting", "request_key", "config", "env", "connection"):
         return f"{repo}:{k}", f"{repo} · {k}s"
+    if k == "external":
+        proto = n["id"].split(":")[1] if n["id"].count(":") >= 1 else "external"
+        return f"external:{proto}", f"external · {proto}"
     mod = n.get("module")
     if k == "route":
         mod = "routes · " + (mod or "?")
@@ -230,7 +233,7 @@ def search(st: GraphStore, q: str, kind: str | None = None, limit=30, fuzzy: boo
     cols = "id,kind,name,fqn,file,line,module,entry_kind"
     sql = (f"SELECT {cols} FROM nodes WHERE (id LIKE ? OR name LIKE ? OR fqn LIKE ?)"
            + (" AND kind=?" if kind else "") +
-           " ORDER BY (name = ?) DESC, (kind IN ('page','route','method','table','column','connection')) DESC, length(id) LIMIT ?")
+           " ORDER BY (name = ?) DESC, (kind IN ('page','route','method','table','column','connection','external')) DESC, length(id) LIMIT ?")
     args = [like, like, like] + ([kind] if kind else []) + [q, limit]
     out = [dict(r) for r in st.q(sql, args)]
     chars = [c for c in q if not c.isspace()]

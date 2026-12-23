@@ -39,7 +39,8 @@ ITEM_KEYS = {
     "precedents": ({"name", "pattern"}, {"name", "pattern", "within", "for"}),
 }
 NEW_NODE_KINDS = {"column", "table", "method", "function", "class", "route", "setting", "config", "env", "request_key",
-                  "job", "command", "listener", "page", "component", "composable", "store", "property", "admin"}
+                  "job", "command", "listener", "page", "component", "composable", "store", "property", "admin",
+                  "external"}
 CODE_KINDS = ("method", "function", "script", "composable", "store", "component", "module", "page")
 WRITE_KINDS = ("WRITES_TABLE", "WRITES_COLUMN")
 READ_KINDS = ("READS_TABLE", "READS_COLUMN", "MENTIONS_COLUMN")

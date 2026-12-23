@@ -17,10 +17,10 @@ external -CREDENTIAL_FROM-> env:<KEY>          # where the secret is, never its 
 |---|---|
 | Laravel `config/database.php` | the default connection, connections models use, custom connections. Unused framework templates are skipped |
 | `READS_ENV` prefixes | `DB_*`, `DATABASE_URL`, `REDIS_*`, `MAIL_*` (only when the mailer is smtp), `MONGO*`, `AMQP_*`, `LDAP_*`, `S3_*`, `KAFKA_*`, … |
-| Python `*settings*` / `*config*` | Django `DATABASES` / `CACHES`, `DATABASE_URL`, `CELERY_BROKER_URL`. sqlite and local-memory caches are not network systems |
-| `.env.example` and compose | non-secret values; compose services with a known image (postgres, redis, kafka broker images, …). A broker no client mentions is still listed, with no CONNECTS_TO |
-| client constructors | Python (`psycopg`, `redis`, `pymongo`, `pika`, `boto3`, …) and Node (`pg`, `ioredis`, `mongoose`, `amqplib`, `knex`, …). A localhost default is not a system |
-| ORM datasources | Prisma `datasource` (including a schema in a sibling workspace package or at a `package.json` `prisma.schema` path that stays inside the git / workspace bound), TypeORM `DataSource`, Drizzle `dbCredentials`, MikroORM `defineConfig` / `MikroORM.init`, Sequelize `new Sequelize`, Mongoose `connect`, SQLAlchemy `create_engine` / `create_async_engine`, Django `DATABASES` tables, Laravel tables on `$connection`, PHP `new PDO` (literal DSN, a local variable, `env()` / `getenv()`, or `config()`), Spring `spring.datasource.url`. sqlite / H2 / HSQLDB / Derby are skipped. The one SQL system in a repo is attached to ORM tables that name none (`via: sole <protocol> system`); Mongoose collections attach to the one MongoDB system |
+| Python `*settings*` / `*config*` | Django `DATABASES` / `CACHES`, `DATABASE_URL`, `CELERY_BROKER_URL`. sqlite and local-memory caches are not network systems. `CACHES` `LOCATION` built with an f-string, `.format`, or `REDIS.get("HOST")` / `REDIS["HOST"]` resolves through the `REDIS` dict |
+| `.env.example` and compose | non-secret values; compose services with a known image (postgres, redis, kafka broker images, …). A broker no client mentions is still listed, with no CONNECTS_TO. Compose files in `../docker/` and ancestor directories inside the git / workspace bound are read when the indexed root has none of its own, or in addition to the root files |
+| client constructors | Python (`psycopg`, `redis`, `pymongo`, `pika`, `boto3`, …) and Node (`pg`, `ioredis`, `mongoose`, `amqplib`, `knex`, …). A localhost default is not a system. Node options follow a function return (`const { redis } = getEnv(); new Redis(redis)`), a caller-built object (`createTransport(options)`), and a class-validator env DTO (`plainToInstance` / `validateSync`, then `dto.REDIS_HOST` in another function) |
+| ORM datasources | Prisma `datasource` (including a schema in a sibling workspace package or at a `package.json` `prisma.schema` path that stays inside the git / workspace bound), TypeORM `DataSource`, Drizzle `dbCredentials`, MikroORM `defineConfig` / `MikroORM.init`, Sequelize `new Sequelize`, Mongoose `connect`, SQLAlchemy `create_engine` / `create_async_engine`, Django `DATABASES` tables, Laravel tables on `$connection`, PHP `new PDO` (literal DSN, a local variable, `env()` / `getenv()`, or `config()`), Spring `spring.datasource.url` plus `spring.data.redis` / `spring.mail` / Mongo / Kafka / Rabbit, Rails `config/database.yml`, Helm `values.yaml` host / URL keys, Terraform `aws_db_instance` / `aws_s3_bucket` (and the other resources listed below). sqlite / H2 / HSQLDB / Derby are skipped. The one SQL system in a repo is attached to ORM tables that name none (`via: sole <protocol> system`); Mongoose collections attach to the one MongoDB system |
 | Redis / Elasticsearch | literal key prefixes and `KEY_PREFIX` / `ELASTICSEARCH_INDEX_PREFIX` on `attrs.key_prefixes` / `attrs.indices`. Prefixes need a Redis / cache client in the file (an import or call, not a comment). Short or generic namespaces (`id:`, `cd:`, `email:`) and bare product-name tokens are dropped. A key built in a helper (`return "cache:user:" + id`, `format`, f-string, template) still counts when the caller passes the helper result or a variable holding it. Elasticsearch index names come from `index=` / `index:`, `indices` / `aliases`, client builders, and `INDEX` / `INDEX_NAME` constants in JS/TS, Python, PHP, Go and Java |
 | HTTP and SDKs | `external:http(s):<host>:<port>` for a real other-origin host; `external:s3:<bucket>`, `gcs`, `azure-blob`, `aws:<service>`, `saas:<provider>` (`stripe`, the mail / SMS APIs `sendgrid`, `mailgun`, `postmark`, `resend`, `twilio`, `vonage`, `messagebird`, `plivo`, and the push services `apns`, `webpush`, `expo-push`; SES is `aws:ses`, KMS is `aws:kms[:key]`), `gcp:<service>[:resource]` (`fcm`, `firestore[:collection]`, `firebase-rtdb`, `firebase-auth`, `secretmanager[:secret]`, `kms`), `azure:keyvault[:vault-host]`, `k8s:<api-group>`, `docker:<socket-or-host:port>`, `llm:<provider>`. Loopback and `${host}` stay unattached. Test-only callers are left out. A PHP `Http` / Guzzle call whose host is a literal is one of these nodes; a base read from `config()` / `env()` stays a client endpoint (sample value from `.env.example` only, never `.env`) and is matched by `cg link` |
 | Laravel disks / django-storages | `s3` / `gcs` / `azure` disks, and Laravel `sftp` / `ftp` disks from `config/filesystems.php`. `Storage::disk` / `Storage::` and `default_storage.save` connect to that disk |
@@ -38,8 +38,10 @@ A table name used on more than one database connection (`Book::on('warehouse')`,
 Confidence is `exact` for a literal host, `resolved` through `.env.example` or compose,
 `heuristic` otherwise. `DB_*` without a driver takes the one SQL client in package.json /
 requirements / pyproject, or the compose service. A Node env wrapper (`env.X`,
-`EnvSchema.safeParse(process.env)`, Joi `validate(process.env)`) is READS_ENV with `via`
-`env wrapper` / `env schema`. `process.env.X =` is a write, not a read.
+`EnvSchema.safeParse(process.env)`, Joi `validate(process.env)`, class-validator
+`plainToInstance(Dto, process.env)` / `validateSync`) is READS_ENV with `via`
+`env wrapper` / `env schema`. A DTO validated in one function and read in another still names the env key.
+`process.env.X =` is a write, not a read.
 
 DSNs cover postgres(ql), mysql / mariadb, mssql, oracle, mongodb(+srv), redis / rediss, amqp(s),
 smtp(s), ldap(s), sftp / ssh, ftp(s), elasticsearch, nats, kafka (`bootstrap_servers`),
@@ -118,7 +120,9 @@ cg external --check --json --db graph.db
 Each system lists its tables, the functions that use it, CONFIGURED_BY / CREDENTIAL_FROM, and
 TLS. MCP: `external_systems(pattern?, protocol?, source?, tls_off?)`. `reaches` and `impact` on
 `external:…`, `table:…` and `column:orders.total` walk CONNECTS_TO, USES_CONNECTION,
-READS_TABLE / WRITES_TABLE and column edges.
+READS_TABLE / WRITES_TABLE and column edges. The visual view groups `external` nodes by protocol
+and uses `reaches` as the default query; a plan `modify` / `covers` / `forbid` spec may name an
+`external:…` id.
 
 `impact` on a database reaches model users through the tables stored in it (ORM `CONNECTS_TO`,
 `op = table`). A table's impact also covers code that reads or writes only some of its columns
@@ -128,11 +132,12 @@ endpoint URL is `attrs.endpoint` on the resource node and is not also an `extern
 node. Explicit keys are `CREDENTIAL_FROM`; a default credential chain is `auth=ambient`.
 Callers that are already test nodes are left out.
 
+Kubernetes container `env` values (non-secret) are read like `.env.example`. Terraform without a
+literal address uses `external:<protocol>:config:<resource>`.
+
 ## Not covered yet
 
-- Node clients built from a caller-supplied options object, or from a template string.
-- Spring `application.yml` beyond `spring.datasource.url`, Rails `database.yml`, Helm and
-  Terraform values, compose files outside the root.
+- Node clients whose address is only a template string with a run-time host.
 - SDK libraries for Rust, Kotlin, Swift and Dart, and SMTP (#44). Broker pairing is [Protocol links](protocols.md).
 - A Prisma schema outside the git repository (another checkout, or a path that leaves the workspace bound) is not read. Sibling packages inside the repo are found when the indexed app has no schema of its own.
 

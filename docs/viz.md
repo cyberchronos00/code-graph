@@ -16,7 +16,7 @@ Watch the [visual view demo](media/cg-view-demo.mp4).
 - **Query.** Modes `reaches`, `impact`, `downstream` (with sinks), `path` and `plan overlay`. Path mode has **From** and **To** fields, plus **Add stop** for optional waypoints; each field has its own suggestions. Other modes keep one spec box (comma-separated specs); picking a suggestion replaces only the segment after the last comma. Filters: min confidence and sinks. The subgraph is the union of the evidence paths. If plan or path is given a single symbol, the error says so and **open in impact** switches to impact for that symbol.
 - **Layout.** Impact, downstream and path draw in layers; reaches and plan overviews use fcose with module boxes. Wide layers fold into clusters; click a cluster or a folded box to open it.
 - **Detail.** Click a node for file:line, a source snippet, evidence edges and actions that run a new query (`impact of this`, `downstream of this`, `path from here`). Copy id, FQN or the `cg impact` command. Drag the panel edge to resize it; the width is remembered.
-- **Search default.** Enter on a hit runs the default query for its kind: reaches for tables, columns, config and env; downstream for pages and routes; impact otherwise.
+- **Search default.** Enter on a hit runs the default query for its kind: reaches for tables, columns, config, env and external systems; downstream for pages and routes; impact otherwise. External nodes are grouped by protocol.
 - **Plan overlay.** Loads a plan on top of the graph. Colours mark planned nodes, modified targets, gaps and forbidden paths ([Planned changes](plans.md)).
 - **Share.** The URL hash stores the query (every path segment: source, waypoints, target), selection and layout. **Copy link** copies it.
 

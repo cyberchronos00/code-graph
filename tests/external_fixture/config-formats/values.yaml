@@ -1,0 +1,5 @@
+postgresql:
+  host: db.helm.example
+  port: 5432
+redis:
+  hostname: redis.helm.example
