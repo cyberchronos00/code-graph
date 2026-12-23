@@ -8,7 +8,7 @@ Without `--plans-dir` or `plans.dir` in `.cg.yaml`, cg looks in `plans/` under t
 
 ## File
 
-`cg plan validate` reports unknown keys and wrong shapes. `plan_version` is `1`. Specs match the rest of cg (exact id, `Class::method`, `table:<t>`, `route:<METHOD> <uri>`, …). In a plan, a class spec is the class node, and `Class::method` must resolve to one method.
+`cg plan validate` reports unknown keys and wrong shapes. `plan_version` is `1`. Specs match the rest of cg (exact id, `Class::method`, `table:<t>`, `route:<METHOD> <uri>`, `external:<protocol>:<target>`, …). In a plan, a class spec is the class node, and `Class::method` must resolve to one method. An `external:` id is a valid `modify` / `covers` / `forbid` target.
 
 ```yaml
 plan_version: 1

@@ -21,14 +21,36 @@ ENGINES = (("postgis", "postgres"), ("postgresql", "postgres"), ("psycopg", "pos
            ("sqlite", None), ("locmem", None), ("dummy", None), ("filebased", None), ("db.DatabaseCache", None))
 
 
+def _dict_lookup(prog, m, base, key, depth):
+    """Value of `key` in a settings dict (`REDIS['HOST']`, `REDIS.get('HOST')`, nested aliases)."""
+    d = _value(prog, m, base, depth + 1)
+    if not d or d[0] != "dict" or not isinstance(key, str):
+        return None
+    inner = _dict_key(d[1], key)
+    return _value(prog, d[2], inner, depth + 1) if inner is not None else None
+
+
 def _value(prog, m, e, depth=0):
     """('lit', str) | ('env', key, default) | ('dict', ast.Dict, module) | None"""
-    if e is None or depth > 3:
+    if e is None or depth > 6:
         return None
     if isinstance(e, ast.Constant) and isinstance(e.value, (str, int)) and not isinstance(e.value, bool):
         return ("lit", str(e.value))
     if isinstance(e, ast.Dict):
         return ("dict", e, m)
+    if isinstance(e, ast.JoinedStr):
+        parts = []
+        for v in e.values:
+            if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                parts.append(v.value)
+            elif isinstance(v, ast.FormattedValue):
+                x = _value(prog, m, v.value, depth + 1)
+                if not x or x[0] != "lit":
+                    return None
+                parts.append(x[1])
+            else:
+                return None
+        return ("lit", "".join(parts))
     if isinstance(e, ast.Call):
         fn = e.func
         name = fn.attr if isinstance(fn, ast.Attribute) else fn.id if isinstance(fn, ast.Name) else ""
@@ -43,9 +65,27 @@ def _value(prog, m, e, depth=0):
             return ("env", e.args[0].value, None if dv is None else str(dv))
         if name in ("int", "str") and e.args:
             return _value(prog, m, e.args[0], depth + 1)
+        if name == "get" and recv is not None and e.args and isinstance(e.args[0], ast.Constant):
+            hit = _dict_lookup(prog, m, recv, e.args[0].value, depth)
+            if hit:
+                return hit
+            if len(e.args) > 1:
+                return _value(prog, m, e.args[1], depth + 1)
+        if name == "format" and isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Constant) \
+                and isinstance(fn.value.value, str):
+            args = [_value(prog, m, a, depth + 1) for a in e.args]
+            if args and all(a and a[0] == "lit" for a in args):
+                try:
+                    return ("lit", fn.value.value.format(*[a[1] for a in args]))
+                except (IndexError, KeyError, ValueError):
+                    return None
     if isinstance(e, ast.Subscript) and isinstance(e.slice, ast.Constant) and isinstance(e.slice.value, str) \
             and (getattr(e.value, "attr", None) == "environ" or getattr(e.value, "id", None) == "environ"):
         return ("env", e.slice.value, None)
+    if isinstance(e, ast.Subscript) and isinstance(e.slice, ast.Constant):
+        hit = _dict_lookup(prog, m, e.value, e.slice.value, depth)
+        if hit:
+            return hit
     if isinstance(e, ast.Name):
         r = prog.resolve_name(m, e.id)
         if r and r[0] == "var":
@@ -150,6 +190,20 @@ def index(prog, b, walk_body=None) -> int:
                 else:
                     f["host"] = _value(prog, em, kv.get("HOST"))
                     f["port"] = _value(prog, em, kv.get("PORT"))
+                    if f["host"] is None and name == "CACHES":
+                        # NetBox-style CACHES LOCATION built from the REDIS dict (f-string / .get())
+                        rv = (m.vars.get("REDIS") or [[None]])[-1][0]
+                        rd = _value(prog, m, rv) if rv is not None else None
+                        if rd and rd[0] == "dict":
+                            block = rd[1]
+                            alias_d = _dict_key(block, alias) if alias else None
+                            src_d = alias_d if isinstance(alias_d, ast.Dict) else block
+                            kv_r = {k.value: vv for k, vv in zip(src_d.keys, src_d.values)
+                                    if isinstance(k, ast.Constant) and isinstance(k.value, str)} if isinstance(src_d, ast.Dict) else {}
+                            f["host"] = _value(prog, m, kv_r.get("HOST"))
+                            f["port"] = _value(prog, m, kv_r.get("PORT"))
+                            if proto is None:
+                                f["protocol"] = proto = "redis"
                     if f["host"] is None:
                         continue
                 pw = kv.get("PASSWORD")

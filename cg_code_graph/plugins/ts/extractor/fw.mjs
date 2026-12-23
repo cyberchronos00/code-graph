@@ -516,19 +516,54 @@ export function collectFrameworkFacts(X) {
   // process.env (`EnvSchema.safeParse(process.env).data`, `plainToInstance(EnvDto, process.env)`, Joi `validate`)
   const ENV_WRAP = /^(env|environment)$/i
   const ENV_KEY = /^[A-Z][A-Z0-9_]*[A-Z0-9]$/
+  function fnOfExpr(e) {
+    e = unwrap(e)
+    if (!e) return null
+    const expr = (ts.isCallExpression(e) || ts.isNewExpression(e)) ? e.expression : e
+    try { const sym = checker.getSymbolAtLocation(expr); return sym ? fnDeclFromSym(sym) : null } catch { return null }
+  }
+  const callSiteCache = new Map()
+  function callSitesOf(fn) {
+    if (!fn) return []
+    if (callSiteCache.has(fn)) return callSiteCache.get(fn)
+    const out = []
+    for (const sf of sourceFiles) {
+      const v = n => {
+        if ((ts.isCallExpression(n) || ts.isNewExpression(n)) && fnOfExpr(n) === fn) out.push(n)
+        ts.forEachChild(n, v)
+      }
+      ts.forEachChild(sf, v)
+    }
+    callSiteCache.set(fn, out)
+    return out
+  }
   function envDerived(e, depth = 0) {
     e = unwrap(e)
-    if (!e || depth > 5) return false
+    if (!e || depth > 8) return false
     if (isProcessEnv(e)) return true
     if (ts.isAwaitExpression(e)) return envDerived(e.expression, depth + 1)
-    if (ts.isCallExpression(e)) return e.arguments.some(a => isProcessEnv(a))
-    if (ts.isPropertyAccessExpression(e) && /^(data|value|env)$/.test(e.name.text)) return envDerived(e.expression, depth + 1)
+    if (ts.isSpreadAssignment(e) || ts.isSpreadElement(e)) return envDerived(e.expression, depth + 1)
+    if (ts.isObjectLiteralExpression(e)) return e.properties.some(p =>
+      (ts.isPropertyAssignment(p) && envDerived(p.initializer, depth + 1))
+      || (ts.isShorthandPropertyAssignment(p) && envDerived(p.name, depth + 1))
+      || (ts.isSpreadAssignment(p) && envDerived(p.expression, depth + 1)))
+    if (ts.isCallExpression(e)) {
+      if (e.arguments.some(a => envDerived(a, depth + 1))) return true
+      const fn = fnOfExpr(e)
+      if (fn) for (const r of returnsOf(fn)) if (envDerived(r, depth + 1)) return true
+      return false
+    }
+    if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return envDerived(e.expression, depth + 1)
     if (ts.isIdentifier(e)) {
       let d
-      try { const sym = checker.getSymbolAtLocation(e); d = sym && (sym.declarations || [])[0] } catch { return false }
+      try { const sym = checker.getSymbolAtLocation(e); d = origDecl(sym) || (sym && (sym.declarations || [])[0]) } catch { return false }
       if (!d) return false
-      if (ts.isVariableDeclaration(d) && d.initializer) return envDerived(d.initializer, depth + 1)
+      if ((ts.isVariableDeclaration(d) || ts.isPropertyDeclaration(d) || ts.isPropertyAssignment(d)) && d.initializer) return envDerived(d.initializer, depth + 1)
       if (ts.isBindingElement(d)) { let p = d.parent; while (p && !ts.isVariableDeclaration(p)) p = p.parent; return !!(p && p.initializer && envDerived(p.initializer, depth + 1)) }
+      if (ts.isParameter(d) && d.parent) {
+        const idx = d.parent.parameters.indexOf(d)
+        return callSitesOf(d.parent).some(c => c.arguments[idx] && envDerived(c.arguments[idx], depth + 1))
+      }
     }
     return false
   }
@@ -841,9 +876,27 @@ export function collectFrameworkFacts(X) {
   const UPPER = ENV_KEY
   const CONV = /^(to\w*|parse\w*|Number|String|Boolean|parseInt|parseFloat|required|optional|must\w*)$/
   // ['lit', s] | ['env', KEY, default] | ['config', key] | ['obj', ObjectLiteral] | ['arr', ArrayLiteral] | null
+  function objectOf(e, depth = 0) {
+    e = unwrap(e)
+    if (!e || depth > 8) return null
+    if (ts.isObjectLiteralExpression(e)) return e
+    if (ts.isAwaitExpression(e)) return objectOf(e.expression, depth + 1)
+    if (ts.isCallExpression(e)) {
+      const fn = fnOfExpr(e)
+      if (fn) for (const r of returnsOf(fn)) { const o = objectOf(r, depth + 1); if (o) return o }
+      return null
+    }
+    const v = valOf(e, depth + 1)
+    return v && v[0] === 'obj' ? v[1] : null
+  }
+  function sameVal(a, b) {
+    if (!a || !b || a[0] !== b[0]) return false
+    if (a[0] === 'obj') return a[1] === b[1]
+    return a[1] === b[1] && a[2] === b[2]
+  }
   function valOf(e, depth = 0) {
     e = unwrap(e)
-    if (!e || depth > 6) return null
+    if (!e || depth > 10) return null
     if (ts.isStringLiteralLike(e)) return ['lit', e.text]
     if (ts.isNumericLiteral(e)) return ['lit', e.text]
     if (ts.isObjectLiteralExpression(e)) return ['obj', e]
@@ -852,6 +905,11 @@ export function collectFrameworkFacts(X) {
     if (ts.isPropertyAccessExpression(e) && isProcessEnv(e.expression)) return ['env', e.name.text, null]
     if (ts.isElementAccessExpression(e) && isProcessEnv(e.expression) && e.argumentExpression && ts.isStringLiteralLike(e.argumentExpression)) return ['env', e.argumentExpression.text, null]
     if (ts.isPropertyAccessExpression(e) && ENV_KEY.test(e.name.text) && envVia(e.expression)) return ['env', e.name.text, null]
+    if (ts.isPropertyAccessExpression(e) || (ts.isElementAccessExpression(e) && e.argumentExpression && ts.isStringLiteralLike(e.argumentExpression))) {
+      const key = ts.isPropertyAccessExpression(e) ? e.name.text : e.argumentExpression.text
+      const obj = objectOf(e.expression, depth + 1)
+      if (obj) { const hit = prop(obj, [key]); if (hit !== undefined) return valOf(hit, depth + 1) }
+    }
     if (ts.isBinaryExpression(e) && [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(e.operatorToken.kind)) {
       const l = valOf(e.left, depth + 1)
       if (l && l[0] === 'env') { const r = valOf(e.right, depth + 1); return ['env', l[1], r && r[0] === 'lit' && r[1] ? r[1] : l[2]] }
@@ -869,16 +927,37 @@ export function collectFrameworkFacts(X) {
         if (/ConfigService/.test(rt) || /(^|\.)(config|configService|cfg)$/i.test(text(c.expression))) return UPPER.test(a0.text) ? ['env', a0.text, null] : ['config', a0.text]
       }
       if (CONV.test(m) && a0) return valOf(a0, depth + 1)
+      if ((m === 'validateSync' || m === 'validate' || m === 'plainToInstance' || m === 'plainToClass') && a0) {
+        const inner = m === 'plainToInstance' || m === 'plainToClass' ? (e.arguments[1] && unwrap(e.arguments[1])) : a0
+        if (inner) { const v = valOf(inner, depth + 1); if (v) return v }
+      }
+      const fn = fnOfExpr(e)
+      if (fn) for (const r of returnsOf(fn)) { const v = valOf(r, depth + 1); if (v) return v }
       return null
     }
     if (ts.isIdentifier(e) || ts.isPropertyAccessExpression(e)) {
       const sym = symOf(e), d = sym && origDecl(sym)
       if (!d || !projectSf(d.getSourceFile())) return null
       if ((ts.isVariableDeclaration(d) || ts.isPropertyDeclaration(d) || ts.isPropertyAssignment(d)) && d.initializer) return valOf(d.initializer, depth + 1)
-      if (ts.isBindingElement(d)) {          // const { DB_URL } = process.env
+      if (ts.isBindingElement(d)) {          // const { DB_URL } = process.env  /  const { redis } = getEnv()
         let p = d.parent
         while (p && !ts.isVariableDeclaration(p)) p = p.parent
         if (p && p.initializer && isProcessEnv(p.initializer)) return ['env', text(d.propertyName || d.name, 60), null]
+        if (p && p.initializer) {
+          const obj = objectOf(p.initializer, depth + 1)
+          const key = text(d.propertyName || d.name, 60)
+          if (obj) { const hit = prop(obj, [key]); if (hit !== undefined) return valOf(hit, depth + 1) }
+        }
+      }
+      if (ts.isParameter(d) && d.parent) {
+        const idx = d.parent.parameters.indexOf(d)
+        const vals = []
+        for (const call of callSitesOf(d.parent)) {
+          if (!call.arguments[idx]) continue
+          const v = valOf(call.arguments[idx], depth + 1)
+          if (v) vals.push(v)
+        }
+        if (vals.length && vals.every(v => v[0] === 'obj' || sameVal(v, vals[0]))) return vals[0]
       }
     }
     return null

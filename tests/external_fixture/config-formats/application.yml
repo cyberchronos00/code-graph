@@ -1,0 +1,8 @@
+spring:
+  data:
+    redis:
+      host: redis.spring.example
+      port: 6379
+  mail:
+    host: smtp.spring.example
+    port: 587
