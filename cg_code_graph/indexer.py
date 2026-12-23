@@ -353,7 +353,7 @@ def _index_project(root: str | Path, db_path: str | Path, name: str | None = Non
     if (jb := apply_jobs(project, builder)):
         jb["seconds"] = round(time.time() - t_jb, 2)
         stats["jobs"] = jb
-    # message brokers and pub/sub (#35): endpoint:kafka / amqp / redis-pubsub / redis-stream / mqtt / nats
+    # message brokers and pub/sub (#35, #137): kafka / amqp / redis / mqtt / nats and cloud / STOMP / ZeroMQ / JetStream
     from .brokers import apply as apply_brokers
     t_bk = time.time()
     if (bk := apply_brokers(project, builder)):

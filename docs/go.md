@@ -2,7 +2,7 @@
 
 What `.go` adds beyond [Install](install.md), [CLI specs](cli.md#query-targets-specs), and [Graph schema](schema.md): the heuristic syntax layer, scip-go exact mode, and the ids those pages do not spell out. Toolchain fit: `cg doctor`. Why a file stayed heuristic: `cg coverage`.
 
-Web frameworks (net/http, Gin, Echo, Chi), GORM / sqlc tables, Wire / fx `BOUND_TO`, cobra / cron entry points, HTTP clients, Go tests, and `examples/bookstore-go` are below.
+Web frameworks (net/http, Gin, Echo, Chi), GORM / sqlc tables, Wire / fx `BOUND_TO`, cobra / cron entry points, HTTP clients, Go tests, message-broker clients (sarama, kafka-go, confluent-kafka-go, amqp091-go, nats.go, paho.mqtt.golang), and `examples/bookstore-go` are below.
 
 ## Modes
 

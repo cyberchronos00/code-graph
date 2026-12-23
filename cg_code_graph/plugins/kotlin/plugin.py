@@ -652,8 +652,7 @@ class KotlinPlugin(LanguagePlugin):
                         break
                     if d.type in ("user_type", "nullable_type"):
                         recv = self.t(d).split("<")[0].rstrip("?")
-                owner = cls.fqn if cls else (kf.package or "")
-                fq = f"{owner}.{nm}" if owner else nm
+                fq = self._callable_fqn(kf, cls, nm)
                 kind = "method" if cls else "function"
                 params = next((d for d in c.children if d.type == "function_value_parameters"), None)
                 fparams = self._param_defaults(params)
@@ -938,6 +937,18 @@ class KotlinPlugin(LanguagePlugin):
                 return template(self._expand(got[0], got[1], got[2]))
         return None
 
+    def _callable_fqn(self, kf: KFile, cls: Decl | None, nm: str) -> str:
+        """Member `Type.name`, packaged top-level `pkg.name`, or default-package `path/file.kt#name`.
+
+        Files with no `package` declaration share the default package, so two `fun main` would otherwise
+        be one node and their edges would fall back to the file.
+        """
+        if cls:
+            return f"{cls.fqn}.{nm}"
+        if kf.package:
+            return f"{kf.package}.{nm}"
+        return f"{kf.rel.replace(chr(92), '/')}#{nm}"
+
     def _variant(self, kf: KFile, mods: set) -> str:
         return f"@{kf.source_set}" if "actual" in mods and kf.source_set else ""
 
@@ -1047,7 +1058,10 @@ class KotlinPlugin(LanguagePlugin):
             attrs["receiver"] = d.receiver
         if d.annotations:
             attrs["annotations"] = [a[0] for a in d.annotations][:12]
-        pkg = d.fqn.rsplit(".", 1)[0] if "." in d.fqn else ""
+        if "#" in (d.fqn or ""):
+            pkg = ""                       # default-package top-level function: `file.kt#main`
+        else:
+            pkg = d.fqn.rsplit(".", 1)[0] if d.fqn and "." in d.fqn else ""
         self.b.add_node(d.kind, d.id.split(":", 1)[1], name=d.name, fqn=d.fqn, file=d.file, line=d.line, end_line=d.end,
                         module=pkg or None, lang="kotlin", attrs=attrs)
         if d.test and d.kind in ("function", "method") and any(a[0] in TEST_ANNOTATIONS for a in d.annotations):

@@ -248,17 +248,31 @@ Worker processes come from Procfile, compose, systemd, supervisor and scripts (`
 | graphql | `endpoint:graphql:<Type>.<field>` | exact | SDL or graphene / strawberry / ariadne / Nest / Lighthouse / async-graphql / juniper / Spring / DGS / TypeGraphQL / Pothos ↔ Apollo `useQuery`, codegen hooks, Apollo Kotlin / iOS, graphql_flutter / Ferry | federation `_entities`; a nested selection whose parent type is unknown |
 | job | `endpoint:job:<fw>:<name>` | task name | Celery `send_task("billing.charge")` ↔ `@app.task(name=)`; also RQ, Dramatiq, Huey, arq, Bull, graphile-worker, Agenda, Bee-Queue, Laravel, Messenger, apalis, Spring JMS | worker CLIs and Kubernetes manifests outside the repo |
 | queue | `endpoint:queue:<fw>/<name>` | queue name | enqueue ↔ `celery -Q` / `queue:work` / `messenger:consume` / `huey_consumer` / `arq` / `graphile-worker` | |
-| kafka | `kafka:<topic>` | glob | `producer.send({topic})` ↔ `subscribe` | SQS, SNS, Pub/Sub, Service Bus, STOMP, ZeroMQ, JetStream |
-| amqp | `amqp:<exchange>/<key>`, `amqp:queue:<name>` | amqp | `basic_publish` ↔ queue bound with `consume` | bindings only in Terraform / SAM |
+| kafka | `kafka:<topic>` | glob | `producer.send({topic})` ↔ `subscribe`; Java / Go / C++ clients | |
+| amqp | `amqp:<exchange>/<key>`, `amqp:queue:<name>` | amqp | `basic_publish` ↔ queue bound with `consume`; Java, Go, amqprs | |
 | redis-pubsub | `redis-pubsub:<channel>` | glob for `PSUBSCRIBE` | `publish` ↔ `subscribe` | |
 | redis-stream | `redis-stream:<key>` | exact | `xadd` ↔ `xreadgroup` | |
-| mqtt | `mqtt:<topic>` | mqtt | `publish(topic)` ↔ `subscribe` | |
-| nats | `nats:<subject>` | nats | `publish` / `request` ↔ `subscribe` | |
+| mqtt | `mqtt:<topic>` | mqtt | `publish(topic)` ↔ `subscribe`; Dart, Swift, C++, Go paho | |
+| nats | `nats:<subject>` | nats | `publish` / `request` ↔ `subscribe`; JetStream `js.publish` / `pull_subscribe` | |
+| sqs | `sqs:<queue>` | exact | `SendMessage` / `send_message` ↔ `ReceiveMessage` / `@SqsListener` | a queue URL whose last segment is not a literal or config value |
+| sns | `sns:<topic>` | exact | `Publish` ↔ subscription / Lambda | |
+| eventbridge | `eventbridge:<source>/<detail-type>` | exact | `PutEvents` ↔ rule / serverless event | |
+| pubsub | `pubsub:<topic>` | exact | `topic.publish` ↔ `subscription` / `subscribe` | |
+| servicebus | `servicebus:<name>` | exact | `createSender` ↔ `createReceiver` | |
+| eventhub | `eventhub:<hub>` | exact | producer `send` ↔ consumer client | |
+| stomp | `stomp:<destination>` | mqtt | STOMP `send` / `publish` ↔ `subscribe`; `@MessageMapping` / `convertAndSend` | |
+| zmq | `zmq:<endpoint>` | exact | `connect` ↔ `bind` | |
+| zmq-pubsub | `zmq-pubsub:<topic>` | glob | `send_string` / `send_multipart` ↔ `SUBSCRIBE` | |
 
-Broker and job names come from literals, constants, enums and templates (`{id}` is heuristic).
-A repository wrapper that rewrites the topic is skipped. Kotlin (Spring listeners,
-kafka-clients, RabbitMQ) and Rust (lapin, rdkafka, async-nats) use the same ids. `cg link` joins
-them across repos.
+Broker and job names come from literals, constants, enums, templates (`{id}` is heuristic),
+`application.yml` / `application.properties`, Helm `values.yaml` and `.env.example`. Java
+(kafka-clients, Spring Kafka / AMQP, RabbitMQ Java client), Go (sarama, kafka-go,
+confluent-kafka-go, amqp091-go, nats.go, paho), Rust (lapin, rdkafka, async-nats, amqprs),
+Kotlin, Dart, Swift and C++ use the same ids. A repository wrapper that prefixes a topic is
+followed to its callers. Nest `@MessagePattern` / `@EventPattern` over Kafka / RMQ / MQTT / NATS
+are the matching broker endpoints. IaC bindings (`serverless.yml`, SAM, CDK, Terraform, KEDA)
+receive the same endpoints. Each endpoint `CONNECTS_TO` the matching broker `external:` node
+when the graph has one. `cg link` joins them across repos.
 
 ## GraphQL
 
@@ -318,6 +332,5 @@ JSON-RPC also covers jayson `new jayson.Method({ handler })`, jsonrpsee
 - Guards on Bull processors are not copied onto the adapted `job` node, so `unguarded` is not
   checked there.
 - `schema_mismatch` needs `schema` on both sides.
-- Broker and host nodes are not attached to endpoints yet.
-- Go sockets and brokers are not modelled yet.
+- Go sockets are not modelled yet.
 - GraphQL: a nested selection is linked only when the schema maps the parent field to an object type. Federation `_entities` / `_service` stay undeclared unless the schema lists them.

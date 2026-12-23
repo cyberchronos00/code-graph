@@ -37,14 +37,16 @@ from .process_runs import LIT, _args_text
 
 EXTS = {".py": "py", ".js": "js", ".mjs": "js", ".cjs": "js", ".ts": "js", ".mts": "js", ".cts": "js", ".tsx": "js",
         ".jsx": "js", ".rs": "rs", ".java": "jvm", ".kt": "jvm", ".kts": "jvm", ".scala": "jvm", ".c": "c", ".h": "c",
-        ".cc": "c", ".cpp": "c", ".cxx": "c", ".hpp": "c", ".swift": "swift", ".dart": "dart", ".php": "php"}
+        ".cc": "c", ".cpp": "c", ".cxx": "c", ".hpp": "c", ".swift": "swift", ".dart": "dart", ".php": "php",
+        ".go": "go"}
 # cheap pre-filter per language: a file without any of these words is not scanned
 HINTS = {"py": ("socket", "asyncio", "create_server", "create_datagram_endpoint", "open_connection"),
          "js": ("net", "dgram"), "rs": ("TcpListener", "TcpStream", "UdpSocket"),
          "jvm": ("ServerSocket", "Socket(", "DatagramSocket", "DatagramChannel", "DatagramPacket", "aSocket", "SocketChannel"),
          "c": ("bind", "connect", "sendto", "uv_tcp_", "uv_udp_"), "swift": ("NWListener", "NWConnection"),
          "dart": ("ServerSocket", "Socket.connect", "RawDatagramSocket", "SecureSocket"),
-         "php": ("stream_socket_", "socket_bind", "socket_connect", "socket_sendto", "fsockopen")}
+         "php": ("stream_socket_", "socket_bind", "socket_connect", "socket_sendto", "fsockopen"),
+         "go": ()}
 ALL_IFACES = {"0.0.0.0", "::", "", "*", "[::]", "0:0:0:0:0:0:0:0"}
 LOOPBACK = {"localhost", "::1", "[::1]", "ip6-localhost"}
 INT = re.compile(r"\d{1,5}")
