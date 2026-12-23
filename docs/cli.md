@@ -27,6 +27,7 @@
 | `brief TASK` | Task or issue → budgeted starting-scope pack: starting points, connections, reuse, tests, snippets. `--files`, `--symbols`, `--max-lines`, `--no-snippets`, `--json`. | [brief](#brief) |
 | `pack TARGET` | Token-budgeted context for a symbol, `--file` or `--diff` / `--since`. `--budget` (default 4000), `--format markdown\|json`, `--auto-refresh`. Reports omitted counts and coverage confidence. With no target, `--db` still writes a prebuilt graph bundle. | [pack](#pack-context) |
 | `onboard` | Compact architectural map of the indexed repo: stack and freshness, modules, entrypoints / routes / stores / jobs, hub files, test roots and runners. `--budget` (default 1200), `--format markdown\|json`, `--output PATH`, `--auto-refresh`. | [onboard](#onboard) |
+| `primitives` | Rank shared helpers, wrappers, UI components, stores and base classes by fan-in. `--path`, `--kind`, `--category`, `--query`, `--limit`, `--min-callers`, `--format text\|json`, `--auto-refresh`. | [primitives](#primitives) |
 | `check` | Pre-PR pass/fail gate: overlay + diff findings. `--db`, `--base`, `--head`, `--scope`, `--new-only`, `--all`, `--json`. `--diff [REF]` / `--since SHA` run the structural diff gate (`--fail-on`, `--format text\|json\|sarif`, `--auto-refresh`). Exit 0 clean, 1 blocking findings, 2 missing DB / usage. | [check](#check) |
 | `node SPEC` | Location, fqn, platforms, attrs, and edges (one site, with a count). | `cg node -h` |
 | `stats` | Project, languages, coverage line, node and edge counts. `--session` (`--usage`) summarizes logged MCP tool calls: totals, per tool, per repo, average latency, bytes, errors. `--since`, `--json`. | `cg stats -h` |
@@ -329,6 +330,22 @@ cg onboard --output out/onboard.md --db out/graph.db
 
 A missing graph exits 2.
 
+## primitives
+
+`cg primitives` ranks high-centrality helpers, wrappers, UI components, stores and base classes. Fan-in is the number of distinct calling files; each row also reports distinct calling modules and the total call / import / render / extends edges. Ranking prefers more calling files, then more edges, then exported symbols. Test files are ignored.
+
+`--path DIR` keeps symbols defined under that directory or file. `--kind` is repeatable (or comma-separated): `function`, `method`, `class`, `component`, `composable`, `store`, and the other primitive kinds. `--min-callers` (default 2) is the minimum distinct calling files. `--limit` defaults to 20 (`0` lists every match). `--category` keeps one inferred tag: `http_api`, `ui_component`, `state_store`, `db_query`, `auth`, `formatting`, `utility` (aliases such as `http`, `modal`, `db` work). `--query` is a substring over name, path, signature and tags, so `cg primitives --query "format"` or `--category http_api --path app` answers what already wraps HTTP, dialogs, formatting, auth or DB access in that area.
+
+Tags come from node kinds, structural edges (`HTTP_CALLS`, `READS_TABLE`, `RENDERS`, `USES_STORE`, …) and path / name tokens. `--format text` (default) or `json`. `--auto-refresh` refreshes a stale graph first. `--db` defaults to `out/graph.db`.
+
+```bash
+cg primitives --db out/graph.db
+cg primitives --path lib --category http_api --min-callers 2 --db out/graph.db
+cg primitives --query format --format json --db out/graph.db
+```
+
+A missing graph or an unknown `--kind` / `--category` exits 2. The same answer is the MCP tool `primitives`.
+
 ## pack (context)
 
 `cg pack <target> --budget N` packs the highest-value context for one symbol inside a token budget (default 4000). `--file PATH` packs the symbols in that file. `--diff` (working tree when the value is omitted, `staged`, or a range such as `main..HEAD`) and `--since SHA` pack the touched hunks and their enclosing symbols. `--format markdown` (default) or `json`. `--auto-refresh` refreshes a stale graph first.
@@ -337,7 +354,7 @@ Priority, in order:
 
 1. Target definition and body, or the diff hunks plus enclosing symbols.
 2. 1-hop callers, callees, implemented interfaces / types, and route / API / schema contracts. Compact signatures and locations come first; snippets fill remaining budget.
-3. Covering tests from `cg tests-for`, then nearby high-reuse helpers in the same module.
+3. Covering tests from `cg tests-for`, then nearby high-reuse helpers in the same module, then a compact "existing primitives in this area" list from `cg primitives` (same directory as the target).
 
 The token estimate is deterministic (4 characters per token, rounded up). The rendered reply never exceeds the budget. JSON reports `tokens_used`, `budget`, `omitted` counts, `truncated_sections` and a `confidence` object: extraction mode per language (`exact` / `heuristic`), completeness, and graph freshness.
 

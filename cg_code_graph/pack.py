@@ -2,7 +2,8 @@
 
 Given a target symbol, a file, or a git diff, assemble the highest-value
 edit context that fits a token budget: the target body, 1-hop signatures,
-covering tests, and nearby helpers. Ranking and truncation are deterministic.
+covering tests, nearby helpers, and existing primitives in the same area.
+Ranking and truncation are deterministic.
 The existing `cg pack --db` bundle command stays available when no context
 inputs are given.
 """
@@ -493,6 +494,13 @@ def pack(st: GraphStore, *, target: str | None = None, files: list[str] | None =
             neighbors.append(nb)
     tests = _tests_for_seeds(st, seed_ids, root)
     helpers = _helpers(st, seeds, set(seed_ids) | seen_n, roots, repos)
+    area_files = [s.get("file") for s in seeds if s.get("file")]
+    if mode == "diff":
+        area_files.extend(ch.get("path") for ch in (extra.get("changes") or []) if ch.get("path"))
+    from .primitives import PACK_LIMIT, PACK_MIN_CALLERS, compact_line, for_area
+    primitives = for_area(st, area_files, limit=PACK_LIMIT, min_callers=PACK_MIN_CALLERS, root=root)
+    skip_prim = set(seed_ids) | seen_n | {h["id"] for h in helpers}
+    primitives = [p for p in primitives if p.get("id") not in skip_prim]
 
     # Candidate items in pack order.
     items: list[dict] = []
@@ -531,6 +539,10 @@ def pack(st: GraphStore, *, target: str | None = None, files: list[str] | None =
         items.append(_item("helpers", 3, "helper", compact, ident=h["id"],
                            expandable=body or None, meta=h))
 
+    for p in primitives:
+        compact = "primitive " + compact_line(p).replace("\n  ", "  ")
+        items.append(_item("primitives", 3, "primitive", compact, ident=p.get("id"), meta=p))
+
     packed, omitted, truncated_sections, expansions = _fill(items, budget, mode, target, conf)
     used_sections = []
     for it in packed:
@@ -553,6 +565,13 @@ def pack(st: GraphStore, *, target: str | None = None, files: list[str] | None =
         "confidence": conf,
         "seeds": [{"id": s["id"], "kind": s["kind"], "name": s.get("name"),
                    "file": s.get("file"), "line": s.get("line")} for s in seeds],
+        "primitives": [{
+            "id": p.get("id"), "name": p.get("name"), "kind": p.get("kind"),
+            "file": p.get("file"), "line": p.get("line"),
+            "fan_in_files": p.get("fan_in_files"), "fan_in_edges": p.get("fan_in_edges"),
+            "exported": p.get("exported"), "categories": p.get("categories"),
+            "signature": p.get("signature"),
+        } for p in primitives],
         "sections": used_sections,
         "diff": extra if mode == "diff" else None,
     }
@@ -604,12 +623,13 @@ def _fill(items: list[dict], budget: int, mode: str, target: str | None, conf: d
     header = _header(mode, target, budget, conf)
     # Reserve footer room with worst-case counts.
     footer_reserve = estimate_tokens(_footer(budget, budget, {
-        "target": 99, "neighbors": 99, "tests": 99, "helpers": 99}, ["target", "neighbors", "tests", "helpers"]))
+        "target": 99, "neighbors": 99, "tests": 99, "helpers": 99, "primitives": 99},
+        ["target", "neighbors", "tests", "helpers", "primitives"]))
     header_tokens = estimate_tokens(header) + footer_reserve + 2
     room = max(0, budget - header_tokens)
 
     packed: list[dict] = []
-    omitted = {"target": 0, "neighbors": 0, "tests": 0, "helpers": 0}
+    omitted = {"target": 0, "neighbors": 0, "tests": 0, "helpers": 0, "primitives": 0}
     truncated_sections: list[str] = []
     expansions: set = set()
 

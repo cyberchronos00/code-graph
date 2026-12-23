@@ -20,6 +20,7 @@
   python -m cg_code_graph.cli pack --db out/graph.db [-o code-graph.tar.gz]
   python -m cg_code_graph.cli pack <target> --budget 4000 --db ...   (token-budgeted context pack)
   python -m cg_code_graph.cli onboard --db ... [--budget 1200] [--format markdown|json] [--output PATH]
+  python -m cg_code_graph.cli primitives --db ... [--path DIR] [--kind KIND] [--category CAT] [--query Q] [--limit N] [--min-callers N] [--format text|json]
   python -m cg_code_graph.cli fetch [SOURCE] [--db out/graph.db] [--refresh] [--fallback-index]
   python -m cg_code_graph.cli stats --session [--since TS] [--json]
   python -m cg_code_graph.cli channels [PATTERN] --db ...   (who can join, which events publish, which client code listens)
@@ -846,6 +847,24 @@ def _main(argv=None):
     p.add_argument("--root", help="project root for runner detection and freshness (default: the indexed root)")
     p.add_argument("--auto-refresh", action="store_true",
                    help="incrementally refresh stale files before answering")
+    p = sub.add_parser("primitives", help="rank shared helpers, wrappers, UI components, stores and base "
+                       "classes by fan-in; filter by --path, --kind, --category, --query")
+    p.add_argument("--db", default="out/graph.db", help="graph file (default: out/graph.db)")
+    p.add_argument("--path", help="only symbols defined under this directory or file")
+    p.add_argument("--kind", action="append",
+                   help="only this node kind (repeatable or comma-separated), e.g. function, class, component")
+    p.add_argument("--category", help="only this inferred tag: http_api, ui_component, state_store, "
+                   "db_query, auth, formatting, utility")
+    p.add_argument("--query", help="substring filter over name, path, signature and category tags")
+    p.add_argument("--limit", type=int, default=20, help="at most N results (default 20; 0: all)")
+    p.add_argument("--min-callers", type=int, default=2,
+                   help="minimum distinct calling files (default 2)")
+    p.add_argument("--format", dest="fmt", default=None, choices=["text", "json"],
+                   help="text (default) or json")
+    p.add_argument("--json", action="store_true", help="same as --format json")
+    p.add_argument("--root", help="project root (default: the indexed root)")
+    p.add_argument("--auto-refresh", action="store_true",
+                   help="incrementally refresh stale files before answering")
     p = sub.add_parser("fetch", help="restore a prebuilt graph from a path, URL, or GitHub artifact / release")
     p.add_argument("source", nargs="?", help="local file or directory, file:// path, or http(s) URL")
     p.add_argument("--db", default="out/graph.db", help="graph file to replace (default: out/graph.db)")
@@ -1190,6 +1209,8 @@ def _main(argv=None):
         return pack_cmd(a.db, a.out, a.json)
     if a.cmd == "onboard":
         return onboard_cmd(a)
+    if a.cmd == "primitives":
+        return primitives_cmd(a)
     if a.cmd == "fetch":
         from .prebuilt import fetch_cmd
         source = a.source or a.from_
@@ -1814,6 +1835,38 @@ def onboard_cmd(a) -> int:
             from pathlib import Path
             Path(a.output).write_text(text + ("" if text.endswith("\n") else "\n"), encoding="utf-8")
         print(text)
+        return 0
+    finally:
+        st.db.close()
+
+
+def primitives_cmd(a) -> int:
+    """`cg primitives`: ranked shared helpers. Exit 0, 2 on missing DB / usage."""
+    from .primitives import DEFAULT_LIMIT, DEFAULT_MIN_CALLERS, discover, format_result
+    from .verify import find_db
+    db = a.db or find_db(a.root)
+    if not db or not os.path.isfile(db):
+        print("cg primitives: no graph found: give --db", file=sys.stderr)
+        return 2
+    if a.auto_refresh:
+        try:
+            _maybe_auto_refresh(a)
+        except Exception:  # noqa: BLE001
+            pass
+    st = GraphStore(db)
+    try:
+        try:
+            root = a.root or (st.meta() or {}).get("root")
+            res = discover(
+                st, path=a.path, kind=a.kind, category=a.category, query=a.query,
+                limit=a.limit if a.limit is not None else DEFAULT_LIMIT,
+                min_callers=a.min_callers if a.min_callers is not None else DEFAULT_MIN_CALLERS,
+                root=root)
+        except ValueError as ex:
+            print(f"cg primitives: {ex}", file=sys.stderr)
+            return 2
+        fmt = "json" if a.json or a.fmt == "json" else (a.fmt or "text")
+        print(format_result(res, fmt))
         return 0
     finally:
         st.db.close()
