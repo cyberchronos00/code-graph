@@ -1070,11 +1070,12 @@ export function collectFrameworkFacts(X) {
     }
     ts.forEachChild(sf, v)
   }
-  // MCP servers (#102): new McpServer({ name }) / new Server({ name }), and server.registerTool / tool / registerPrompt /
-  // prompt / registerResource / resource(name, ..., handler) in files importing @modelcontextprotocol/sdk
-  const mcp = [], mcpServers = []
+  // MCP servers (#102 / #113): new McpServer / new Server, registerTool / tool / prompt / resource,
+  // low-level setRequestHandler(CallToolRequestSchema) + switch (request.params.name), client callTool / readResource / getPrompt
+  const mcp = [], mcpServers = [], mcpClients = []
   const MCP_REG = new Map([['registerTool', 'tool'], ['tool', 'tool'], ['registerPrompt', 'prompt'], ['prompt', 'prompt'],
     ['registerResource', 'resource'], ['resource', 'resource']])
+  const MCP_CLIENT = new Map([['callTool', 'tool'], ['readResource', 'resource'], ['getPrompt', 'prompt']])
   const strOf = e => { e = unwrap(e); if (!e) return null; try { const v = evalStr(e); return v.vals.length === 1 && v.conf !== 'heuristic' ? render(v.vals[0]) : null } catch { return null } }
   const serverName = nw => {
     const o = nw.arguments && unwrap(nw.arguments[0])
@@ -1090,30 +1091,210 @@ export function collectFrameworkFacts(X) {
     if (ts.isParameter(d)) return { param: true }
     return {}
   }
+  const uriTemplate = e => {
+    e = unwrap(e)
+    if (!e) return null
+    // Keep `{id}` written in a literal (`new ResourceTemplate('notes://{id}')`). Do not run constructors
+    // through evalStr: that yields `{?}` and drops the template.
+    if (ts.isStringLiteralLike(e) || ts.isNoSubstitutionTemplateLiteral(e)) return e.text
+    if (ts.isNewExpression(e) && e.arguments && e.arguments[0]) return uriTemplate(e.arguments[0])
+    if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      const part = x => {
+        x = unwrap(x)
+        if (!x) return '{*}'
+        if (ts.isStringLiteralLike(x) || ts.isNoSubstitutionTemplateLiteral(x)) return x.text
+        if (ts.isIdentifier(x)) {
+          try {
+            const d = origDecl(checker.getSymbolAtLocation(x))
+            const init = d && ts.isVariableDeclaration(d) && d.initializer && unwrap(d.initializer)
+            if (init && (ts.isBinaryExpression(init) || ts.isTemplateExpression(init) || ts.isNewExpression(init)))
+              return uriTemplate(init)
+          } catch { }
+          return `{${x.text}}`          // `'file://' + name` stays a template, even when `name` is a const
+        }
+        return uriTemplate(x) || '{*}'
+      }
+      return part(e.left) + part(e.right)
+    }
+    if (ts.isTemplateExpression(e)) {
+      let s = e.head.text
+      for (const sp of e.templateSpans) {
+        const id = ts.isIdentifier(sp.expression) ? sp.expression.text : '*'
+        s += `{${id}}` + sp.literal.text
+      }
+      return s
+    }
+    if (ts.isIdentifier(e)) {
+      try {
+        const d = origDecl(checker.getSymbolAtLocation(e))
+        if (d && ts.isVariableDeclaration(d) && d.initializer) return uriTemplate(d.initializer)
+      } catch { }
+      return `{${e.text}}`
+    }
+    const lit = strOf(e)
+    if (lit && lit !== '{?}') return lit
+    return '{*}'
+  }
+  const objName = (arg, keys) => {
+    arg = unwrap(arg)
+    if (!arg) return null
+    if (ts.isStringLiteralLike(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) return arg.text
+    if (!ts.isObjectLiteralExpression(arg)) return uriTemplate(arg)
+    for (const k of keys) {
+      const p = arg.properties.find(x => ts.isPropertyAssignment(x) && x.name.getText() === k)
+      if (!p) continue
+      const init = unwrap(p.initializer)
+      if (init && (ts.isStringLiteralLike(init) || ts.isNoSubstitutionTemplateLiteral(init))) return init.text
+      const n = uriTemplate(init)
+      if (n && n !== '{?}' && n !== '{*}') return n
+    }
+    return null
+  }
+  const switchNames = (fn) => {
+    const names = []
+    const walk = n => {
+      if (!n) return
+      if (ts.isSwitchStatement(n)) {
+        for (const cl of n.caseBlock.clauses) {
+          if (ts.isCaseClause(cl) && cl.expression) { const s = strOf(cl.expression); if (s) names.push(s) }
+        }
+      }
+      if (ts.isIfStatement(n) && ts.isBinaryExpression(n.expression) && n.expression.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken) {
+        const s = strOf(n.expression.right) || strOf(n.expression.left)
+        if (s) names.push(s)
+      }
+      ts.forEachChild(n, walk)
+    }
+    walk(fn.body || fn)
+    return names
+  }
   for (const sf of sourceFiles) {
     if (SFC_RE.test(realFile(sf)) || !sf.text.includes('@modelcontextprotocol/sdk')) continue
     const r = rel(realFile(sf))
     const v = node => {
       if (ts.isNewExpression(node) && isServerNew(node)) mcpServers.push({ file: r, line: lineOf(node, sf), name: serverName(node) })
-      if (ts.isCallExpression(node) && node.arguments.length >= 2) {
+      if (ts.isCallExpression(node) && node.arguments.length >= 1) {
         const c = unwrap(node.expression)
-        if (ts.isPropertyAccessExpression(c) && MCP_REG.has(c.name.text)) {
+        if (ts.isPropertyAccessExpression(c) && MCP_REG.has(c.name.text) && node.arguments.length >= 2) {
           const kind = MCP_REG.get(c.name.text), args = node.arguments.map(unwrap)
           let name = strOf(args[0])
-          if (kind === 'resource') {          // registerResource(name, 'uri' | new ResourceTemplate('uri{x}', ..), ..)
+          if (kind === 'resource') {          // registerResource(name, 'uri' | new ResourceTemplate | 'file://' + id)
             const u = args[1]
-            name = ts.isNewExpression(u) && u.arguments && u.arguments[0] ? strOf(u.arguments[0]) : strOf(u)
+            name = uriTemplate(u) || strOf(u)
           }
           const h = args[args.length - 1]
           let handler = null
           if (ts.isArrowFunction(h) || ts.isFunctionExpression(h)) handler = declToNode(h)
           else if (ts.isIdentifier(h) || ts.isPropertyAccessExpression(h)) { const sym = symOf(h); const t = sym && resolveSymbol(sym); handler = t && t.id }
-          // `{x}` placeholders only from a literal URI template (`new ResourceTemplate('notes://{id}')`, also through
-          // consts); a computed name / uri (`registerResource(name, uri, ..)`, `'file://' + id`) folds runtime values
-          // into `{..}`: skipped
-          // (a placeholder must be written as `{id}` in the file, not only as a `${id}` substitution)
-          if (name && [...name.matchAll(/\{([^{}]+)\}/g)].some(m => !new RegExp('(^|[^$])\\{' + m[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\}').test(sf.text))) name = null
           if (name && handler) mcp.push({ kind, method: c.name.text, name, handler, file: r, line: lineOf(node, sf), server: serverOf(c.expression) })
+        }
+        // low-level Server.setRequestHandler(CallToolRequestSchema, handler) + switch (request.params.name)
+        if (ts.isPropertyAccessExpression(c) && c.name.text === 'setRequestHandler' && node.arguments.length >= 2) {
+          const schema = text(unwrap(node.arguments[0]), 80)
+          const h = unwrap(node.arguments[1])
+          let handler = null
+          if (ts.isArrowFunction(h) || ts.isFunctionExpression(h) || ts.isFunctionDeclaration(h)) handler = declToNode(h)
+          else if (ts.isIdentifier(h)) { const sym = symOf(h); const t = sym && resolveSymbol(sym); handler = t && t.id }
+          handler = handler || enclosingFnNode(node)
+          const kind = /CallTool/.test(schema) ? 'tool' : /ReadResource|Resource/.test(schema) ? 'resource' : /GetPrompt|Prompt/.test(schema) ? 'prompt' : null
+          if (kind && handler) {
+            const names = (ts.isArrowFunction(h) || ts.isFunctionExpression(h) || ts.isFunctionDeclaration(h)) ? switchNames(h) : []
+            if (!names.length) names.push(kind === 'resource' ? '{*}' : '*')
+            for (const name of names)
+              mcp.push({ kind, method: 'setRequestHandler', name, handler, file: r, line: lineOf(node, sf), server: serverOf(c.expression) })
+          }
+        }
+        // client callTool({ name }) / readResource({ uri }) / getPrompt({ name })
+        if (ts.isPropertyAccessExpression(c) && MCP_CLIENT.has(c.name.text)) {
+          const kind = MCP_CLIENT.get(c.name.text)
+          const name = objName(node.arguments[0], kind === 'resource' ? ['uri', 'name'] : ['name'])
+          const src = enclosingFnNode(node)
+          if (name && src) mcpClients.push({ kind, name, src, file: r, line: lineOf(node, sf), method: c.name.text })
+        }
+      }
+      ts.forEachChild(node, v)
+    }
+    ts.forEachChild(sf, v)
+  }
+
+  // Vercel AI SDK `tools: { name: tool({ execute }) }` + generateText / streamText; OpenAI / Anthropic Node schema literals
+  const llmTools = [], llmOffers = []
+  const AI_IMPORT = /from\s+['"]ai['"]|from\s+['"]openai['"]|from\s+['"]@anthropic-ai\/sdk['"]|require\(\s*['"]ai['"]\s*\)|experimental_createMCPClient/
+  for (const sf of sourceFiles) {
+    if (SFC_RE.test(realFile(sf)) || !AI_IMPORT.test(sf.text)) continue
+    const r = rel(realFile(sf))
+    const v = node => {
+      if (ts.isCallExpression(node)) {
+        const c = unwrap(node.expression)
+        const last = ts.isIdentifier(c) ? c.text : (ts.isPropertyAccessExpression(c) ? c.name.text : '')
+        if (last === 'tool' && node.arguments.length) {
+          const cfg = unwrap(node.arguments[0])
+          let handler = enclosingFnNode(node)
+          let nm = null
+          if (cfg && ts.isObjectLiteralExpression(cfg)) {
+            const ex = cfg.properties.find(x => (ts.isPropertyAssignment(x) || ts.isMethodDeclaration(x)) && x.name && x.name.getText() === 'execute')
+            if (ex) {
+              const fn = ts.isPropertyAssignment(ex) ? unwrap(ex.initializer) : ex
+              if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) || ts.isMethodDeclaration(fn)) handler = declToNode(fn) || handler
+              else if (ts.isIdentifier(fn)) { const sym = symOf(fn); const t = sym && resolveSymbol(sym); handler = (t && t.id) || handler }
+            }
+          }
+          // name from the object key `tools: { weather: tool(...) }`
+          for (let p = node.parent; p; p = p.parent) {
+            if (ts.isPropertyAssignment(p) && p.name) { nm = p.name.getText().replace(/['"]/g, ''); break }
+            if (ts.isVariableDeclaration(p) && p.name && ts.isIdentifier(p.name)) { nm = p.name.text; break }
+            if (ts.isFunctionLike(p) || ts.isSourceFile(p)) break
+          }
+          if (nm && handler) llmTools.push({ name: nm, handler, file: r, line: lineOf(node, sf), framework: 'vercel', method: 'tool' })
+        }
+        if (last === 'generateText' || last === 'streamText' || last === 'generateObject' || last === 'streamObject') {
+          const cfg = unwrap(node.arguments[0])
+          const src = enclosingFnNode(node)
+          if (cfg && ts.isObjectLiteralExpression(cfg) && src) {
+            const tp = cfg.properties.find(x => ts.isPropertyAssignment(x) && x.name.getText() === 'tools')
+            if (tp) {
+              const init = unwrap(tp.initializer)
+              if (ts.isObjectLiteralExpression(init)) {
+                for (const p of init.properties) if (p.name) llmOffers.push({ name: p.name.getText().replace(/['"]/g, ''), src, file: r, line: lineOf(node, sf), framework: 'vercel' })
+              } else if (ts.isIdentifier(init)) {
+                llmOffers.push({ name: '*', src, file: r, line: lineOf(node, sf), framework: 'vercel', toolsVar: init.text })
+              }
+            }
+          }
+        }
+        if (last === 'tools' && ts.isPropertyAccessExpression(c)) {
+          // experimental_createMCPClient().tools()
+          const src = enclosingFnNode(node)
+          if (src) llmOffers.push({ name: '*', src, file: r, line: lineOf(node, sf), framework: 'mcp', via: 'createMCPClient.tools' })
+        }
+        // OpenAI / Anthropic schema literals in tools: [...]
+        if ((last === 'create' || last === 'stream') && node.arguments.length) {
+          const cfg = unwrap(node.arguments[0])
+          const src = enclosingFnNode(node)
+          if (cfg && ts.isObjectLiteralExpression(cfg) && src) {
+            const tp = cfg.properties.find(x => ts.isPropertyAssignment(x) && x.name.getText() === 'tools')
+            const arr = tp && unwrap(tp.initializer)
+            if (arr && ts.isArrayLiteralExpression(arr)) {
+              for (const el of arr.elements) {
+                const o = unwrap(el)
+                if (!ts.isObjectLiteralExpression(o)) continue
+                const kv = {}
+                for (const p of o.properties) if (ts.isPropertyAssignment(p) && p.name) kv[p.name.getText()] = p.initializer
+                let nm = kv.name ? strOf(kv.name) : null
+                let fw = kv.input_schema ? 'anthropic' : 'openai'
+                if (!nm && kv.function && ts.isObjectLiteralExpression(unwrap(kv.function))) {
+                  const fn = unwrap(kv.function)
+                  const np = fn.properties.find(x => ts.isPropertyAssignment(x) && x.name.getText() === 'name')
+                  nm = np ? strOf(np.initializer) : null
+                  fw = 'openai'
+                }
+                if (nm) {
+                  llmTools.push({ name: nm, handler: src, file: r, line: lineOf(el, sf), framework: fw, method: 'schema', offerOnly: true })
+                  llmOffers.push({ name: nm, src, file: r, line: lineOf(el, sf), framework: fw })
+                }
+              }
+            }
+          }
         }
       }
       ts.forEachChild(node, v)
@@ -1461,5 +1642,5 @@ export function collectFrameworkFacts(X) {
   }
 
   return { classes, calls, member_calls: memberCalls, instances, modules, env, config_defs: configDefs, provide_objs: provideObjs, bind_calls: bindCalls, elysia_models: elysiaModels, budget_left: budget,
-    mcp, mcp_servers: mcpServers, clients, route_loops: routeLoops }
+    mcp, mcp_servers: mcpServers, mcp_clients: mcpClients, llm_tools: llmTools, llm_offers: llmOffers, clients, route_loops: routeLoops }
 }

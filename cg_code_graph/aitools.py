@@ -28,7 +28,7 @@ def _reach_tables(st, fn, depth=3):
 
 
 def tools(st, pattern: str | None = None, framework: str | None = None, unmatched: bool = False, agent: str | None = None,
-          max_items: int = 200) -> dict:
+          max_items: int = 200, graph: bool = False) -> dict:
     from .protocols.view import protocols
     eps = []
     for p in AI_PROTOCOLS:
@@ -78,17 +78,33 @@ def tools(st, pattern: str | None = None, framework: str | None = None, unmatche
         aa = json.loads(r["attrs"] or "{}")
         ags.append({"id": aid, "name": r["name"], "at": f"{r['file']}:{r['line']}", "framework": aa.get("framework"),
                     "model": aa.get("model"), "tools": [x["dst"] for x in st.q("SELECT dst FROM edges WHERE src=? AND kind='OFFERS_TOOL'", (aid,))],
-                    "handoffs": [x["dst"] for x in st.q("SELECT dst FROM edges WHERE src=? AND kind='HANDS_OFF_TO'", (aid,))]})
+                    "handoffs": [x["dst"] for x in st.q("SELECT dst FROM edges WHERE src=? AND kind='HANDS_OFF_TO'", (aid,))],
+                    "graph": aa.get("graph"), "nodes": aa.get("nodes"), "edges": aa.get("edges"), "entry": aa.get("entry")})
     models = []
     for r in st.q("SELECT id, file, attrs FROM nodes WHERE attrs LIKE '%llm_calls%'"):
         for c in json.loads(r["attrs"]).get("llm_calls", []):
             models.append({"fn": r["id"], "at": f"{r['file']}:{c.get('line')}", **{k: v for k, v in c.items() if k != "line"}})
+    graphs = [{"id": a["id"], "name": a["name"], "at": a["at"], "entry": a.get("entry"),
+               "nodes": a.get("nodes") or [], "edges": a.get("edges") or []}
+              for a in ags if a.get("graph")]
     return {"summary": {k: dict(v) for k, v in sorted(summary.items())}, "tools": out[:max_items], "selected": len(out),
-            "agents": ags, "dynamic_dispatch": dyn, "model_calls": models,
-            "filters": {"pattern": pattern, "framework": framework, "unmatched": unmatched, "agent": agent}}
+            "agents": ags, "dynamic_dispatch": dyn, "model_calls": models, "graphs": graphs,
+            "filters": {"pattern": pattern, "framework": framework, "unmatched": unmatched, "agent": agent, "graph": graph}}
 
 
 def render_tools(res: dict, max_items: int = 60) -> str:
+    if res.get("filters", {}).get("graph"):
+        gs = res.get("graphs") or []
+        if not gs:
+            return "no LangGraph StateGraph in this graph (see docs/ai-tools.md)"
+        L = ["langgraph:"]
+        for g in gs:
+            L.append(f"  {g['name']} @ {g['at']}" + (f"  entry {g['entry']}" if g.get("entry") else ""))
+            for nm in g.get("nodes") or []:
+                L.append(f"    node  {nm}")
+            for e in g.get("edges") or []:
+                L.append(f"    {e.get('from')} -> {e.get('to')}  ({e.get('how')})")
+        return "\n".join(L)
     if not res["summary"] and not res["agents"] and not res["dynamic_dispatch"]:
         return "no LLM tools, MCP servers or agents in this graph (see docs/ai-tools.md for the frameworks covered)"
     L = [f"{'protocol/framework':28} {'tools':>6} {'handled':>8} {'offered':>8}  checks"]

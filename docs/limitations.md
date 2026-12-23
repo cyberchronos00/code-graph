@@ -131,6 +131,7 @@ cg describes the indexed code. It does not model what a process does at run time
 - Broker `external:` nodes attach to Kafka / AMQP / MQTT / NATS (and cloud queue) endpoints when the graph has a matching system. `cg protocols --broker` groups by that node; `cg path` inserts the hop. A topic with several candidate brokers is attached heuristically to each.
 - Socket.IO `SENDS_TO` / `RECEIVED_BY` edges record `process` (`server` / `client`) for python-socketio, JS / TS, Dart, Kotlin, Swift and Rust. A side with no known process still matches either direction.
 - Nest Bull / BullMQ `@Processor` jobs record `@UseGuards` on the `job` node. Queue jobs are not checked for `unguarded`.
+- AI harnesses ([ai-tools](ai-tools.md)): a TypeScript MCP client call in a test file is not indexed. A client with no stdio command or URL still fans out as `*/<name>`. Nested `@function_tool` / `@tool` endpoints are namespaced to the enclosing function. LangGraph `GRAPH_NEXT` follows literal node names, path maps, and router `return` literals.
 
 ## Language pages
 

@@ -109,6 +109,8 @@ EDGE_KINDS: dict[str, tuple[bool, str]] = {
     # AI harnesses (#66): agents and the tools they expose (tools themselves are endpoint:llm_tool / mcp_tool nodes)
     "OFFERS_TOOL": (True, "agent -> a tool endpoint it gives the model (Agents SDK Agent(tools=), create_react_agent)"),
     "HANDS_OFF_TO": (True, "agent -> agent it can hand the conversation to (Agents SDK handoffs=[...])"),
+    "GRAPH_NEXT": (True, "LangGraph node handler -> successor node handler (add_edge / conditional / Send / Command)"),
+    "USES_MODEL": (True, "agent -> external:llm:<provider> it is configured to call"),
     # generated / copied files (cg_code_graph/core/generated.py), only with --include-generated
     "COPY_OF": (False, "copied file (Capacitor / Cordova web assets in a native project) -> the source file it is copied from"),
     # test code (tests/, *.spec.ts, ...). Never propagating: tests do not change blast radius, caller counts or entry

@@ -42,6 +42,15 @@ def group_of(n: dict) -> tuple[str, str]:
     if k == "external":
         proto = n["id"].split(":")[1] if n["id"].count(":") >= 1 else "external"
         return f"external:{proto}", f"external · {proto}"
+    if k == "agent":
+        return n["id"], f"agent {n.get('name') or n['id'].split(':', 1)[-1]}"
+    if k == "endpoint" and (n["id"].startswith("endpoint:llm_tool:") or n["id"].startswith("endpoint:mcp_")):
+        try:
+            a = json.loads(n.get("attrs") or "{}") if isinstance(n.get("attrs"), str) else (n.get("attrs") or {})
+        except (TypeError, ValueError):
+            a = {}
+        fw = a.get("framework") or ("mcp" if "mcp_" in n["id"] else "custom")
+        return f"tool:{fw}", f"tools · {fw}"
     mod = n.get("module")
     if k == "route":
         mod = "routes · " + (mod or "?")
@@ -190,9 +199,42 @@ def build(st: GraphStore, mode: str, specs: list[str], min_conf="heuristic", sin
         g["count"] += 1
         g["kinds"][n["kind"]] = g["kinds"].get(n["kind"], 0) + 1
         g["targets"] += bool(extra.get("is_target"))
+        try:
+            na = json.loads(n.get("attrs") or "{}") if isinstance(n.get("attrs"), str) else (n.get("attrs") or {})
+        except (TypeError, ValueError):
+            na = {}
         nodes.append({"id": nid, "kind": n["kind"], "name": n.get("name") or nid, "fqn": n.get("fqn"), "file": n.get("file"),
                       "line": n.get("line"), "module": n.get("module"), "entry_kind": n.get("entry_kind"), "repo": repo_of(n),
-                      "group": gid, "has_doc": bool(n.get("doc")), **extra})
+                      "group": gid, "has_doc": bool(n.get("doc")), "framework": na.get("framework"), **extra})
+    # agents clustered with the tools they offer (#113)
+    offered = {}
+    ids = [n["id"] for n in nodes]
+    if ids:
+        q = ",".join("?" * len(ids))
+        for r in st.q(f"SELECT src, dst FROM edges WHERE kind='OFFERS_TOOL' AND (src IN ({q}) OR dst IN ({q}))", ids + ids):
+            offered.setdefault(r["src"], []).append(r["dst"])
+    by_id = {n["id"]: n for n in nodes}
+    for aid, tools_ in offered.items():
+        ag = by_id.get(aid)
+        if not ag:
+            continue
+        for tid in tools_:
+            tn = by_id.get(tid)
+            if tn:
+                tn["group"] = ag["group"]
+    if offered:
+        groups = {}
+        for n in nodes:
+            gid = n["group"]
+            src = rows.get(n["id"], n)
+            _, glabel = group_of({**src, "id": n["id"], "kind": n["kind"], "name": n.get("name")})
+            if gid.startswith("agent:"):
+                glabel = f"agent {n['name']}" if n["kind"] == "agent" else (groups.get(gid) or {}).get("label") or glabel
+            g = groups.setdefault(gid, {"id": gid, "label": glabel, "repo": n.get("repo") or "", "side": side_of(src if isinstance(src, dict) else n),
+                                        "count": 0, "kinds": {}, "targets": 0})
+            g["count"] += 1
+            g["kinds"][n["kind"]] = g["kinds"].get(n["kind"], 0) + 1
+            g["targets"] += bool(n.get("is_target"))
     edges = [{"src": h["from"], "dst": h["to"], "kind": h["kind"], "confidence": h["confidence"], "at": h.get("at"),
               "gated": h.get("gated"), "guard": h.get("guard"),
               "protocol": _edge_protocol(h, rows)} for h in hops.values()]

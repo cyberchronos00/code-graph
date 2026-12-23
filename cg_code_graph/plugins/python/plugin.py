@@ -1658,6 +1658,10 @@ class PythonPlugin(LanguagePlugin):
         ai_st = ai_index(prog, b, walk_body, Ctx)
         if ai_st:
             refs["ai_tools"] = ai_st
+        from .inference import index as inf_index
+        inf_st = inf_index(prog, b)
+        if inf_st:
+            refs["inference"] = inf_st
         # pytest / unittest: test code marked attrs.test, test cases, fixtures, HTTP test requests (tests.py)
         with gc_paused():
             tests_st = self.tests.index()

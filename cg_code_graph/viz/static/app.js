@@ -14,7 +14,15 @@
     route: 'entry', command: 'jobs', schedule: 'jobs', job: 'jobs', listener: 'jobs', observer: 'jobs',
     table: 'data', column: 'data', config: 'config', env: 'config', setting: 'config', constant: 'config', enum_case: 'config',
     http: 'external', connection: 'external', client: 'external', request_key: 'external',
-    resolution: 'findings', issue: 'findings', admin: 'jobs'
+    resolution: 'findings', issue: 'findings', admin: 'jobs',
+    endpoint: 'entry', agent: 'jobs'
+  }
+  // tool endpoints coloured by framework (#113); hues reuse FAMILY so contrast stays >= 3:1
+  const FRAMEWORK_COLOR = { mcp: '#0072b2', openai: '#d55e00', anthropic: '#b5638f', langchain: '#00866a',
+    'openai-agents': '#a06a00', llamaindex: '#2b7fb8', langgraph: '#6b7280', vercel: '#8a7f00', custom: '#6b7280' }
+  function nodeColour (n) {
+    if ((n.kind === 'endpoint' || n.kind === 'agent') && n.framework && FRAMEWORK_COLOR[n.framework]) return FRAMEWORK_COLOR[n.framework]
+    return KIND_COLOR[n.kind] || '#6b7280'
   }
   const KIND_COLOR = Object.fromEntries(Object.entries(KIND_FAMILY).map(([k, f]) => [k, FAMILY[f]]))
   const KIND_SHAPE = { method: 'ellipse', function: 'ellipse', script: 'ellipse', class: 'round-rectangle', type: 'round-tag', property: 'diamond',
@@ -22,7 +30,8 @@
     composable: 'triangle', store: 'barrel', module: 'rectangle', table: 'barrel', column: 'rectangle', route: 'round-triangle',
     http: 'round-hexagon', connection: 'round-hexagon', client: 'round-octagon', request_key: 'tag', command: 'round-pentagon',
     schedule: 'round-pentagon', job: 'round-pentagon', listener: 'vee', observer: 'vee', config: 'round-rectangle', env: 'rectangle',
-    setting: 'tag', constant: 'rectangle', enum_case: 'tag', resolution: 'star', issue: 'round-diamond', admin: 'round-heptagon' }
+    setting: 'tag', constant: 'rectangle', enum_case: 'tag', resolution: 'star', issue: 'round-diamond', admin: 'round-heptagon',
+    endpoint: 'round-hexagon', agent: 'round-pentagon' }
   // a function is a small circle with a border, a method a plain circle (same family)
   const KIND_BORDER = { function: 2, script: 2 }
 
@@ -199,7 +208,7 @@
       const p = lay.pos.get(u.id)
       if (u.type === 'node') {
         const n = u.node
-        els.push({ group: 'nodes', data: { id: n.id, label: leafLabel(n, !u.lane), color: KIND_COLOR[n.kind] || '#6b7280', kind: n.kind, shape: KIND_SHAPE[n.kind] || 'ellipse', bw: KIND_BORDER[n.kind] || 0 },
+        els.push({ group: 'nodes', data: { id: n.id, label: leafLabel(n, !u.lane), color: nodeColour(n), kind: n.kind, shape: KIND_SHAPE[n.kind] || 'ellipse', bw: KIND_BORDER[n.kind] || 0 },
           position: { x: p.x, y: p.y }, classes: leafClasses(n) + (u.lane ? ' lane' : '') })
         continue
       }
@@ -221,7 +230,7 @@
       const top = Object.entries(g.kinds).sort((a, b) => b[1] - a[1])
       if (gn.length === 1 && !collapsed.has(g.id)) {   // no box around a single node: the module is its second label line
         const n = gn[0]; rep[n.id] = n.id
-        els.push({ group: 'nodes', data: { id: n.id, label: leafLabel(n, true), color: KIND_COLOR[n.kind] || '#6b7280', kind: n.kind, shape: KIND_SHAPE[n.kind] || 'ellipse', bw: KIND_BORDER[n.kind] || 0 }, classes: leafClasses(n) })
+        els.push({ group: 'nodes', data: { id: n.id, label: leafLabel(n, true), color: nodeColour(n), kind: n.kind, shape: KIND_SHAPE[n.kind] || 'ellipse', bw: KIND_BORDER[n.kind] || 0 }, classes: leafClasses(n) })
         continue
       }
       if (collapsed.has(g.id)) {
@@ -233,7 +242,7 @@
         els.push({ group: 'nodes', data: { id: 'G:' + g.id, gid: g.id, label: modLabel(g.id) + `  (${g.count})`, repo: g.repo }, classes: 'module ' + (g.side === 'fe' ? 'fe' : 'be') })
         for (const n of gn) {
           rep[n.id] = n.id
-          els.push({ group: 'nodes', data: { id: n.id, parent: 'G:' + g.id, label: leafLabel(n, false), color: KIND_COLOR[n.kind] || '#6b7280', kind: n.kind, shape: KIND_SHAPE[n.kind] || 'ellipse', bw: KIND_BORDER[n.kind] || 0 }, classes: leafClasses(n) })
+          els.push({ group: 'nodes', data: { id: n.id, parent: 'G:' + g.id, label: leafLabel(n, false), color: nodeColour(n), kind: n.kind, shape: KIND_SHAPE[n.kind] || 'ellipse', bw: KIND_BORDER[n.kind] || 0 }, classes: leafClasses(n) })
         }
       }
     }

@@ -655,6 +655,10 @@ class TypeScriptPlugin(LanguagePlugin):
         # MCP servers in TypeScript (#102): server.registerTool / tool / registerPrompt / prompt / registerResource /
         # resource -> endpoint:mcp_<kind>:<server>/<name> RECEIVED_BY the handler
         n_mcp = _mcp_receivers(project.root, builder, (facts.get("fw") or {}))
+        if (n_cli := _mcp_clients(builder, (facts.get("fw") or {}))):
+            n_mcp = {**(n_mcp or {}), "client_calls": n_cli}
+        if (n_llm := _llm_tools_ts(builder, (facts.get("fw") or {}))):
+            n_mcp = {**(n_mcp or {}), "llm_tools": n_llm}
         # external-system clients (#103): facts for cg_code_graph/external.py
         n_clients = _client_facts(builder, (facts.get("fw") or {}))
         # browser tests opening pages: resolved to page nodes once the framework plugin has set page routes
@@ -791,6 +795,48 @@ def _mcp_receivers(root, builder, fw: dict) -> dict:
         st[r["kind"]] += 1
     return dict(st)
 
+
+def _mcp_clients(builder, fw: dict) -> int:
+    """TS MCP client callTool / readResource / getPrompt -> SENDS_TO `*/<name>` (framework facts exclude tests)."""
+    from ...protocols import protocol_send as p_send
+    n = 0
+    for c in fw.get("mcp_clients") or []:
+        if not builder.has(c["src"]):
+            continue
+        p_send(builder, f"mcp_{c['kind']}", f"*/{c['name']}", c["src"], c["file"], c["line"], "exact",
+               role="invoke", framework="mcp", via=c.get("method"))
+        n += 1
+    return n
+
+
+def _llm_tools_ts(builder, fw: dict) -> int:
+    """Vercel AI SDK tool() / generateText offers and OpenAI / Anthropic Node schema literals."""
+    from ...protocols import protocol_receive as p_receive, protocol_send as p_send
+    n = 0
+    declared = {}
+    for t in fw.get("llm_tools") or []:
+        if t.get("offerOnly"):
+            continue
+        if not builder.has(t["handler"]):
+            continue
+        nid = p_receive(builder, "llm_tool", t["name"], t["handler"], t["file"], t["line"], "exact",
+                        framework=t.get("framework") or "vercel",
+                        node_attrs={"framework": t.get("framework") or "vercel", "declared_in": t["file"],
+                                    "schema_source": t.get("method") or "tool"})
+        declared[t["name"]] = nid
+        n += 1
+    known = {x["name"] for x in (fw.get("llm_tools") or []) if not x.get("offerOnly")}
+    for o in fw.get("llm_offers") or []:
+        if not builder.has(o["src"]):
+            continue
+        names = list(known) if o.get("name") == "*" else [o["name"]]
+        for nm in names:
+            p_send(builder, "llm_tool", nm, o["src"], o["file"], o["line"],
+                   "resolved" if o.get("name") == "*" else "exact", role="offer",
+                   framework=o.get("framework") or "vercel",
+                   node_attrs={"framework": o.get("framework") or "vercel", "schema_source": "schema literal"})
+            n += 1
+    return n
 
 
 def _client_facts(builder, fw: dict) -> int:
