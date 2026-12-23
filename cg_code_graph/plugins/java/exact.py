@@ -2,8 +2,9 @@
 
 The index comes from `kotlin.exact.find_index` (one run shared with Kotlin). Definitions match tree-sitter
 declarations by (file, line of the name, name). Overload disambiguators (`add().` and `add(+1).`) collapse onto
-the shared method id. Exact `CALLS`, constructor `INSTANTIATES`, and field `REFERENCES` replace the heuristic
-edges of files the index covers. A file it misses keeps heuristic edges.
+the shared method id. Exact `CALLS`, constructor `INSTANTIATES`, field `READS_PROP` / `WRITES_PROP`, and class
+`USES_TYPE` replace the heuristic edges of files the index covers. A file it misses keeps
+heuristic edges.
 """
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
-from ...core.model import EXACT, HEURISTIC
+from ...core.model import EXACT, HEURISTIC, RESOLVED
 from ..native import scipread
 
 CALL_KINDS = ("CALLS", "INSTANTIATES")
@@ -297,10 +298,16 @@ class ExactLayer:
                     self.b.add_edge(src, dst, edge, rel, o.line + 1, EXACT, source="scip", **attrs)
                     if edge == "CALLS":
                         exact.add((src, dst, "CALLS"))
-                elif kind in ("field", "enum_case"):
+                elif kind == "enum_case":
                     self.b.add_edge(src, dst, "REFERENCES", rel, o.line + 1, EXACT, source="scip")
+                elif kind == "field":
+                    mode = self._field_mode(rel, o)
+                    kinds = {"read": ("READS_PROP",), "write": ("WRITES_PROP",),
+                             "read_write": ("READS_PROP", "WRITES_PROP")}[mode]
+                    for ek in kinds:
+                        self.b.add_edge(src, dst, ek, rel, o.line + 1, EXACT, source="scip")
                 elif kind == "class":
-                    continue
+                    self.b.add_edge(src, dst, "USES_TYPE", rel, o.line + 1, EXACT, source="scip")
                 else:
                     continue
                 st["scip_references"] = st.get("scip_references", 0) + 1
@@ -362,17 +369,22 @@ class ExactLayer:
     def _remove_heuristic(self, covered: set) -> set:
         out, cand = set(), set()
         for key, e in list(self.b.edges.items()):
-            if e.confidence != HEURISTIC or e.file not in covered:
+            if e.file not in covered:
+                continue
+            if e.confidence not in (HEURISTIC, RESOLVED):
+                continue
+            if e.confidence == RESOLVED and e.kind not in ("READS_PROP", "WRITES_PROP", "USES_TYPE"):
                 continue
             if e.kind == "REFERENCES_FN" and e.attrs.get("how") == "method-reference":
                 n = self.b.nodes.get(e.src)
                 if n is not None and n.lang == "java":
                     del self.b.edges[key]
                 continue
-            if e.kind in CALL_KINDS:
+            if e.kind in CALL_KINDS or e.kind in ("READS_PROP", "WRITES_PROP", "USES_TYPE", "REFERENCES"):
                 n = self.b.nodes.get(e.src)
                 if n is not None and n.lang == "java":
-                    (cand if e.attrs.get("binding") == "candidate" else out).add((e.src, e.dst, e.kind))
+                    if e.kind in CALL_KINDS:
+                        (cand if e.attrs.get("binding") == "candidate" else out).add((e.src, e.dst, e.kind))
                     del self.b.edges[key]
         self.candidates = cand
         return out
@@ -395,6 +407,31 @@ class ExactLayer:
             return best[1]
         fid = f"file:java:{rel}"
         return fid if fid in self.b.nodes else None
+
+    def _field_mode(self, rel: str, o) -> str:
+        """`read`, `write` (`name =`), or `read_write` (`+=`, `++`)."""
+        jf = getattr(self.p, "_jf_by_rel", {}).get(rel)
+        if jf is None or o.line < 0:
+            return "read"
+        lines = jf.src.splitlines()
+        if o.line >= len(lines):
+            return "read"
+        raw = lines[o.line]
+        if isinstance(raw, str):
+            raw = raw.encode()
+        col = o.col
+        m = re.match(rb"[A-Za-z_][A-Za-z0-9_]*", raw[col:] if 0 <= col < len(raw) else b"")
+        spell = m.group(0) if m else b""
+        if not spell or col < 0 or col + len(spell) > len(raw):
+            return "read"
+        after, before = raw[col + len(spell):], raw[:col]
+        if re.match(br"\s*(\+\+|--)", after) or re.search(br"(\+\+|--)\s*$", before):
+            return "read_write"
+        if re.match(br"\s*[-+*/%]=", after):
+            return "read_write"
+        if re.match(br"\s*=(?!=)", after):
+            return "write"
+        return "read"
 
     def _is_method_ref(self, rel: str, o) -> bool:
         jf = getattr(self.p, "_jf_by_rel", {}).get(rel)

@@ -65,9 +65,13 @@ def to_node(sym: str, lang: str):
         return "class", sep.join(ns + types), names[-1][0]
     if kind == "method":
         owner = sep.join(ns + types) if types else sep.join(ns)
+        if lang == "java" and types:
+            return "method", f"{owner}.{names[-1][0]}", names[-1][0]
         return "method", f"{owner}::{names[-1][0]}" if types else f"{owner}{sep}{names[-1][0]}", names[-1][0]
     if kind == "term" and types:
         n = names[-1][0]
+        if lang == "java":
+            return "field", f"{sep.join(ns + types)}.{n}", n
         if n.startswith("$"):
             return "property", f"{sep.join(ns + types)}::{n}", n
         return "const", f"{sep.join(ns + types)}::{n}", n
@@ -119,7 +123,15 @@ def import_scip(path: str | Path, builder: GraphBuilder, lang: str = "php", skip
                 stats["refs_without_enclosing"] += 1
                 continue
             dst = f"{kind}:{key}"
-            builder.add_edge(src, dst, "CALLS" if kind == "method" else "REFERENCES", rel, line + 1, conf, source="scip")
+            if kind == "method":
+                ek = "CALLS"
+            elif kind == "field":
+                ek = "READS_PROP"
+            elif kind == "class":
+                ek = "USES_TYPE"
+            else:
+                ek = "REFERENCES"
+            builder.add_edge(src, dst, ek, rel, line + 1, conf, source="scip")
             stats["references"] += 1
     out = dict(stats)
     w = health_warning(Path(path).name, out.get("occurrences", 0), out.get("positioned", 0),

@@ -216,6 +216,27 @@ public class Via { int sum() { return add(1, 2); } }
     }
 
 
+def test_java_field_reads_writes_and_uses_type(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "Calc.java").write_text(
+        "package demo;\n"
+        "public class Calc {\n"
+        "    int value;\n"
+        "    public int get() { return value; }\n"
+        "    public void set(int v) { this.value = v; }\n"
+        "    public Calc copy() { Calc c = new Calc(); c.value = value; return c; }\n"
+        "}\n")
+    st, con = _index(tmp_path, tmp_path, "java-fields")
+    reads = {(s, d) for s, d, c in _edges(con, "READS_PROP")}
+    writes = {(s, d) for s, d, c in _edges(con, "WRITES_PROP")}
+    types = {(s, d) for s, d, c in _edges(con, "USES_TYPE")}
+    assert ("method:demo.Calc.get", "field:demo.Calc.value") in reads
+    assert ("method:demo.Calc.set", "field:demo.Calc.value") in writes
+    assert ("method:demo.Calc.copy", "class:demo.Calc") in types
+    assert st["plugins"]["java"]["mode"] == "heuristic"
+
+
 def test_setup_java_prints_jdk_hint():
     r = subprocess.run([sys.executable, "-m", "cg_code_graph.cli", "setup", "java"], cwd=ROOT,
                        capture_output=True, text=True)

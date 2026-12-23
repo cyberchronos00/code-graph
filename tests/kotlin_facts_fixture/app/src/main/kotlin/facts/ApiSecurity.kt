@@ -5,6 +5,7 @@ import org.springframework.core.annotation.Order
 import org.springframework.security.config.annotation.web.builders.HttpSecurity
 import org.springframework.security.config.annotation.web.invoke
 import org.springframework.security.web.SecurityFilterChain
+import org.springframework.security.web.util.matcher.AntPathRequestMatcher
 import org.springframework.security.web.util.matcher.RequestMatcher
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.RestController
@@ -42,4 +43,7 @@ class ApiSecurityConfig {
         http.securityMatcher(hooks).authorizeHttpRequests { it.anyRequest().denyAll() }
         return http.build()
     }
+
+    @Bean
+    fun hooks(): RequestMatcher = AntPathRequestMatcher("/hooks/**")
 }

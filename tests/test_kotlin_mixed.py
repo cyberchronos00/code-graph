@@ -120,9 +120,9 @@ def test_generic_importer_typed_ranges(tmp_path):
     b = GraphBuilder()
     st = import_scip(SCIP22, b, lang="java")
     assert st["definitions"] and st["references"]
-    n = b.nodes["method:demo.Formatter::bold"]
+    n = b.nodes["method:demo.Formatter.bold"]
     assert n.line == 4 and n.file == "src/main/java/demo/Formatter.java"
-    assert any(e.src == "method:demo.Formatter::area" and e.dst == "method:demo.Formatter::bold"
+    assert any(e.src == "method:demo.Formatter.area" and e.dst == "method:demo.Formatter.bold"
                for e in b.edges.values())
 
 
@@ -214,7 +214,7 @@ def test_unsupported_kotlin_version_hint(tmp_path, kotlin22, monkeypatch):
     s = st["plugins"]["kotlin"]["scip"]
     assert st["plugins"]["kotlin"]["mode"] == "heuristic" and len(s["attempts"]) == 2
     assert "AnalyzerRegistrar is incompatible" in s["status"]
-    assert "2.4.20: no released scip-java supports it yet" in s["status"]
+    assert "2.4.20: install scip-java 0.14" in s["status"]
     assert _cov(st, "java")["status"] == "heuristic"
 
 
@@ -224,10 +224,11 @@ def test_android_modules_detected(tmp_path):
     from cg_code_graph.plugins.kotlin.exact import android_modules, skipped_modules
     for mod, text in (("app", 'plugins { alias(libs.plugins.android.application) }'),
                       ("core/data", 'plugins { id("com.android.library") }'),
+                      ("feature", 'plugins { alias(libs.plugins.x.android.application) }'),
                       ("server", 'plugins { kotlin("jvm") }')):
         (tmp_path / mod).mkdir(parents=True)
         (tmp_path / mod / "build.gradle.kts").write_text(text)
-    assert android_modules(tmp_path) == ["app", "core/data"]
+    assert android_modules(tmp_path) == ["app", "core/data", "feature"]
     sk = skipped_modules(["app", "core/data"], ["core/data/src/main/kotlin/A.kt", "server/B.kt"])
     assert [m["module"] for m in sk] == ["app"]
 
@@ -257,6 +258,34 @@ def test_repositories_mode_failure_reason(tmp_path, kotlin22, monkeypatch):
     status = st["plugins"]["kotlin"]["scip"]["status"]
     assert "prefer settings repositories" in status and "FAIL_ON_PROJECT_REPOS" in status
     assert "Android modules (app) need the Android SDK" in status
+
+
+def test_android_init_script_on_indexer_argv(tmp_path, kotlin22, monkeypatch):
+    (kotlin22 / "app").mkdir()
+    (kotlin22 / "app" / "build.gradle.kts").write_text('plugins { alias(libs.plugins.x.android.application) }\n')
+    log = tmp_path / "argv.log"
+    tool = _fake(tmp_path / "scip-java-0.13", True,
+                 f'printf "%s\\n" "$@" > "{log}"\n' + _emit(SCIP22, tmp_path / "runs.log", "x"))
+    monkeypatch.setenv("CG_SCIP_JAVA", str(tool))
+    index_project(kotlin22, tmp_path / "g.db", "k22")
+    argv = log.read_text()
+    assert "--init-script" in argv and "scip-android.init.gradle" in argv
+    assert "compileDebugKotlin" in argv and "PREFER_SETTINGS" in (
+        __import__("pathlib").Path(__file__).resolve().parents[1]
+        / "cg_code_graph/plugins/kotlin/scip-android.init.gradle").read_text()
+
+
+def test_scip_java_014_chosen_for_kotlin_24(tmp_path, kotlin22, monkeypatch):
+    bf = kotlin22 / "build.gradle.kts"
+    bf.write_text(bf.read_text().replace("2.2.10", "2.4.20"))
+    log = tmp_path / "runs.log"
+    old = _fake(tmp_path / "scip-java-0.13.1", True, MISMATCH)
+    new = _fake(tmp_path / "scip-java-0.14.2", True, _emit(SCIP22, log, "v14"))
+    monkeypatch.setenv("CG_SCIP_JAVA", f"{old}{os.pathsep}{new}")
+    st = index_project(kotlin22, tmp_path / "g.db", "k24")
+    s = st["plugins"]["kotlin"]["scip"]
+    assert st["plugins"]["kotlin"]["mode"] == "scip" and s["indexer"] == str(new)
+    assert log.read_text().split() == ["v14"]
 
 
 def test_scip_java_013_explicit_getter_matches_property(tmp_path, isolated, monkeypatch):

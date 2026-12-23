@@ -39,7 +39,9 @@ Calls (`CALLS`) bind in this order:
 5. The same package.
 6. One project method of that name. Two to five are `candidate` edges. A receiver whose type is known and is not a project class (`java.util.Collections.emptyList()`, a primitive) is not guessed by name. A parameter or chain typed as an interface edges that interface method, not each implementing class.
 
-`new Foo()` is `INSTANTIATES` plus `CALLS` on `constructor:….Foo.<init>`. A method reference `Foo::bar`, `this::bar`, `expr::bar` (from `expr`'s type), or `Foo::new` is `REFERENCES_FN` when the target is in the project. A lambda's calls stay on the enclosing method. An explicitly typed lambda parameter (`(Pricing x) -> x.line()`) is a receiver type; an inferred one is not.
+`new Foo()` is `INSTANTIATES` plus `CALLS` on `constructor:….Foo.<init>` and `USES_TYPE` on the class. A method reference `Foo::bar`, `this::bar`, `expr::bar` (from `expr`'s type), or `Foo::new` is `REFERENCES_FN` when the target is in the project. A lambda's calls stay on the enclosing method. An explicitly typed lambda parameter (`(Pricing x) -> x.line()`) is a receiver type; an inferred one is not.
+
+Field reads and writes are `READS_PROP` / `WRITES_PROP` on `field:Type.name` (`x`, `this.x`, `v.x` when `v`'s type is known). A type named in the method body is `USES_TYPE`.
 
 `R.string.name` in Java is `USES_I18N` to the `i18n:<name>` node of `res/values*/strings.xml`, the same edge Kotlin emits.
 
@@ -56,7 +58,7 @@ One scip-java run per project root is cached (`~/.cache/cg/scip`; `CG_NO_CACHE=1
 | `CG_KOTLIN_SCIP_FILE` | the same prebuilt index, when `CG_JAVA_SCIP_FILE` is unset |
 | `CG_JAVA_SCIP=1` or `CG_KOTLIN_SCIP=1` | either name starts the one run. `CG_KOTLIN_SCIP` keeps working for Kotlin-only trees |
 
-Symbols map onto the ids in [What is extracted](#what-is-extracted): packages, nested classes, anonymous classes (`$anon` becomes `Foo.1` or `Foo.method.1`), enum cases, constructors `<init>`, fields, and generic methods. Overload disambiguators (`add(+1)`) collapse onto the shared method id. Exact `CALLS`, constructor `INSTANTIATES`, and field `REFERENCES` replace the heuristic call edges in files the index covers. A file the index misses stays heuristic, and `cg coverage` says how many. From Java, `FooKt.bar()`, `@file:JvmName`, `Foo.Companion.x()`, `@JvmStatic`, and `getX` / `isX` / `setX` map to the Kotlin node. `cg doctor`'s java row names scip-java, the JDK, and the opt-in: `install.sh --with java`, then `CG_JAVA_SCIP=1`.
+Symbols map onto the ids in [What is extracted](#what-is-extracted): packages, nested classes, anonymous classes (`$anon` becomes `Foo.1` or `Foo.method.1`), enum cases, constructors `<init>`, fields, and generic methods. Overload disambiguators (`add(+1)`) collapse onto the shared method id. Exact `CALLS`, constructor `INSTANTIATES`, field `READS_PROP` / `WRITES_PROP`, and class `USES_TYPE` replace the heuristic edges in files the index covers. A file the index misses stays heuristic, and `cg coverage` says how many. From Java, `FooKt.bar()`, `@file:JvmName`, `Foo.Companion.x()`, `@JvmStatic`, and `getX` / `isX` / `setX` map to the Kotlin node. A Java-only `--scip` index that the Java plugin does not consume still imports through the generic SCIP importer with the same `method:pkg.Foo.bar` / `field:pkg.Foo.x` ids. `cg doctor`'s java row names scip-java, the JDK, and the opt-in: `install.sh --with java`, then `CG_JAVA_SCIP=1`.
 
 ## Kotlin interop
 
@@ -76,7 +78,7 @@ In `examples/bookstore-spring`, `OrderEvents.onPlaced` calls Java `OrderService.
 | fact | what is recorded |
 |---|---|
 | Routes | Class and method `@RequestMapping` / `@GetMapping` / `@PostMapping` / `@PutMapping` / `@DeleteMapping` / `@PatchMapping`. A bare `@GetMapping` keeps the class prefix (`GET /api/books`); `@GetMapping("/")` keeps the trailing slash. `{id:\d+}` becomes `{id}`. `server.servlet.context-path` in profile-less `application.properties` or `application.yml` (not a test resource, not `application-*.properties` / `application-*.yml`) prefixes every route |
-| Guards | `@PreAuthorize`, `@PostAuthorize`, `@Secured`, `@RolesAllowed`. `SecurityFilterChain` rules (`requestMatchers` / `antMatchers` / `mvcMatchers` / `pathMatchers`, Kotlin `authorize`) — first chain by `@Order` then source order whose `securityMatcher` matches; a chain with none matches every route; a `RequestMatcher` bean matches none. Java finds the chain on a `@Bean` method whose return type is `SecurityFilterChain` |
+| Guards | `@PreAuthorize`, `@PostAuthorize`, `@Secured`, `@RolesAllowed`. `SecurityFilterChain` rules (`requestMatchers` / `antMatchers` / `mvcMatchers` / `pathMatchers`, Kotlin `authorize`) — first chain by `@Order` then source order whose `securityMatcher` matches; a chain with none matches every route; a `RequestMatcher` bean is resolved from the `@Bean` that builds it. `@EnableMethodSecurity` keeps method annotation guards when no filter chain is declared. Java finds the chain on a `@Bean` method whose return type is `SecurityFilterChain` |
 | Beans | `@Service`, `@Component`, `@Repository`, `@Controller`, `@RestController`, `@Bean`. An injected interface is `BOUND_TO` the single implementing bean, or the `@Primary` / `@Qualifier` one (constructor parameter or `@Autowired` / `@Inject` / `@Resource` field) |
 | Tables | JPA `@Entity`: `@Table(name)` or Spring Boot snake_case. Spring Data repository calls (`find*` / `save*` / …) and `@Query` table names are `READS_TABLE` / `WRITES_TABLE` |
 | Entry points | `@Scheduled` (`scheduled`), `@KafkaListener` / `@RabbitListener` / `@JmsListener` / `@SqsListener` / `@EventListener` (`listener`), `CommandLineRunner` / `ApplicationRunner.run` (`main`) |

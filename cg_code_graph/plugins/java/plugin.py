@@ -156,6 +156,8 @@ class JavaPlugin(LanguagePlugin):
         self.calls: list[tuple] = []
         self.news: list[tuple] = []
         self.fnrefs: list[tuple] = []
+        self.frefs: list[tuple] = []          # field read / write: owner, name, recv, line, jf, decl, write
+        self.trefs: list[tuple] = []          # type uses: owner, type text, line, jf, decl
         self.bodies: list[Decl] = []          # every method / constructor, including overloads that share an id
         self._anon_n: dict[str, int] = defaultdict(int)
         self.st: dict = defaultdict(int)
@@ -202,6 +204,8 @@ class JavaPlugin(LanguagePlugin):
                     self._class_level_refs(d, jf, fid, types.get(d.line))
         self._agree_returns()
         self._resolve_calls()
+        self._resolve_fields()
+        self._resolve_types()
         self._hierarchy()
         from ..jvm import spring as spring_mod
         spring_mod.finish(self, jfiles, "java")
@@ -503,8 +507,57 @@ class JavaPlugin(LanguagePlugin):
         elif ty == "method_reference":
             self._note_ref(n, owner, decl, jf)
             return
+        elif ty == "assignment_expression":
+            left = n.child_by_field_name("left") if hasattr(n, "child_by_field_name") else None
+            if left is None:
+                left = next((c for c in n.children if c.is_named), None)
+            right = n.child_by_field_name("right") if hasattr(n, "child_by_field_name") else None
+            if right is None:
+                named = [c for c in n.children if c.is_named]
+                right = named[-1] if len(named) > 1 else None
+            op = next((self.t(c) for c in n.children if not c.is_named), "=")
+            write = "read_write" if op != "=" else True
+            if left is not None:
+                self._note_field_target(left, owner, decl, jf, write)
+            if right is not None:
+                self._refs(right, owner, decl, jf)
+            return
+        elif ty == "update_expression":
+            tgt = next((c for c in n.children if c.is_named), None)
+            if tgt is not None:
+                self._note_field_target(tgt, owner, decl, jf, "read_write")
+            return
+        elif ty == "field_access":
+            self._note_field_target(n, owner, decl, jf, False)
+            kids = [c for c in n.children if c.type != "."]
+            if kids:
+                self._refs(kids[0], owner, decl, jf)
+            return
+        elif ty == "identifier":
+            name = self.t(n)
+            if decl is not None and name not in decl.types:
+                self.frefs.append((owner, name, None, n.start_point[0] + 1, jf, decl, False))
+            return
+        elif ty in ("type_identifier", "scoped_type_identifier"):
+            self.trefs.append((owner, self.t(n), n.start_point[0] + 1, jf, decl))
+            return
         for c in n.children:
             self._refs(c, owner, decl, jf)
+
+    def _note_field_target(self, n, owner, decl, jf, write):
+        if n.type == "identifier":
+            name = self.t(n)
+            if decl is None or name not in decl.types:
+                self.frefs.append((owner, name, None, n.start_point[0] + 1, jf, decl, write))
+            return
+        if n.type == "field_access":
+            kids = [c for c in n.children if c.type != "."]
+            if not kids or kids[-1].type != "identifier":
+                return
+            recv = kids[0]
+            self.frefs.append((owner, self.t(kids[-1]), recv, n.start_point[0] + 1, jf, decl, write))
+            if recv.type not in ("this", "super", "identifier"):
+                self._refs(recv, owner, decl, jf)
 
     def _note_call(self, n, owner: str, decl: Decl | None, jf: JFile):
         name, recv = self._call_parts(n)
@@ -591,6 +644,7 @@ class JavaPlugin(LanguagePlugin):
                 self.st["inits_unresolved"] += 1
                 continue
             self.b.add_edge(owner, tc.id, "INSTANTIATES", jf.rel, line, HEURISTIC)
+            self.b.add_edge(owner, tc.id, "USES_TYPE", jf.rel, line, HEURISTIC, how="constructor call")
             ctor = self._uniq(self.members.get(tc.fqn, {}).get("<init>", []))
             for m in ctor[:1]:
                 self.b.add_edge(owner, m.id, "CALLS", jf.rel, line, HEURISTIC, binding="constructor")
@@ -607,6 +661,66 @@ class JavaPlugin(LanguagePlugin):
                     continue
                 self.b.add_edge(owner, t.id, "REFERENCES_FN", jf.rel, line, HEURISTIC, how="method-reference")
                 self.st["method_references"] += 1
+
+    def _field_id(self, cls: Decl | None, name: str | None, depth: int = 0) -> str | None:
+        if cls is None or not name or depth > 8:
+            return None
+        fid = f"field:{cls.fqn}.{name}"
+        if fid in self.b.nodes:
+            return fid
+        for s in cls.supers:
+            sc = self._super_decl(s, cls)
+            if sc is not None and sc is not cls:
+                hit = self._field_id(sc, name, depth + 1)
+                if hit:
+                    return hit
+        return None
+
+    def _resolve_fields(self):
+        """READS_PROP / WRITES_PROP for Java fields (#99): `x` / `this.x` in the class, `v.x` when `v`'s type is known."""
+        from ...core.model import RESOLVED
+        for owner, name, recv, line, jf, decl, write in self.frefs:
+            self.cur = jf
+            cls = self.classes.get(decl.cls) if decl is not None and decl.cls else None
+            fid = None
+            shown = "this"
+            if recv is None or (getattr(recv, "type", None) == "this"):
+                fid = self._field_id(cls, name)
+            elif recv.type == "identifier":
+                rname = self.t(recv)
+                tyname = decl.types.get(rname) if decl is not None else None
+                if tyname is None and cls is not None:
+                    tyname = self._field_type(cls, rname)
+                if tyname:
+                    tc = self._class_of_type(tyname, jf, decl)
+                    fid = self._field_id(tc, name)
+                    shown = rname
+                elif rname[:1].isupper():
+                    tc = self._class_of(rname, jf, decl)
+                    fid = self._field_id(tc, name)
+                    shown = rname
+            elif recv.type == "field_access":
+                ty, _ = self._recv_type(recv, jf, decl)
+                if ty:
+                    tc = self._class_of_type(ty, jf, decl)
+                    fid = self._field_id(tc, name)
+                    shown = self.t(recv)[:40]
+            if fid is None or fid == owner:
+                continue
+            kinds = ("READS_PROP", "WRITES_PROP") if write == "read_write" else (
+                ("WRITES_PROP",) if write else ("READS_PROP",))
+            for kind in kinds:
+                self.b.add_edge(owner, fid, kind, jf.rel, line, RESOLVED, receiver=shown)
+            self.st["stored_property_writes" if write else "stored_property_reads"] += 1
+
+    def _resolve_types(self):
+        """USES_TYPE for a project type named in a covered method body (#99)."""
+        for owner, text, line, jf, decl in self.trefs:
+            self.cur = jf
+            tc = self._class_of_type(text, jf, decl)
+            if tc is None or tc.id == owner:
+                continue
+            self.b.add_edge(owner, tc.id, "USES_TYPE", jf.rel, line, HEURISTIC)
 
     def _agree_returns(self):
         """Overloads share one method id. A chain uses the return type only when every overload agrees.
