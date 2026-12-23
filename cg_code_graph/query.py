@@ -1254,10 +1254,14 @@ def fmt_path(path: list[dict]) -> str:
     if not path:
         return "(target)"
     s = path[0]["from"]
+    prev = path[0]["from"]
     for p in path:
+        if p["from"] != prev:   # broker hop inserted beside the chain (#112)
+            s += f"\n{p['from']}"
         g = f" GATED:{p['gated']} guard {p.get('guard')}" if p.get("gated") else ""
         pl = f" only on {', '.join(p['platforms']) or 'no known target'}" if p.get("platforms") is not None else ""
         s += f"\n          -{p['kind']}[{p['confidence']} @ {p['at']}{conn_label(p)}{g}{pl}]-> {p['to']}"
+        prev = p["to"]
     return s
 
 
@@ -2726,7 +2730,38 @@ def path_between(st: GraphStore, src_spec: str, dst_spec: str, min_conf="heurist
             cols.update(r["id"] for r in st.q("SELECT id FROM nodes WHERE kind='column' AND substr(id, 1, ?) = ?", (len(pre), pre)))
         if cols:
             p = _bfs_path(st, srcs, cols, min_conf, max_depth, platform)
-    return p
+    return expand_broker_hops(st, p) if p else p
+
+
+def expand_broker_hops(st: GraphStore, path: list[dict]) -> list[dict]:
+    """Insert the broker `external:` hop when a path crosses a protocol endpoint that CONNECTS_TO one (#112)."""
+    if not path:
+        return path
+    eps = {h["from"] for h in path} | {h["to"] for h in path}
+    eps = {n for n in eps if n.startswith("endpoint:")}
+    if not eps:
+        return path
+    q = ",".join("?" * len(eps))
+    hops = {}
+    for e in st.q(f"SELECT src,dst,kind,file,line,confidence,gate,attrs FROM edges WHERE kind='CONNECTS_TO' AND src IN ({q})",
+                  list(eps)):
+        if str(e["dst"]).startswith("external:"):
+            hops.setdefault(e["src"], []).append(_hop_of(e))
+    if not hops:
+        return path
+    out, seen = [], set()
+    already = {(h["from"], h["to"], h["kind"]) for h in path}
+    for h in path:
+        out.append(h)
+        for nid in (h["to"], h["from"]):
+            if nid in hops and nid not in seen:
+                seen.add(nid)
+                for bh in hops[nid]:
+                    key = (bh["from"], bh["to"], bh["kind"])
+                    if key not in already:
+                        out.append(bh)
+                        already.add(key)
+    return out
 
 
 def _bfs_path(st: GraphStore, srcs: list[str], dsts: set[str], min_conf: str, max_depth: int,

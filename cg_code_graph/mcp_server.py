@@ -1433,7 +1433,7 @@ def bridges(pattern: str | None = None, protocol: str | None = None, unmatched: 
 
 @tool
 def protocol_links(pattern: str | None = None, protocol: str | None = None, side: str | None = None,
-                   unmatched: bool = False, listeners: bool = False) -> str:
+                   unmatched: bool = False, listeners: bool = False, broker: str | None = None) -> str:
     """Every protocol endpoint in one view (#31 model): HTTP client endpoints and routes (http / ws / graphql), Pusher
     broadcast channels and subscriptions, NestJS microservice messages (nest-rpc / nest-event / nest-ws / grpc), job
     queues (bull, laravel-queue, celery), application events (laravel-event, nest-event-emitter, django-signal), web /
@@ -1447,7 +1447,8 @@ def protocol_links(pattern: str | None = None, protocol: str | None = None, side
     ambiguous, schema_mismatch, unguarded, external (.cg.yaml protocols.external, third-party origins, bridge
     packages). impact / reaches / path / downstream follow SENDS_TO / RECEIVED_BY / MATCHES_ENDPOINT as usual."""
     from .protocols.view import protocols as _pr, render_protocols
-    return render_protocols(_pr(_st(), pattern, protocol=protocol, side=side, unmatched=unmatched, listeners=listeners))
+    return render_protocols(_pr(_st(), pattern, protocol=protocol, side=side, unmatched=unmatched, listeners=listeners,
+                               broker=broker))
 
 
 @tool
@@ -1881,9 +1882,13 @@ def path(source: str, target: str, min_confidence: str = "heuristic", platform: 
     if not p:
         return "\n".join(pline + [(f"on {pf}: " if pf else "") + Q.explain_no_path(st, source, target, min_confidence)])
     out = pline + [short(p[0]["from"])]
+    prev = p[0]["from"]
     for h in p:
+        if h["from"] != prev:
+            out.append(short(h["from"]))
         pl = f" only on {', '.join(h['platforms']) or 'no known target'}" if h.get("platforms") is not None else ""
         out.append(f"  -{h['kind']}[{h['confidence']} @ {h['at']}{pl}]-> {short(h['to'])}")
+        prev = h["to"]
     out += [f"note: {n}" for n in Q.path_notes(st, p)]
     return "\n".join(out)
 

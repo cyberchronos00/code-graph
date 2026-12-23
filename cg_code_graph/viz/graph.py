@@ -63,6 +63,51 @@ def _edge_key(h):
     return (h["from"], h["to"], h["kind"])
 
 
+CROSS_KINDS = ("SENDS_TO", "RECEIVED_BY", "MATCHES_ENDPOINT", "HTTP_CALLS", "MATCHES_ROUTE", "DISPATCHES",
+               "LISTENED_BY", "HANDLED_BY", "CONNECTS_TO", "QUEUE_ROUTES", "BROADCASTS_ON", "SUBSCRIBES_CHANNEL")
+
+
+def _node_protocol(n: dict | None, nid: str) -> str | None:
+    if not n:
+        if nid.startswith("endpoint:") and nid.count(":") >= 2:
+            return nid.split(":")[1]
+        if nid.startswith("external:") and nid.count(":") >= 1:
+            return nid.split(":")[1]
+        return None
+    try:
+        a = json.loads(n.get("attrs") or "{}") if isinstance(n.get("attrs"), str) else (n.get("attrs") or {})
+    except (TypeError, ValueError):
+        a = {}
+    if a.get("protocol"):
+        return a["protocol"]
+    k = n.get("kind") or nid.split(":", 1)[0]
+    if k == "endpoint" and nid.count(":") >= 2:
+        return nid.split(":")[1]
+    if k == "http":
+        return "ws" if a.get("method") == "WS" else "http"
+    if k == "route":
+        m = (a.get("method") or "").upper()
+        return "ws" if m == "WS" else "graphql" if m == "GRAPHQL" else "http"
+    if k in ("channel", "channel_sub"):
+        return "pusher"
+    if k == "message":
+        return {"rpc": "nest-rpc", "event": "nest-event", "ws": "nest-ws", "grpc": "grpc"}.get(a.get("transport"), "nest-rpc")
+    if k == "job":
+        fw = a.get("framework") or ""
+        return "bull" if str(fw).startswith("bull") or n.get("lang") == "ts" else "job"
+    if k == "event":
+        return a.get("framework") or "event"
+    if k == "external":
+        return a.get("protocol") or (nid.split(":")[1] if nid.count(":") >= 1 else "external")
+    return None
+
+
+def _edge_protocol(h: dict, rows: dict) -> str | None:
+    if h.get("kind") not in CROSS_KINDS:
+        return None
+    return _node_protocol(rows.get(h["to"]), h["to"]) or _node_protocol(rows.get(h["from"]), h["from"])
+
+
 def build(st: GraphStore, mode: str, specs: list[str], min_conf="heuristic", sinks: list[str] | None = None,
           max_nodes=1500) -> dict:
     """mode: reaches | impact | downstream | path. Returns {nodes, edges, groups, meta}."""
@@ -119,7 +164,8 @@ def build(st: GraphStore, mode: str, specs: list[str], min_conf="heuristic", sin
                 p = []
                 break
             p += seg
-            cur = seg[-1]["to"]
+            dsts = set(Q.resolve_targets(st, nxt))
+            cur = next((h["to"] for h in reversed(seg) if h["to"] in dsts), nxt)
         targets = [p[-1]["to"]] if p else []
         if p:
             info[p[0]["from"]] = {"depth": 0}
@@ -148,7 +194,8 @@ def build(st: GraphStore, mode: str, specs: list[str], min_conf="heuristic", sin
                       "line": n.get("line"), "module": n.get("module"), "entry_kind": n.get("entry_kind"), "repo": repo_of(n),
                       "group": gid, "has_doc": bool(n.get("doc")), **extra})
     edges = [{"src": h["from"], "dst": h["to"], "kind": h["kind"], "confidence": h["confidence"], "at": h.get("at"),
-              "gated": h.get("gated"), "guard": h.get("guard")} for h in hops.values()]
+              "gated": h.get("gated"), "guard": h.get("guard"),
+              "protocol": _edge_protocol(h, rows)} for h in hops.values()]
     return {"nodes": nodes, "edges": edges, "groups": list(groups.values()),
             "meta": {"mode": mode, "specs": specs, "min_confidence": min_conf, "gate": gate, "targets": targets,
                      "truncated": truncated, "sinks": sinks}}

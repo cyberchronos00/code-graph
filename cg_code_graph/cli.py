@@ -478,6 +478,7 @@ def _main(argv=None):
                                                             "schema_mismatch, unguarded) or an external peer")
     p.add_argument("--listeners", action="store_true", help="every listening TCP / UDP socket with its bind address, exposure "
                                                             "(all interfaces / loopback / specific) and handler")
+    p.add_argument("--broker", help="only endpoints CONNECTS_TO this broker / host (`external:kafka:…`, `kafka:9092`)")
     p = sub.add_parser("external", help="external systems (databases, caches, brokers, mail, directories, file transfer, object "
                                          "stores, third-party HTTP hosts): users, entry points, address and credential sources")
     p.add_argument("pattern", nargs="?", help="external id, substring or glob (`external:postgres:*`, `redis`)")
@@ -1175,7 +1176,7 @@ def _main(argv=None):
     if a.cmd == "protocols":
         from .protocols.view import protocols, render_protocols
         res = protocols(st, a.pattern, protocol=a.protocol, side=a.side, unmatched=a.unmatched, max_items=max(a.max_items, 200) if a.json else a.max_items,
-                        listeners=a.listeners)
+                        listeners=a.listeners, broker=a.broker)
         print(json.dumps(res, indent=1, default=str) if a.json else render_protocols(res, max_items=a.max_items))
         return
     if a.cmd == "tests":

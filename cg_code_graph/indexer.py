@@ -445,6 +445,10 @@ def _index_project(root: str | Path, db_path: str | Path, name: str | None = Non
     from .tests_index import link_local_channels
     if (ch := link_local_channels(builder)):
         stats["channels_linked"] = ch
+    # payload / DTO types on event, message, broker and Socket.IO edges (#112)
+    from .protocols.payloads import apply as apply_payloads
+    if (ps := apply_payloads(project, builder)):
+        stats["payload_schemas"] = ps
     # protocol endpoints (#31): MATCHES_ENDPOINT between senders and receivers of one graph (wildcards, templates)
     from .protocols import apply as apply_protocols
     if (pr := apply_protocols(builder, ((cfg or {}).get("protocols") or {}).get("external") or [])):

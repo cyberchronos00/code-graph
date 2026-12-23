@@ -126,8 +126,11 @@ cg describes the indexed code. It does not model what a process does at run time
 
 ## Protocol links
 
-- gRPC / Thrift `schema_mismatch` compares the request type names recorded from `.proto` / `.thrift` contracts. A type that lives only in generated code, or a field-level incompatibility with the same type name, is not flagged. See [Protocol links](protocols.md#rpc-contracts).
+- gRPC / Thrift `schema_mismatch` compares the request type names recorded from `.proto` / `.thrift` contracts. Event, message, broker and Socket.IO sides record a declared payload type (Pydantic model, TypeScript DTO, `ArgOf<'Event'>`, emit argument type). An untyped `dict` / `Any` / `unknown` payload, a type that lives only in generated code, or a field-level incompatibility with the same type name, is not flagged. See [Protocol links](protocols.md#rpc-contracts).
 - A `.proto` / `.thrift` file outside the indexed root is read from parent / `buf` / sibling git checkouts and `.cg.yaml` `protocols.contracts`. A remote module that is not on disk is not fetched.
+- Broker `external:` nodes attach to Kafka / AMQP / MQTT / NATS (and cloud queue) endpoints when the graph has a matching system. `cg protocols --broker` groups by that node; `cg path` inserts the hop. A topic with several candidate brokers is attached heuristically to each.
+- Socket.IO `SENDS_TO` / `RECEIVED_BY` edges record `process` (`server` / `client`) for python-socketio, JS / TS, Dart, Kotlin, Swift and Rust. A side with no known process still matches either direction.
+- Nest Bull / BullMQ `@Processor` jobs record `@UseGuards` on the `job` node. Queue jobs are not checked for `unguarded`.
 
 ## Language pages
 

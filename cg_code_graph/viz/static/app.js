@@ -32,7 +32,10 @@
     '#eaf6ec': '#16261d', '#7d889c': '#8792a6', '#4f9a66': '#5fb07a', '#f5f7fa': '#191e27',
     '#4a5368': '#d0d6e0', '#767e90': '#a3acbc', '#848c9e': '#7c8597', '#d64545': '#ff6b6b', '#b26b00': '#e09a2c', '#1d4ed8': '#7aa7ff',
     '#2e9d57': '#3fbf6f', '#1b7a3d': '#3fbf6f', '#c77c00': '#f0a030', '#d6006b': '#ff4f9a', '#b06ab3': '#c98bcc', '#d62828': '#ff5c5c',
-    '#ff2e88': '#ff5ca3', '#8e6bbf': '#a88ad6', '#145c2e': '#7ddc9c', '#8a5300': '#f0b060', '#a3004f': '#ff7ab5', '#b01e1e': '#ff8080'
+    '#ff2e88': '#ff5ca3', '#8e6bbf': '#a88ad6', '#145c2e': '#7ddc9c', '#8a5300': '#f0b060', '#a3004f': '#ff7ab5', '#b01e1e': '#ff8080',
+    '#0072b2': '#5eb0e5', '#c44e00': '#ff9a4d', '#007a59': '#3dcc9a', '#9b3d78': '#e08ab8', '#1a6f9a': '#6ec4ea',
+    '#8a5a00': '#e0b040', '#882255': '#e07aa8', '#332288': '#9a8ee0', '#0f6b2e': '#5dcc7a', '#8a2f7a': '#e08ad0',
+    '#2a7a6e': '#5dccbe', '#5c5c18': '#c8c86a', '#9b1d5a': '#e07aa0', '#3d4f9f': '#9aa8f0'
   }
   let themePref = 'auto'; try { themePref = localStorage.getItem('cg.theme') || 'auto' } catch (e) { themePref = 'auto' }
   const darkMq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null
@@ -54,6 +57,23 @@
   const CANVAS = '#ffffff'; const MODULE_FILL = '#f5f7fa'   // a module box's fill (#eef1f6 at 0.6) on the canvas
   const CONF_EDGE = { exact: { color: '#4a5368', width: 2, style: 'solid' }, resolved: { color: '#767e90', width: 1.5, style: 'dashed' },
     heuristic: { color: '#848c9e', width: 1.5, style: 'dotted' } }
+  // protocol colours for cross-service edges (#112); dash / width still encode confidence
+  const PROTO_EDGE = { http: '#0072b2', grpc: '#c44e00', kafka: '#007a59', amqp: '#9b3d78', mqtt: '#1a6f9a', nats: '#8a5a00',
+    socketio: '#882255', ws: '#332288', sse: '#0f6b2e', bull: '#8a2f7a', 'nest-event-emitter': '#2a7a6e', graphql: '#5c5c18',
+    redis: '#9b1d5a', 'redis-pubsub': '#9b1d5a', thrift: '#c44e00', job: '#8a2f7a', 'nest-event': '#2a7a6e',
+    'nest-rpc': '#3d4f9f', 'nest-ws': '#332288', pusher: '#3d4f9f', event: '#2a7a6e' }
+  const PROTO_FALLBACK = ['#0072b2', '#c44e00', '#007a59', '#9b3d78', '#1a6f9a', '#8a5a00', '#882255', '#332288']
+  function protoFallbackIndex (p) {
+    let n = 0; for (let i = 0; i < p.length; i++) n = (n + p.charCodeAt(i) * (i + 1)) % PROTO_FALLBACK.length
+    return n
+  }
+  function protoClass (p) {
+    if (!p) return ''
+    const key = p.replace(/[^a-z0-9_-]/gi, '_')
+    return PROTO_EDGE[p] ? 'p-' + key : 'p-fb-' + protoFallbackIndex(p)
+  }
+  function protoColour (p, i) { return PROTO_EDGE[p] || PROTO_FALLBACK[i == null ? protoFallbackIndex(p) : i % PROTO_FALLBACK.length] }
+  let colourBy = 'confidence'   // confidence | protocol
   const GATED = '#d64545'; const PARTGATED = '#b26b00'
   const hiddenConf = new Set()   // confidences hidden by the legend chips (client-side, no refetch)
   const ENTRY_LABEL = { http_route: 'HTTP route', websocket: 'websocket', artisan_command: 'artisan', management_command: 'manage.py', scheduled: 'schedule', queue_job: 'queue job',
@@ -244,7 +264,9 @@
         else if (a.plan === 'added') label = '+ ' + Object.keys(a.kinds)[0]
         else if (a.plan === 'gap') label = Object.keys(a.kinds)[0].replace(/^PLAN_/, '').toLowerCase()
       }
-      els.push({ group: 'edges', data: { id: 'E:' + k, source: a.s, target: a.d, n: a.n, label, w: CONF_EDGE[conf].width + Math.min(5, Math.log2(a.n)), conf, agg: a }, classes: cls })
+      const proto = (a.raw.find((e) => e.protocol) || {}).protocol || ''
+      if (colourBy === 'protocol' && proto) cls += ' ' + protoClass(proto)
+      els.push({ group: 'edges', data: { id: 'E:' + k, source: a.s, target: a.d, n: a.n, label, w: CONF_EDGE[conf].width + Math.min(5, Math.log2(a.n)), conf, proto, agg: a }, classes: cls })
     }
     return els
   }
@@ -279,6 +301,10 @@
       'target-arrow-color': c(CONF_EDGE.resolved.color) } },
     { selector: 'edge.c-heuristic', style: { 'line-style': 'dotted', 'line-dash-pattern': [1.5, 3], 'line-color': c(CONF_EDGE.heuristic.color),
       'target-arrow-color': c(CONF_EDGE.heuristic.color) } },
+    ...Object.entries(PROTO_EDGE).map(([p, col]) => ({ selector: 'edge.p-' + p.replace(/[^a-z0-9_-]/gi, '_'),
+      style: { 'line-color': c(col), 'target-arrow-color': c(col) } })),
+    ...PROTO_FALLBACK.map((col, i) => ({ selector: 'edge.p-fb-' + i,
+      style: { 'line-color': c(col), 'target-arrow-color': c(col) } })),
     { selector: 'edge.gated', style: { 'line-color': c(GATED), 'target-arrow-color': c(GATED), 'line-style': 'dashed', 'line-dash-pattern': [3, 3] } },
     { selector: 'edge.partgated', style: { 'line-color': c(PARTGATED), 'target-arrow-color': c(PARTGATED) } },
     { selector: 'edge.confhide', style: { display: 'none' } },
@@ -494,6 +520,14 @@
       return cf === 'exact' ? `<span>${sample}</span>`
         : `<button type="button" class="chip" data-conf="${cf}" aria-pressed="${!hiddenConf.has(cf)}" title="show / hide ${cf} edges">${sample}</button>`
     }).join('')
+    if (colourBy === 'protocol') {
+      const pc = {}; for (const e of data.edges) if (e.protocol) pc[e.protocol] = (pc[e.protocol] || 0) + 1
+      h += Object.entries(pc).sort((a, b) => b[1] - a[1]).map(([p, n]) => {
+        const col = protoColour(p)
+        return `<span><span class="ln" style="border-top:2px solid ${c(col)}"></span>${esc(p)} ${n}</span>`
+      }).join('')
+      h += '<span>dash / width still show confidence</span>'
+    }
     if (has('edge.gated')) h += `<span><span class="ln" style="border-top:2px dashed ${c(GATED)}"></span>gated edge</span>`
     if (has('edge.partgated')) h += `<span><span class="ln" style="border-top:2px solid ${c(PARTGATED)}"></span>partly gated</span>`
     const boxes = []
@@ -1138,6 +1172,12 @@
       themePref = { auto: 'light', light: 'dark', dark: 'auto' }[themePref] || 'auto'
       try { localStorage.setItem('cg.theme', themePref) } catch (e) { /* private mode */ }
       applyTheme()
+    }
+    $('edgecolour').onclick = () => {
+      colourBy = colourBy === 'confidence' ? 'protocol' : 'confidence'
+      $('edgecolour').textContent = 'edges: ' + colourBy
+      $('edgecolour').setAttribute('aria-pressed', String(colourBy === 'protocol'))
+      if (data) render()
     }
     if (darkMq && darkMq.addEventListener) darkMq.addEventListener('change', () => { if (themePref === 'auto') applyTheme() })
     applyTheme()
