@@ -2,7 +2,7 @@
 
 Run:  .venv/bin/python -m cg_code_graph.mcp_server --db out/graph.db [--root path/to/project --gates path/to/gates.json] [--plans plans/]
 
-Tools: how, brief, check, explore, diff_impact, verify, reuse, reaches, impact, callers, siblings, writers, readers, roundtrip, lint_async_state, routes, node, search, stats, starters, index, downstream, path,
+Tools: how, brief, check, explore, diff_impact, verify, reuse, reaches, impact, callers, siblings, writers, readers, roundtrip, lint_async_state, routes, node, search, stats, status, starters, index, downstream, path,
 api_calls, resolutions, channels, bridges, protocol_links, llm_tools, external_systems, tests_covering, affected, coverage, platforms, platform_divergence, plan_list, plan_load, plan_validate, plan_check, plan_baseline (planned-change layer,
 plans/<name>.yaml).
 Point --db at a combined graph (`cg link`, any number of repos) to query across repos (pages -> routes -> tables).
@@ -212,7 +212,12 @@ def _try_auto_refresh(root: str, db: str) -> bool:
     if files is None or len(files) > MCP_MAX_FILES:
         return False
     if not files and not staleness(root, db):
-        return True
+        try:
+            from .freshness import inspect
+            if inspect(db, root).get("status") == "fresh":
+                return True
+        except Exception:  # noqa: BLE001
+            return True
     rc = refresh(root, db, quiet=True, incremental_only=True, max_files=MCP_MAX_FILES)
     return rc == 0
 
@@ -245,12 +250,21 @@ def _tree_changed(root: str, db: str) -> bool:
     files = changed_paths(root, db)
     if files:
         return True
+    try:
+        from .freshness import inspect
+        status = inspect(db, root).get("status")
+        if status == "stale":
+            return True
+        if status == "fresh":
+            return False
+    except Exception:  # noqa: BLE001
+        pass
     return bool(staleness(root, db))
 
 
 def _ensure_fresh(tool_name: str) -> None:
     """Before answering, incrementally refresh a small stale change set when that is safe."""
-    if tool_name in ("index", "doctor", "diff_impact", "check", "how") or cg_env("NO_STALE_CHECK") == "1":
+    if tool_name in ("index", "doctor", "diff_impact", "check", "how", "status") or cg_env("NO_STALE_CHECK") == "1":
         return
     try:
         db, root, meta = _graph_root_db()
@@ -1809,6 +1823,16 @@ def starters() -> str:
 
 
 @tool
+def status() -> str:
+    """Whether this graph matches the working tree: indexed git HEAD, dirty files, and stale counts."""
+    from .freshness import inspect, render
+    db, root, _meta = _graph_root_db()
+    if not db:
+        return "status: missing"
+    return render(inspect(db, root))
+
+
+@tool
 def stats() -> str:
     """Index metadata and node/edge counts by kind."""
     st = _st()
@@ -2361,7 +2385,7 @@ def _aliases() -> dict:
 
 
 _CORE_TOOLS = ("brief", "check", "explore", "search", "node", "snippet", "impact", "reaches", "callers", "routes",
-                "downstream", "path", "coverage", "index", "graphs", "how")
+                "downstream", "path", "coverage", "index", "graphs", "how", "status")
 
 
 def _tool_names() -> list[str]:

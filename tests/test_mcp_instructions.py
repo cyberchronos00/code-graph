@@ -33,7 +33,8 @@ def test_initialize_instructions_and_guide(tmp_path):
     assert instructions.index("`brief`") < instructions.index("`search`")
     assert "PR" in instructions
     assert "Specs:" in guide and "COVERAGE" in guide
-    assert len(tools) == 16
+    assert len(tools) == 17
+    assert "status" in tools
     assert "brief" in tools and "check" in tools
     assert "before grep" in tools["brief"] or "start of an unfamiliar task" in tools["brief"]
     assert "before opening a PR" in tools["check"]

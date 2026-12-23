@@ -6,7 +6,7 @@ instead of opening whole files.
 ## Build the index first
     pip install -e . -q                     # make `cg` this checkout's version
     cg index . --db out/graph.db --name repo
-There is no incremental index: re-run `cg index` after large changes.
+After edits, `cg status --db out/graph.db` reports whether the graph is stale; `cg index . --db out/graph.db --incremental` re-extracts changed files. Re-run a full `cg index` after large changes.
 
 ## Find code (get file:line; avoid ls / cat / broad grep)
     cg search <name> --db out/graph.db        # nodes by name or FQN substring

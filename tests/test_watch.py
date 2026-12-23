@@ -261,14 +261,20 @@ def test_sigterm_stops_cleanly(tmp_path):
     assert not Path(str(db) + ".refresh.tmp").exists()
 
 
-def test_poll_non_git_returns_2(tmp_path):
+def test_poll_non_git_watches_with_walk(tmp_path, monkeypatch):
     from cg_code_graph import watch as W
     root = tmp_path / "plain"
     root.mkdir()
     (root / "a.py").write_text("x = 1\n", encoding="utf-8")
-    lines = []
-    assert W.watch(str(root), str(tmp_path / "g.db"), backend="poll", out=lines.append) == 2
-    assert any("not a git repository" in line for line in lines)
+    db = tmp_path / "g.db"
+    calls, evt, th, box = _run_watch(root, db, monkeypatch, backend="poll")
+    try:
+        assert _wait_until(lambda: len(calls) >= 1)
+        (root / "a.py").write_text("x = 2\n", encoding="utf-8")
+        assert _wait_until(lambda: len(calls) >= 2, timeout=3)
+    finally:
+        _join(evt, th)
+    assert box.get("rc") == 0
 
 
 def test_mcp_staleness_note_cache_and_index(tmp_path, monkeypatch):

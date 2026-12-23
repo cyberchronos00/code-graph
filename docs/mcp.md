@@ -93,6 +93,7 @@ A registry entry may set `tools` (written by `cg install --migrate` from that ho
 | `platforms` / `platform_divergence` | build targets, and variants that leave one uncovered |
 | `starters` | starter queries that resolve to nodes in this graph |
 | `stats` | node and edge counts |
+| `status` | whether the graph matches the working tree: indexed git HEAD, dirty files, freshness |
 | `graphs` | registered graphs: name, roots, languages, indexed commit, freshness |
 
 Argument lists match the CLI (`cg <cmd> -h`). `reaches`, `impact`, `downstream`, `path`, `routes` and `search` take `platform` (`windows`, `linux`, `macos`, `ios`, `android`, `web`, `jvm`). Rust and C / C++ specs: [Rust, C and C++ query specs](native.md#query-specs). On a combined graph, `repo:Class.method` selects one repo ([workspace linking](cli.md#workspace)). `index` with no arguments re-indexes every linked repo (two or more) and rebuilds the one combined link; `repo` or `root` narrows it. A root that matches nothing, an unknown repo, or a result with 0 nodes is refused and the current graph stays. `brief` is the edit-ready pack for a task ([CLI reference](cli.md#brief)). `check` is the pre-PR pass/fail gate ([CLI reference](cli.md#check)). `explore` ends with the fine-grained calls to make next ([CLI reference](cli.md#explore)).
@@ -154,11 +155,11 @@ Where the answer is not complete, use normal search and file reading for that pa
 
 ## Staleness
 
-Before answering, the server compares the working tree with the index (paths, mtimes and sizes from `git ls-files`, plus `<db>.refresh.state` when `cg refresh` wrote it). When a small set of files changed and git is not in the middle of a checkout, the server incrementally refreshes those files and answers from the new graph. When a refresh is not safe — git holds `index.lock` or `HEAD.lock`, more than 24 files changed, the graph is a combined `cg link` database, or `CG_NO_AUTO_REFRESH=1` — tool replies add one `index note:` line saying the answer is possibly stale, and the structured content includes `stale: true`. File contents are not hashed for the cheap check. A database built by `cg index` or the `index` tool has no state file, so any listed file newer than the database counts. The result is cached for 5 seconds. `index` and `doctor` skip the check. `CG_NO_STALE_CHECK=1` turns the check off ([Configuration](configuration.md#environment-variables)).
+Before answering, the server compares the working tree with the snapshot stored in the graph DB (`git_head` and the per-file mtime / size / hash table). When a small set of files changed and git is not in the middle of a checkout, the server incrementally refreshes those files and answers from the new graph. When a refresh is not safe — git holds `index.lock` or `HEAD.lock`, more than 24 files changed, the graph is a combined `cg link` database, or `CG_NO_AUTO_REFRESH=1` — tool replies add one `index note:` line saying the answer is possibly stale, and the structured content includes `stale: true`. Outside git the same check uses mtime and content hash. The result is cached for 5 seconds. `index`, `doctor` and `status` skip the auto-refresh. `CG_NO_STALE_CHECK=1` turns the check off ([Configuration](configuration.md#environment-variables)).
 
 Per result: each reply line that names a file changed since the graph's commit (the checkout's HEAD, working tree
 and untracked files) ends with `stale: re-read`; other lines are current. The structured content has a `freshness`
-object (`graph`, `head`, `status` `ok` / `behind` / `unknown`, `changed_files`, `stale_files`). The changed-file set
+object (`graph`, `head`, `status` `ok` / `behind` / `unknown`, `changed_files`, `stale_files`, and when recorded `git_head`, `dirty`, `added`, `deleted`, `untracked`). The `status` tool prints the same freshness summary. The changed-file set
 is one `git diff --name-only` plus one `git ls-files -o`, cached for `CG_STALE_TTL` seconds (default 5); a cached
 call adds a few milliseconds. No marks are added when the graph's commit is unknown, the root is not a git checkout,
 or the graph combines several repositories. `CG_NO_STALE_CHECK=1` turns marks off too. For the PR overlay in MCP

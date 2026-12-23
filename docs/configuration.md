@@ -26,6 +26,7 @@ auth:
 secret:
   extra_patterns: ["verifyStripeSignature"]                 # guard names that check a shared secret / signature
 gates: config/gates.json               # gate scenarios file (cg index --gates)
+auto_refresh: false                    # true: CLI queries refresh a stale graph before answering
 plans:
   dir: docs/plans                      # plans directory (--plans-dir / --plans)
   text_mention_dirs: [src, templates]  # where plan checks look for text mentions of a planned name
@@ -214,6 +215,7 @@ Starter cards are built in this order: `serve --presets FILE` or `viz.presets`; 
 | `CG_NO_HOOKS=1` | git hooks installed by `cg hooks` do nothing for that command ([CLI reference](cli.md#hooks)) |
 | `CG_NO_STALE_CHECK=1` | MCP tool replies skip the staleness `index note:` ([MCP server](mcp.md#staleness)) |
 | `CG_NO_AUTO_REFRESH=1` | MCP answers do not incrementally refresh changed files; a stale graph is marked possibly stale instead |
+| `CG_AUTO_REFRESH=1` | CLI queries incrementally refresh a stale graph before answering (same as `--auto-refresh`) |
 | `CG_USAGE_LOG=PATH` | MCP usage JSONL path (else `<cache root>/usage.jsonl`). [Usage log](mcp.md#usage-log) |
 | `CG_NO_USAGE_LOG=1` | do not append MCP tool calls to the usage log |
 | `CG_CACHE=DIR` | cache root (else `%LOCALAPPDATA%\cg` on Windows, `$XDG_CACHE_HOME/cg`, `~/.cache/cg`). `cg clean` empties it ([clean](cli.md#clean)) |

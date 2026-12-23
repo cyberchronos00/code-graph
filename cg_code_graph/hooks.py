@@ -433,14 +433,17 @@ def _fingerprint_of(root: Path, rels: list[str], db: str | None = None) -> str:
 
 
 def _fingerprint(root: Path, db: str | None = None) -> str | None:
-    """Hash of (path, mtime_ns, size) for every file `git ls-files -c -o --exclude-standard` lists, or
-    None when git fails. Taken before indexing, so an edit made while the index runs changes it; a
-    rename, an add, a delete or an edit changes it too. `db` and its sidecars are left out."""
-    if not _git_ok(root):
-        return None
-    rels = _listed_files(root)
-    if rels is None:
-        return None
+    """Hash of (path, mtime_ns, size) for every listed source file. Git checkouts use
+    `git ls-files -c -o --exclude-standard`; other directories walk the tree. Taken before
+    indexing, so an edit made while the index runs changes it; a rename, an add, a delete or
+    an edit changes it too. `db` and its sidecars are left out."""
+    if _git_ok(root):
+        rels = _listed_files(root)
+        if rels is None:
+            return None
+        return _fingerprint_of(root, rels, db)
+    from .freshness import list_relevant_files
+    rels = list_relevant_files(root, db)
     return _fingerprint_of(root, rels, db)
 
 
@@ -470,11 +473,13 @@ def staleness(root: str | Path, db: str) -> bool | None:
     except OSError:
         return None
     rootp = Path(root)
-    if not _git_ok(rootp):
-        return None
-    rels = _listed_files(rootp)
-    if rels is None:
-        return None
+    if _git_ok(rootp):
+        rels = _listed_files(rootp)
+        if rels is None:
+            return None
+    else:
+        from .freshness import list_relevant_files
+        rels = list_relevant_files(rootp, str(db_path))
     db_abs = str(db_path.resolve())
     state_path = Path(db_abs + ".refresh.state")
     saved = None
@@ -672,7 +677,14 @@ def _refresh_once(root: Path, db: str, name: str | None, quiet: bool, out,
                 except ValueError:
                     snapshot = None
                     break
-        if db_exists and same_tree and _state_matches(db, snapshot):
+        native_fresh = False
+        if db_exists and same_tree:
+            try:
+                from .freshness import inspect as inspect_fresh
+                native_fresh = inspect_fresh(db, str(index_root)).get("status") == "fresh"
+            except Exception:  # noqa: BLE001
+                native_fresh = False
+        if db_exists and same_tree and (_state_matches(db, snapshot) or native_fresh):
             _log(db, [f"start {stamp}", f"end {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())}",
                       "status up to date"])
             if not quiet:
