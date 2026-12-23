@@ -79,6 +79,8 @@ IMAGES = [("postgis", "postgres"), ("postgres", "postgres"), ("pgvector", "postg
 KAFKA_IMAGES = {"kafka", "cp-kafka", "cp-server", "redpanda"}
 LLM_KEYS = {"openai": ("OPENAI_API_KEY",), "azure-openai": ("AZURE_OPENAI_API_KEY", "AZURE_OPENAI_KEY"),
             "anthropic": ("ANTHROPIC_API_KEY",), "ollama": (), "openai-agents": ("OPENAI_API_KEY",)}
+LLM_CONFIG = {"openai": ("OPENAI_BASE_URL", "OPENAI_API_BASE"), "azure-openai": ("AZURE_OPENAI_ENDPOINT",),
+              "anthropic": ("ANTHROPIC_BASE_URL",), "ollama": ("OLLAMA_HOST",), "openai-agents": ("OPENAI_BASE_URL",)}
 LOOPBACK = {"localhost", "127.0.0.1", "0.0.0.0", "::1", "host.docker.internal", ""}
 # compose services listed by `cg external` even when no client URL resolves to them (#158)
 COMPOSE_ONLY = {"kafka", "amqp", "nats", "redis", "mqtt"}
@@ -1058,6 +1060,43 @@ def attach(builder, root: Path) -> dict:
             st["connects"] += 1
             cred(nid, [k for k in LLM_KEYS.get(prov, ()) if k in envs])
             used_keys.update(k for k in LLM_KEYS.get(prov, ()) if k in envs)
+            for k in LLM_CONFIG.get(prov, ()):
+                if k in envs or k in ex:
+                    eid = f"env:{k}"
+                    if eid not in builder.nodes:
+                        builder.add_node("env", k, k, attrs={"source": "llm"})
+                    builder.add_edge(nid, eid, "CONFIGURED_BY", None, None, "resolved")
+                    used_keys.add(k)
+    # agents name a model: USES_MODEL -> the provider's external:llm node (#113)
+    agents = [n for n in builder.nodes.values() if n.kind == "agent" and not (n.attrs or {}).get("test")]
+    llm_nodes = {n.id: n for n in builder.nodes.values() if n.kind == "external" and n.id.startswith("external:llm:")}
+    for ag in agents:
+        model = (ag.attrs or {}).get("model")
+        fw = (ag.attrs or {}).get("framework") or ""
+        prov = None
+        if isinstance(model, str):
+            low = model.lower()
+            if low.startswith(("gpt", "o1", "o3", "o4")):
+                prov = "openai"
+            elif "claude" in low:
+                prov = "anthropic"
+            elif "llama" in low or "mistral" in low:
+                prov = "ollama"
+        if prov is None and fw in ("openai", "openai-agents"):
+            prov = "openai"
+        if prov is None and fw == "anthropic":
+            prov = "anthropic"
+        nid = f"external:llm:{prov}" if prov else None
+        if nid and nid not in llm_nodes:
+            nid = node("llm", prov, {"provider": prov, "address_source": "provider"}, "resolved")
+            llm_nodes[nid] = builder.nodes[nid]
+        if nid:
+            builder.add_edge(ag.id, nid, "USES_MODEL", ag.file, ag.line, "resolved",
+                             model=model, via=fw or "agent")
+            if model:
+                models = builder.nodes[nid].attrs.setdefault("models", [])
+                if model not in models:
+                    models.append(model)
 
     # ---- env keys read by code, grouped by prefix
     groups: dict = {}

@@ -943,7 +943,7 @@ function routeCallInfo(node) {
   return { label: `${base.getText().replace(/\s+/g, ' ').slice(0, 40)}.${c.name.text}(${pathText})` }
 }
 // MCP registrations with an inline handler (files importing @modelcontextprotocol/sdk): label `server.registerTool('echo')`
-const MCP_REG_METHODS = new Set(['registerTool', 'tool', 'registerPrompt', 'prompt', 'registerResource', 'resource'])
+const MCP_REG_METHODS = new Set(['registerTool', 'tool', 'registerPrompt', 'prompt', 'registerResource', 'resource', 'setRequestHandler'])
 const mcpFiles = new Map()
 // tRPC procedures (#33): `name: publicProcedure.input(..).query(({ ctx }) => ..)` (also `.mutation` / `.subscription`,
 // `t.procedure`): the inline resolver becomes a function node `<router var>.<path>.name`
@@ -983,6 +983,20 @@ function mcpRegInfo(node, sf) {
   const a0 = unwrap(node.arguments[0])
   const lab = a0 && ts.isStringLiteralLike(a0) ? `'${a0.text}'` : (a0 ? a0.getText().replace(/\s+/g, ' ').slice(0, 40) : '')
   return { label: `${unwrap(c.expression).getText().replace(/\s+/g, ' ').slice(0, 40)}.${c.name.text}(${lab})` }
+}
+function vercelToolInfo(node, sf) {
+  if (!ts.isCallExpression(node) || !node.arguments.length) return null
+  const c = unwrap(node.expression)
+  const last = ts.isIdentifier(c) ? c.text : (ts.isPropertyAccessExpression(c) ? c.name.text : '')
+  if (last !== 'tool') return null
+  if (!sf.text.includes("from 'ai'") && !sf.text.includes('from "ai"') && !sf.text.includes("from 'ai/")) return null
+  const cfg = unwrap(node.arguments[0])
+  if (!cfg || !ts.isObjectLiteralExpression(cfg)) return null
+  const ex = cfg.properties.find(x => (ts.isPropertyAssignment(x) || ts.isMethodDeclaration(x)) && x.name && x.name.getText() === 'execute')
+  if (!ex) return null
+  const fn = ts.isPropertyAssignment(ex) ? unwrap(ex.initializer) : ex
+  if (!isFn(fn) && !ts.isMethodDeclaration(fn)) return null
+  return { fn, label: `tool(${(fn.name && fn.name.text) || 'execute'})` }
 }
 // Electron IPC / context bridge registrations whose inline handlers become function nodes:
 //   ipcMain.handle('ch', fn) / handleOnce / on / once, ipcRenderer.on('ch', fn) / once  -> label `ipcMain.handle('ch')`
@@ -1764,6 +1778,18 @@ for (const sf of sourceFiles) {
           ts.forEachChild(node, c => { if (!handled.has(c) && !handled.has(unwrap(c))) visit(c, qual, parentId) })
           return
         }
+      }
+      const vt = vercelToolInfo(node, sf)
+      if (vt) {                     // Vercel AI SDK tool({ execute: async (...) => .. }): the execute body is a node
+        const f = vt.fn
+        const q = qual ? `${qual}.${vt.label}` : vt.label
+        const id = mkId('function', `${r}#${q}`)
+        nodes.push({ id, kind: 'function', name: q, file: r, line: lineOf(f, sf), end_line: sf.getLineAndCharacterOfPosition(f.end).line + 1,
+          doc: null, parent: parentId, attrs: { inline_handler: true } })
+        declId.set(f, id)
+        ts.forEachChild(f, c => visit(c, q, id))
+        ts.forEachChild(node, c => { if (c !== f && unwrap(c) !== f) visit(c, qual, parentId) })
+        return
       }
       const mc = mcpRegInfo(node, sf)
       if (mc) {                     // MCP server.registerTool('name', cfg, async (args) => ..): the inline handler is a node

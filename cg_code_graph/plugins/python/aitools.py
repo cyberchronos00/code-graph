@@ -6,9 +6,11 @@ llama_index); other code is untouched.
   endpoint:mcp_tool:<server>/<name>, mcp_resource:<server>/<uri>, mcp_prompt:<server>/<name>
       receive  FastMCP / MCPServer `@mcp.tool()` / `@mcp.resource("notes://{id}")` / `@mcp.prompt()`, `mcp.tool()(fn)`,
                `add_tool(fn)` and local decorators that register their argument (the registrations refs.py records);
-               low-level `@server.call_tool()` handlers branching on `if name == "x"` (resolved)
-      send     clients: `session.call_tool("x")`, `read_resource("uri")`, `get_prompt("x")` -> `*/<name>` (any server;
-               MATCHES_ENDPOINT pairs it with every server tool of that name)
+               low-level `@server.call_tool()` / `@server.get_prompt()` handlers branching on `if name == "x"`
+               (resolved); one `Tool(name=)` / `Prompt(name=)` and no branch maps that primitive to the handler
+      send     clients: `session.call_tool("x")`, `read_resource("uri")`, `get_prompt("x")`. A stdio command
+               (`python -m pkg.server`) or URL that names the server sends `<server>/<name>`; otherwise `*/<name>`
+               (MATCHES_ENDPOINT pairs it with every server tool of that name)
   endpoint:llm_tool:<name>
       receive  LangChain `@tool` / `@tool("name")`, `StructuredTool.from_function` / `Tool(name=, func=)`, BaseTool
                subclasses (`name` class attribute -> `_run` / `_arun`), Agents SDK `@function_tool` (name_override),
@@ -38,7 +40,7 @@ LIBS = ("mcp", "fastmcp", "openai", "agents", "anthropic", "langchain", "langcha
         "langchain_openai", "langchain_anthropic", "langgraph", "llama_index", "langchain_mcp_adapters")
 MCP_SERVERS = ("FastMCP", "MCPServer", "Server")
 TOOL_DECOS = {"tool": None, "function_tool": "openai-agents", "beta_tool": "anthropic", "beta_async_tool": "anthropic"}
-TOOL_CTORS = {"from_function", "from_defaults", "Tool", "StructuredTool", "FunctionTool"}
+TOOL_CTORS = {"from_function", "from_defaults", "Tool", "StructuredTool", "FunctionTool", "QueryEngineTool"}
 OFFER_CALLS = {"Agent", "bind_tools", "create_react_agent", "create_agent", "AgentExecutor", "ToolNode", "create_tool_calling_agent",
                "create_openai_tools_agent", "ReActAgent", "FunctionAgent", "OpenAIAgent", "AgentWorkflow"}
 AGENT_CTORS = {"Agent", "create_react_agent", "create_agent", "AgentExecutor", "ReActAgent", "FunctionAgent", "OpenAIAgent"}
@@ -195,6 +197,35 @@ def index(prog, b, walk_body, Ctx) -> dict:
                                                   "schema_source": "decorator", "nested_in": f.name, "handler_name": fn.name})
                 st["mcp"][de.attr] += bool(ok)
                 nested_owners.add(f.id)
+    # non-MCP tools declared inside a function (#113): the nested def has no node, so the enclosing function
+    # receives a namespaced endpoint (`<module>.<enclosing>/<name>`) and offers in the same body resolve locally
+    nested_llm: dict = {}            # (FuncInfo.id, local name) -> endpoint id
+    for f in prog.funcs.values():
+        if f.id not in b.nodes or f.module.name not in ai_mods:
+            continue
+        for sub in ast.walk(f.node):
+            if sub is f.node or not isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)) or not sub.decorator_list:
+                continue
+            for d in sub.decorator_list:
+                de = d.func if isinstance(d, ast.Call) else d
+                last, head = _last(de), _head(f.module, de)
+                if last not in TOOL_DECOS or head not in LIBS or head in ("mcp", "fastmcp"):
+                    continue
+                fw = TOOL_DECOS[last] or _framework(head)
+                nm = None
+                if isinstance(d, ast.Call):
+                    nm = (_s(d.args[0]) if d.args else None) or _s(_kw(d, "name_override", "name", "name_or_callable"))
+                nm = nm or sub.name
+                key = f"{f.module.name}.{f.name}/{nm}"
+                nid = protocol_receive(b, "llm_tool", key, f.id, f.file, d.lineno, EXACT, framework=fw,
+                                       node_attrs={"framework": fw, "declared_in": f.file, "schema_source": "decorator",
+                                                   "nested_in": f.name, "handler_name": sub.name, "toolset": f"{f.module.name}.{f.name}",
+                                                   "description": _first_line(ast.get_docstring(sub)), "params": _params(sub)})
+                if nid:
+                    nested_llm[(f.id, sub.name)] = nid
+                    nested_llm[(f.id, nm)] = nid
+                    st["llm_tools"] += 1
+                    nested_owners.add(f.id)
     # ---- 1. MCP server registrations (refs.py) -> endpoints
     for n in regd:
         f = fn_by_id.get(n.id)
@@ -297,10 +328,14 @@ def index(prog, b, walk_body, Ctx) -> dict:
             if isinstance(sub, (ast.Assign, ast.AnnAssign)) and isinstance(sub.value, ast.Call):
                 c = sub.value
                 if _last(c.func) in TOOL_CTORS and _head(m, c.func) in LIBS and _head(m, c.func) not in ("mcp", "fastmcp"):
-                    fnx = _kw(c, "func", "fn", "coroutine", "async_fn") or (c.args[0] if c.args and _last(c.func) in ("from_function", "from_defaults") else None)
+                    fnx = _kw(c, "func", "fn", "coroutine", "async_fn", "query_engine") or (c.args[0] if c.args and _last(c.func) in ("from_function", "from_defaults") else None)
                     t = prog.infer(fnx, ctx) if fnx is not None else None
                     h = t[1] if t and t[0] in ("func", "bound") else None
                     nm = _s(_kw(c, "name")) or (h.name if h else None)
+                    if not nm:
+                        md = _kw(c, "metadata")
+                        if isinstance(md, ast.Call):
+                            nm = _s(_kw(md, "name")) or (_s(md.args[0]) if md.args else None)
                     if not nm:
                         continue
                     nid = recv("llm_tool", nm, h or (f.id if f else m.id), m.file, c.lineno, EXACT if h else RESOLVED,
@@ -364,22 +399,28 @@ def index(prog, b, walk_body, Ctx) -> dict:
                 if ids:
                     registries[(m.name, name)] = ids
 
-    def nested_call_tool(f):
-        """`@server.call_tool()` on a def nested in f (`async def serve(): server = Server(...)`, #76): server var."""
+    def nested_handler(f, attr):
+        """`@server.<attr>()` on a def nested in f (`async def serve(): server = Server(...)`, #76): server var."""
         for sub in walk_body(f.node):
             if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for d in sub.decorator_list:
                     de = d.func if isinstance(d, ast.Call) else d
-                    if _last(de) == "call_tool" and isinstance(de, ast.Attribute) and isinstance(de.value, ast.Name):
+                    if _last(de) == attr and isinstance(de, ast.Attribute) and isinstance(de.value, ast.Name):
                         return de.value.id
         return None
+
+    def nested_call_tool(f):
+        return nested_handler(f, "call_tool")
+
+    def nested_get_prompt(f):
+        return nested_handler(f, "get_prompt")
 
     def loop_like(f):
         for d in f.decorators:
             de = d.func if isinstance(d, ast.Call) else d
-            if _last(de) == "call_tool":
+            if _last(de) in ("call_tool", "get_prompt", "list_prompts", "list_tools"):
                 return "mcp"
-        if f.id in local_servers and nested_call_tool(f):
+        if f.id in local_servers and (nested_call_tool(f) or nested_get_prompt(f)):
             return "mcp"
         for sub in walk_body(f.node):
             if isinstance(sub, ast.Attribute) and sub.attr in LOOP_MARKS:
@@ -412,12 +453,23 @@ def index(prog, b, walk_body, Ctx) -> dict:
     def lowlevel_server(f):
         for d in f.decorators:
             de = d.func if isinstance(d, ast.Call) else d
-            if _last(de) == "call_tool" and isinstance(de, ast.Attribute) and isinstance(de.value, ast.Name):
+            if _last(de) in ("call_tool", "get_prompt") and isinstance(de, ast.Attribute) and isinstance(de.value, ast.Name):
                 return server_of(f.module, de.value.id) or f.module.name
-        var = nested_call_tool(f)
+        var = nested_call_tool(f) or nested_get_prompt(f)
         if var:
             return local_servers.get(f.id, {}).get(var) or server_of(f.module, var) or f.module.name
         return None
+
+    def lowlevel_protocol(f):
+        for d in f.decorators:
+            de = d.func if isinstance(d, ast.Call) else d
+            if _last(de) == "get_prompt":
+                return "mcp_prompt"
+            if _last(de) == "call_tool":
+                return "mcp_tool"
+        if nested_get_prompt(f) and not nested_call_tool(f):
+            return "mcp_prompt"
+        return "mcp_tool"
 
     def list_tool_names(f):
         """The distinct `Tool(name=<literal>)` names in the `@<server>.list_tools()` functions next to f (the module's,
@@ -440,6 +492,26 @@ def index(prog, b, walk_body, Ctx) -> dict:
                         out.setdefault(nm, c.lineno)
         return list(out.items())
 
+    def list_prompt_names(f):
+        """The distinct `Prompt(name=<literal>)` names in `@<server>.list_prompts()` next to f."""
+        def listers():
+            for g in prog.funcs.values():
+                if g.module is f.module and any(_last(d.func if isinstance(d, ast.Call) else d) == "list_prompts"
+                                                for d in g.decorators):
+                    yield g.node
+            for sub in walk_body(f.node):
+                if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+                        _last(d.func if isinstance(d, ast.Call) else d) == "list_prompts" for d in sub.decorator_list):
+                    yield sub
+        out = {}
+        for node in listers():
+            for c in ast.walk(node):
+                if isinstance(c, ast.Call) and _last(c.func) == "Prompt":
+                    nm = next((lit_of(f.module, k.value) for k in c.keywords if k.arg == "name"), None)
+                    if nm:
+                        out.setdefault(nm, c.lineno)
+        return list(out.items())
+
     for f in list(prog.funcs.values()):
         if f.module.name not in ai_mods:
             continue
@@ -448,6 +520,7 @@ def index(prog, b, walk_body, Ctx) -> dict:
             continue
         ctx = Ctx(f.module, f, f.cls)
         srv = lowlevel_server(f) if kind == "mcp" else None
+        mcp_proto = lowlevel_protocol(f) if kind == "mcp" else None
         branches = []
         for sub in walk_body(f.node):
             if isinstance(sub, ast.If) and isinstance(sub.test, ast.Compare) and len(sub.test.ops) == 1 \
@@ -468,11 +541,11 @@ def index(prog, b, walk_body, Ctx) -> dict:
             elif isinstance(sub, ast.Call) and _last(sub.func) == "eval":
                 _dynamic(b, f, sub, st)
         if srv and not branches:
-            # a low-level server with one tool and no branching on the name (mcp-server-fetch, #102): the one
-            # `Tool(name=..)` its `@server.list_tools()` returns names the whole handler
-            names = list_tool_names(f)
+            # a low-level server with one tool / prompt and no branching on the name (mcp-server-fetch, #102 / #113):
+            # the one `Tool(name=..)` / `Prompt(name=..)` its list_* returns names the whole handler
+            names = list_prompt_names(f) if mcp_proto == "mcp_prompt" else list_tool_names(f)
             if len(names) == 1:
-                branches.append((names[0][0], [], names[0][1], "single tool"))
+                branches.append((names[0][0], [], names[0][1], "single tool" if mcp_proto != "mcp_prompt" else "single prompt"))
         for lit, body, line, how in branches:
             h = None
             for s in body:
@@ -487,9 +560,10 @@ def index(prog, b, walk_body, Ctx) -> dict:
                 if h:
                     break
             if srv:
-                recv("mcp_tool", f"{srv}/{lit}", h or f, f.file, line, RESOLVED, "mcp", server=srv, via=f"{how} name",
+                proto = mcp_proto or "mcp_tool"
+                recv(proto, f"{srv}/{lit}", h or f, f.file, line, RESOLVED, "mcp", server=srv, via=f"{how} name",
                      schema_source="low-level server", toolset=srv)
-                st["mcp"]["tool"] += 1
+                st["mcp"]["prompt" if proto == "mcp_prompt" else "tool"] += 1
             else:
                 nid = recv("llm_tool", lit, h or f, f.file, line, RESOLVED, "custom", via=f"{how} name",
                            schema_source="agent loop")
@@ -540,6 +614,13 @@ def index(prog, b, walk_body, Ctx) -> dict:
         t = prog.infer(e, ctx)
         if t and t[0] in ("func", "bound") and t[1].id in tool_of_func:
             return [tool_of_func[t[1].id]]
+        if isinstance(e, ast.Name) and ctx.func is not None:
+            nid = nested_llm.get((ctx.func.id, e.id))
+            if nid:
+                return [nid]
+            as_tools = getattr(b, "as_tool_endpoints", {})
+            if (ctx.mod.name, e.id) in as_tools:
+                return [as_tools[(ctx.mod.name, e.id)]]
         if isinstance(e, ast.Name):
             r = prog.resolve_name(ctx.mod, e.id)
             if ctx.func is not None and e.id in prog.local_vars(ctx):
@@ -593,8 +674,10 @@ def index(prog, b, walk_body, Ctx) -> dict:
             if last in CLIENT_CALLS and head is None and m.name in ai_mods:
                 nm = (_s(sub.args[0]) if sub.args else None) or _s(_kw(sub, "name", "uri"))
                 if nm and f is not None:
-                    protocol_send(b, CLIENT_CALLS[last], f"*/{nm}", f.id, m.file, sub.lineno, EXACT, test=test, role="invoke",
-                                  framework="mcp")
+                    srv = _client_server(m, f, servers, server_of, prog)
+                    protocol_send(b, CLIENT_CALLS[last], f"{srv}/{nm}" if srv else f"*/{nm}", f.id, m.file, sub.lineno,
+                                  EXACT if srv else EXACT, test=test, role="invoke",
+                                  framework="mcp", server=srv)
                     st["mcp"]["client_calls"] += 1
                 continue
             if last in OFFER_CALLS and (head in LIBS or (last == "bind_tools")):
@@ -648,7 +731,53 @@ def index(prog, b, walk_body, Ctx) -> dict:
                 protocol_send(b, "llm_tool", nm, m.id, m.file, line, EXACT, test=_is_test(m.file), role="offer", framework=fw,
                               schema_source="schema literal", node_attrs={"framework": fw})
                 st["offers"] += 1
+    from .ai_part3 import apply as ai_part3
+    ai_part3(prog, b, walk_body, Ctx, servers=servers, server_of=server_of, tool_of_func=tool_of_func,
+             agent_vars=agent_vars, recv=recv, st=st)
     return {k: v for k, v in st.items() if v} if any(st["mcp"].values()) or any(v for k, v in st.items() if k != "mcp") else {}
+
+
+def _client_server(m, f, servers, server_of, prog):
+    """Server name a client in f talks to, from a stdio command (`python -m pkg.server`) or a URL, when unique."""
+    mods = []
+    urls = []
+    for sub in ast.walk(f.node):
+        if not isinstance(sub, ast.Call):
+            continue
+        last = _last(sub.func)
+        if last in ("StdioServerParameters", "stdio_client"):
+            args = _kw(sub, "args")
+            cmd = _s(_kw(sub, "command")) or (_s(sub.args[0]) if sub.args else None)
+            elts = args.elts if isinstance(args, (ast.List, ast.Tuple)) else []
+            texts = [_s(x) for x in elts]
+            if "-m" in texts:
+                i = texts.index("-m")
+                if i + 1 < len(texts) and texts[i + 1]:
+                    mods.append(texts[i + 1])
+            for t in texts:
+                if t and (t.endswith(".py") or "." in t):
+                    mods.append(t[:-3].replace("/", ".") if t.endswith(".py") else t)
+            if cmd and cmd.endswith(".py"):
+                mods.append(cmd[:-3].replace("/", "."))
+        if last in ("sse_client", "streamablehttp_client", "websocket_client", "Client"):
+            u = _s(sub.args[0]) if sub.args else _s(_kw(sub, "url"))
+            if u:
+                urls.append(u)
+    names = set()
+    for mod in mods:
+        for (mn, _var), sn in servers.items():
+            if mn == mod or mn.endswith("." + mod) or mod.endswith(mn):
+                names.add(sn)
+        # FastMCP("orders") lives in that module: the module name itself if no FastMCP name was recorded
+        if not names:
+            for (mn, _var), sn in servers.items():
+                if mn.split(".")[-1] == mod.split(".")[-1]:
+                    names.add(sn)
+    for u in urls:
+        for (_mn, _var), sn in servers.items():
+            if sn and sn in u:
+                names.add(sn)
+    return next(iter(names)) if len(names) == 1 else None
 
 
 def _dyn_name(e) -> bool:

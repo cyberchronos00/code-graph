@@ -514,6 +514,7 @@ def _main(argv=None):
     p.add_argument("--framework", help="mcp, openai, anthropic, langchain, openai-agents, llamaindex, custom")
     p.add_argument("--agent", help="only tools this agent offers (name or glob)")
     p.add_argument("--unmatched", action="store_true", help="only tools with a check (no_receiver, no_sender, name_collision)")
+    p.add_argument("--graph", action="store_true", help="print LangGraph StateGraph nodes and edges")
     p.add_argument("--max-items", type=int, default=60)
     p = sub.add_parser("tests", help="tests covering a symbol / route / table: direct (test code calls it) and transitive (through app code)")
     p.add_argument("spec", help="Class.method or Class::method (either separator, any language), Class, route:VERB /uri, `VERB /path`, /path, table.column ...")
@@ -1170,7 +1171,7 @@ def _main(argv=None):
     if a.cmd == "tools":
         from .aitools import render_tools, tools
         res = tools(st, a.pattern, framework=a.framework, unmatched=a.unmatched, agent=a.agent,
-                    max_items=max(a.max_items, 200) if a.json else a.max_items)
+                    max_items=max(a.max_items, 200) if a.json else a.max_items, graph=a.graph)
         print(json.dumps(res, indent=1, default=str) if a.json else render_tools(res, max_items=a.max_items))
         return
     if a.cmd == "protocols":

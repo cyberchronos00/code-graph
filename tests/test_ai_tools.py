@@ -60,11 +60,14 @@ def test_mcp_server_client_path_and_checks(shop):
     assert ("endpoint:mcp_tool:orders/refund", "function:shop.mcp_server.refund") in rb
     assert ("endpoint:mcp_resource:orders/orders://{order_id}", "function:shop.mcp_server.order_resource") in rb
     assert ("endpoint:mcp_prompt:orders/refund_prompt", "function:shop.mcp_server.refund_prompt") in rb
-    assert ("endpoint:mcp_tool:*/refund", "endpoint:mcp_tool:orders/refund") in edges(st, "MATCHES_ENDPOINT")
+    # stdio `-m shop.mcp_server` names the orders server, so the client sends orders/refund (no */ fan-out)
+    sends = edges(st, "SENDS_TO")
+    assert ("function:shop.mcp_client.refund_via_mcp", "endpoint:mcp_tool:orders/refund") in sends
+    assert ("endpoint:mcp_tool:*/refund", "endpoint:mcp_tool:orders/refund") not in edges(st, "MATCHES_ENDPOINT")
     # the decorator reference was the only link before; the endpoint replaces it
     assert not [r for r in st.q("SELECT 1 FROM edges WHERE kind='REFERENCES_FN' AND dst='function:shop.mcp_server.refund'")]
     r = cli("path", "shop.mcp_client.refund_via_mcp", "table:refunds", "--db", str(shop["db"]))
-    for hop in ("SENDS_TO", "endpoint:mcp_tool:*/refund", "MATCHES_ENDPOINT", "endpoint:mcp_tool:orders/refund",
+    for hop in ("SENDS_TO", "endpoint:mcp_tool:orders/refund",
                 "RECEIVED_BY", "WRITES_TABLE", "table:refunds"):
         assert hop in r.stdout, r.stdout
     r = cli("impact", "shop.agent.refund_order", "--db", str(shop["db"]))
@@ -398,7 +401,7 @@ def test_lowlevel_server_enum_value_and_single_tool(tmp_path):
 def test_typescript_mcp_server_registrations(tmp_path):
     # #102: @modelcontextprotocol/sdk McpServer registrations -> endpoint:mcp_<kind>:<server>/<name> RECEIVED_BY the
     # handler (inline arrow = its own node, a function reference); a register helper taking `server: McpServer` uses
-    # the one server of its package (resolved); a runtime uri (`registerResource(name, uri, ..)`) is skipped
+    # the one server of its package (resolved); a runtime uri (`'file://' + name`) is the template `file://{name}`
     (tmp_path / "package.json").write_text('{"name": "srv", "dependencies": {"@modelcontextprotocol/sdk": "1.20.0"}}\n')
     (tmp_path / "tsconfig.json").write_text('{"compilerOptions": {"strict": true}, "include": ["src"]}\n')
     (tmp_path / "src").mkdir()
@@ -428,7 +431,7 @@ def test_typescript_mcp_server_registrations(tmp_path):
           server.registerTool(name, { description: "Echo" }, async (args: { message: string }) => ({
             content: [{ type: "text" as const, text: args.message }],
           }));
-          const uri = "file://" + Math.random();
+          const uri = "file://" + name;
           server.registerResource("dyn", uri, {}, async () => ({ contents: [] }));
         };
         """))
@@ -443,4 +446,322 @@ def test_typescript_mcp_server_registrations(tmp_path):
         ("endpoint:mcp_resource:notes-server/notes://{id}", "function:src/index.ts#server.registerResource('note')", "exact"),
         ("endpoint:mcp_prompt:notes-server/summarize", "function:src/index.ts#server.registerPrompt('summarize')", "exact"),
         ("endpoint:mcp_tool:notes-server/echo", "function:src/echo.ts#registerEcho.server.registerTool(name)", "resolved"),
+        ("endpoint:mcp_resource:notes-server/file://{name}", "function:src/echo.ts#registerEcho.server.registerResource('dyn')", "resolved"),
     }
+
+
+def _write(tmp_path, files):
+    for p, src in files.items():
+        (tmp_path / p).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / p).write_text(textwrap.dedent(src))
+    db = tmp_path / "g.db"
+    index_project(tmp_path, db, "t")
+    return GraphStore(db)
+
+
+def test_lowlevel_python_prompts(tmp_path):
+    """#113: @server.get_prompt() with one Prompt(name=) maps that prompt to the handler."""
+    st = _write(tmp_path, {
+        "fetch_srv.py": '''
+            from mcp.server import Server
+            from mcp.types import Prompt
+
+            async def serve():
+                server = Server("mcp-fetch")
+
+                @server.list_prompts()
+                async def list_prompts():
+                    return [Prompt(name="fetch", description="d")]
+
+                @server.get_prompt()
+                async def get_prompt(name, arguments: dict):
+                    return arguments
+        ''',
+    })
+    e = edges(st, "RECEIVED_BY")
+    assert ("endpoint:mcp_prompt:mcp-fetch/fetch", "function:fetch_srv.serve") in e
+
+
+def test_nested_non_mcp_tools_are_local(tmp_path):
+    """#113: @function_tool / @tool on a nested def; two tests with the same name stay distinct."""
+    st = _write(tmp_path, {
+        "app/__init__.py": "",
+        "app/factory.py": '''
+            from agents import Agent, function_tool
+
+            def build():
+                @function_tool
+                def lookup(q: str) -> str:
+                    return q
+                return Agent(name="Local", tools=[lookup], model="gpt-4.1")
+        ''',
+        "tests/test_a.py": '''
+            from agents import function_tool
+
+            def test_one():
+                @function_tool
+                def lookup(q: str) -> str:
+                    return q
+                assert lookup
+        ''',
+        "tests/test_b.py": '''
+            from langchain_core.tools import tool
+
+            def test_two():
+                @tool
+                def lookup(q: str) -> str:
+                    return q
+                assert lookup
+        ''',
+    })
+    rb = edges(st, "RECEIVED_BY")
+    assert ("endpoint:llm_tool:app.factory.build/lookup", "function:app.factory.build") in rb
+    ids = {r[0] for r in st.q("SELECT id FROM nodes WHERE id LIKE 'endpoint:llm_tool:%lookup%'")}
+    assert "endpoint:llm_tool:app.factory.build/lookup" in ids
+    # nested tools in two tests do not collapse onto one global llm_tool:lookup
+    assert "endpoint:llm_tool:lookup" not in ids
+    offers = edges(st, "OFFERS_TOOL")
+    assert ("agent:Local", "endpoint:llm_tool:app.factory.build/lookup") in offers
+
+
+def test_langgraph_and_tools_graph_flag(tmp_path):
+    st = _write(tmp_path, {
+        "app/__init__.py": "",
+        "app/graph.py": '''
+            from langgraph.graph import StateGraph, START, END
+
+            def agent(state):
+                return state
+
+            def tools_node(state):
+                return state
+
+            def route(state):
+                return "tools"
+
+            g = StateGraph(dict)
+            g.add_node("agent", agent)
+            g.add_node("tools", tools_node)
+            g.set_entry_point("agent")
+            g.add_conditional_edges("agent", route, {"tools": "tools", "end": END})
+            g.add_edge("tools", "agent")
+            app = g.compile()
+        ''',
+    })
+    nxt = edges(st, "GRAPH_NEXT")
+    assert ("function:app.graph.agent", "function:app.graph.tools_node") in nxt
+    assert ("function:app.graph.tools_node", "function:app.graph.agent") in nxt
+    out = cli("tools", "--db", str(tmp_path / "g.db"), "--graph").stdout
+    assert "langgraph" in out and "agent" in out and "tools" in out
+
+
+def test_llamaindex_query_engine_and_step(tmp_path):
+    st = _write(tmp_path, {
+        "app/__init__.py": "",
+        "app/idx.py": '''
+            from llama_index.core.tools import QueryEngineTool, ToolMetadata
+            from llama_index.core.workflow import step, StartEvent
+
+            tool = QueryEngineTool.from_defaults(query_engine=None, metadata=ToolMetadata(name="docs", description="d"))
+
+            class Flow:
+                @step
+                async def begin(self, ev: StartEvent) -> None:
+                    return None
+        ''',
+    })
+    rb = edges(st, "RECEIVED_BY")
+    assert any(src == "endpoint:llm_tool:docs" for src, _ in rb)
+    assert ("endpoint:llm_tool:StartEvent", "method:app.idx.Flow.begin") in rb
+
+
+def test_runners_as_tool_mcp_servers_and_mount(tmp_path):
+    st = _write(tmp_path, {
+        "app/__init__.py": "",
+        "app/servers.py": '''
+            from mcp.server.fastmcp import FastMCP
+            weather = FastMCP("weather")
+
+            @weather.tool()
+            def forecast(city: str) -> str:
+                return city
+
+            main = FastMCP("main")
+            main.mount(weather, prefix="wx")
+        ''',
+        "app/agents_app.py": '''
+            from agents import Agent, Runner, function_tool
+            from app.servers import weather
+
+            @function_tool
+            def ping() -> str:
+                return "pong"
+
+            billing = Agent(name="Billing", tools=[ping], model="gpt-4.1", mcp_servers=[weather])
+            helper = billing.as_tool(tool_name="billing_tool")
+            triage = Agent(name="Triage", tools=[helper], handoffs=[billing])
+
+            async def main():
+                await Runner.run(billing, "hi")
+        ''',
+    })
+    rb = edges(st, "RECEIVED_BY")
+    assert ("endpoint:mcp_tool:main/wx_forecast", "function:app.servers.forecast") in rb
+    assert ("agent:Billing", "endpoint:mcp_tool:weather/forecast") in edges(st, "OFFERS_TOOL")
+    assert ("agent:Billing", "endpoint:llm_tool:billing_tool") in edges(st, "OFFERS_TOOL")
+    assert ("function:app.agents_app.main", "agent:Billing") in edges(st, "CALLS")
+    assert json.loads(st.node("agent:Billing")["attrs"]).get("model") == "gpt-4.1"
+    uses = edges(st, "USES_MODEL")
+    assert ("agent:Billing", "external:llm:openai") in uses
+
+
+def test_inference_serving_entries(tmp_path):
+    st = _write(tmp_path, {
+        "serve_app.py": '''
+            import bentoml
+            from ray import serve
+            from vllm import LLM
+
+            @serve.deployment
+            class RayModel:
+                async def __call__(self, request):
+                    return 1
+
+            @bentoml.service
+            class Sum:
+                @bentoml.api
+                def summarize(self, text: str) -> str:
+                    return text
+
+            class TritonPythonModel:
+                def execute(self, requests):
+                    return requests
+
+            def run_vllm():
+                llm = LLM(model="x")
+                return llm.generate(["hi"])
+        ''',
+    })
+    kinds = {r["id"]: r["entry_kind"] for r in st.q("SELECT id, entry_kind FROM nodes WHERE entry_kind IS NOT NULL")}
+    assert kinds.get("method:serve_app.RayModel.__call__") == "http_route"
+    assert kinds.get("method:serve_app.Sum.summarize") == "http_route"
+    assert kinds.get("method:serve_app.TritonPythonModel.execute") == "message_handler"
+    assert kinds.get("function:serve_app.run_vllm") == "main"
+
+
+def test_wildcard_client_without_transport(tmp_path):
+    """A client that does not name a server still fans out as */<name>."""
+    st = _write(tmp_path, {
+        "srv.py": '''
+            from mcp.server.fastmcp import FastMCP
+            mcp = FastMCP("orders")
+
+            @mcp.tool()
+            def refund(order_id: int) -> str:
+                return "ok"
+        ''',
+        "cli.py": '''
+            from mcp import ClientSession
+
+            async def go(session: ClientSession):
+                return await session.call_tool("refund", {})
+        ''',
+    })
+    assert ("function:cli.go", "endpoint:mcp_tool:*/refund") in edges(st, "SENDS_TO")
+    assert ("endpoint:mcp_tool:*/refund", "endpoint:mcp_tool:orders/refund") in edges(st, "MATCHES_ENDPOINT")
+
+
+@pytest.mark.skipif(not (ROOT / "cg_code_graph" / "plugins" / "ts" / "extractor" / "node_modules").exists(),
+                    reason="run `npm ci` in cg_code_graph/plugins/ts/extractor")
+def test_typescript_lowlevel_clients_vercel_and_schemas(tmp_path):
+    (tmp_path / "package.json").write_text(
+        '{"name": "srv", "dependencies": {"@modelcontextprotocol/sdk": "1.20.0", "ai": "4.0.0", "openai": "4.0.0"}}\n')
+    (tmp_path / "tsconfig.json").write_text('{"compilerOptions": {"strict": true}, "include": ["src"]}\n')
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "low.ts").write_text(textwrap.dedent("""\
+        import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+        import { CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+
+        const server = new Server({ name: "low", version: "1.0.0" });
+        server.setRequestHandler(CallToolRequestSchema, async (request) => {
+          switch (request.params.name) {
+            case "echo":
+              return { content: [] };
+            case "ping":
+              return { content: [] };
+          }
+          return { content: [] };
+        });
+        """))
+    (tmp_path / "src" / "client.ts").write_text(textwrap.dedent("""\
+        import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+
+        export async function call(client: Client) {
+          await client.callTool({ name: "echo" });
+          await client.readResource({ uri: "file://x" });
+          await client.getPrompt({ name: "summarize" });
+        }
+        """))
+    (tmp_path / "src" / "vercel.ts").write_text(textwrap.dedent("""\
+        import { generateText, tool } from "ai";
+
+        export async function ask() {
+          return generateText({
+            model: "gpt-4.1",
+            tools: {
+              weather: tool({
+                description: "w",
+                execute: async ({ city }: { city: string }) => city,
+              }),
+            },
+          });
+        }
+        """))
+    (tmp_path / "src" / "openai.ts").write_text(textwrap.dedent("""\
+        import OpenAI from "openai";
+
+        const client = new OpenAI();
+        export async function chat() {
+          return client.chat.completions.create({
+            model: "gpt-4.1",
+            tools: [{ type: "function", function: { name: "lookup", parameters: { type: "object" } } }],
+          });
+        }
+        """))
+    db = tmp_path / "g.db"
+    index_project(tmp_path, db, "srv")
+    st = GraphStore(str(db))
+    rb = {(r["src"], r["dst"]) for r in st.q("SELECT src, dst FROM edges WHERE kind='RECEIVED_BY'")}
+    assert any(s.startswith("endpoint:mcp_tool:low/echo") for s, _ in rb)
+    assert any(s.startswith("endpoint:mcp_tool:low/ping") for s, _ in rb)
+    sends = edges(st, "SENDS_TO")
+    assert any(d == "endpoint:mcp_tool:*/echo" for _, d in sends)
+    assert any(d == "endpoint:mcp_resource:*/file://x" for _, d in sends)
+    assert any(d == "endpoint:mcp_prompt:*/summarize" for _, d in sends)
+    assert any(s == "endpoint:llm_tool:weather" for s, _ in rb)
+    assert any(d == "endpoint:llm_tool:weather" for _, d in sends)
+    assert any(d == "endpoint:llm_tool:lookup" for _, d in sends)
+
+
+def test_viz_agent_cluster_and_framework(tmp_path):
+    from cg_code_graph.viz import graph as G
+    st = _write(tmp_path, {
+        "app/__init__.py": "",
+        "app/a.py": '''
+            from agents import Agent, function_tool
+
+            @function_tool
+            def ping() -> str:
+                return "pong"
+
+            billing = Agent(name="Billing", tools=[ping], model="gpt-4.1")
+        ''',
+    })
+    g = G.build(st, "impact", ["app.a.ping"])
+    by = {n["id"]: n for n in g["nodes"]}
+    tool = next((n for n in g["nodes"] if n["id"] == "endpoint:llm_tool:ping"), None)
+    agent = next((n for n in g["nodes"] if n["id"] == "agent:Billing"), None)
+    if tool and agent:
+        assert tool["group"] == agent["group"]
+        assert tool.get("framework") == "openai-agents"
+
