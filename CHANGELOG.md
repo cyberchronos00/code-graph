@@ -8,6 +8,8 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-23
+
 ### Added
 - Dispatch part 3 (#109): remaining receiver forms. Swift types a stored property from a factory initializer (`var shop = makeShop()`). PHP types an untyped property assigned from a factory (`$this->shop = makeShop()`). Dart `Sub.helper()` and PHP `Sub::shared()` record `attrs.recv` so `impact` drops a sibling subclass. Kotlin `Sub.make()` reaches a companion method on `Base`, and `val s = Base.make()` takes the declared return type. See [limitations](docs/limitations.md#types-and-dispatch), [Swift](docs/swift.md), [Kotlin](docs/kotlin.md), [PHP](docs/php.md).
 - CI / cloud-agent image profile (#242): `cg doctor --ci` (and `--json`) classifies each language as exact, heuristic, or unavailable, says whether heuristic is the supported fallback on that Linux image, and prints the bootstrap command for exact mode (Swift, PHP, `scip-java`, `rust-analyzer`, and the rest). `cg setup ci` prints the user-directory Ubuntu/Debian recipe and does not download toolchains. Text `search`, `brief` and `stats` replies, and MCP `search` / `stats`, add a `coverage note:` when a language fell back to heuristic so an empty answer is not treated as a complete graph. See [Cloud agent bootstrap](docs/cloud-agents.md#exact-toolchains-on-a-linux-image).
