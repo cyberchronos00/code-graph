@@ -301,8 +301,10 @@ def match_endpoint(method: str, path: str, routes: list[dict], origin_kind: str 
         return res
     if "{?}" in path or path in ("", "/") or re.fullmatch(r"(/\{[^{}]*\})*", path or ""):
         return {"matched": [], "reason": "dynamic URL: path not statically resolvable", "path": path}
-    if origin_kind == "other":
+    if origin_kind == "other" and method != "WS":
         return {"matched": [], "reason": f"not a backend URL: other origin {origin}", "path": path}
+    if origin_kind == "other" and method == "WS":
+        origin_kind = "api"          # a WebSocket URL names the socket server; match the path like a backend route
     if origin_kind == "same-origin" and not path.startswith("/api/"):
         return {"matched": [], "reason": "not a backend URL: same-origin relative URL (served by the frontend itself)", "path": path}
     hits, method_miss = [], []

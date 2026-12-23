@@ -26,7 +26,8 @@ when the graphs hold these endpoints. Names in `.cg.yaml` `protocols.external` c
 
 Socket.IO is directional: one endpoint per event, and every edge records `process` (`server` /
 `client`). A server `emit` reaches client handlers only, and the reverse. A side with no known
-process matches either.
+process matches either. WebSocket and SSE message names use the same model:
+`endpoint:ws:<path>#<type>` and `endpoint:sse:<path>#<event>`, matched by `path_hash`.
 
 ## Registry
 
@@ -41,7 +42,8 @@ protocol_receive(builder, "mqtt", "devices/+/state", handler_id, file, line, "ex
 
 | matcher | rules | protocols |
 |---|---|---|
-| `path` | URL segments, `{param}` / `{rest*}`, one shared literal segment | http, ws, sse, coap |
+| `path` | URL segments, `{param}` / `{rest*}`, one shared literal segment | http, coap |
+| `path_hash` | URL path, then `#` name exact or `{param}`; a bare path still matches as a URL | ws, sse |
 | `mqtt` | `/` levels, `+` one level, `#` the rest | mqtt |
 | `nats` | `.` tokens, `*` one, `>` the rest | nats |
 | `amqp` | same exchange, then topic key (`.` / `*` / `#`); `queue:<name>` exact | amqp |
@@ -211,9 +213,12 @@ Worker processes come from Procfile, compose, systemd, supervisor and scripts (`
 
 | protocol | id | matcher | example | not covered |
 |---|---|---|---|---|
-| socketio | `endpoint:socketio:<ns>#<event>` | template | `sio.emit('order:created')` ↔ `@sio.on` / `socket.on` (Py, JS, Nest gateway, Dart, Kotlin, Swift, Rust) | `connect` / `disconnect`; `.svelte` / `.vue`; rooms as endpoints |
-| ws | `route:WS <path>`, client `http:WS <path>` | path | `new WebSocketServer({path})` / Ktor `webSocket` ↔ `new WebSocket(url)` | message names inside the socket; Python and Rust clients; `noServer` path only when the upgrade handler names it |
-| sse | HTTP route, `stream: sse` | path | `text/event-stream` or `@Sse()` ↔ `new EventSource(url)` | SSE `event:` names |
+| socketio | `endpoint:socketio:<ns>#<event>` | template | `sio.emit('order:created')` ↔ `@sio.on` / `socket.on` (Py, JS / TS including `.svelte` / `.vue`, Nest gateway, Dart, Kotlin, Swift, Rust, Java netty-socketio) | `connect` / `disconnect`; rooms as endpoints |
+| ws | `route:WS <path>`, client `http:WS <path>`, message `endpoint:ws:<path>#<type>` | path_hash | `new WebSocketServer({path})` / Ktor `webSocket` ↔ `new WebSocket(url)` / `websockets.connect` / `tungstenite`; `switch (msg.type)` ↔ `send({ type })` | a dispatch key other than `type` / `event` / `kind` / `op`; a `noServer` upgrade whose path is not a literal, a pathname check, a path table, or a router registration |
+| sse | HTTP route, `stream: sse`, event `endpoint:sse:<path>#<event>` | path_hash | `text/event-stream` or `@Sse()` ↔ `new EventSource(url)`; `event: tick` ↔ `addEventListener('tick')` | the default `message` event; an event name that is not a literal |
+| signalr | `endpoint:signalr:<hub>#<method>` | template | `HubConnectionBuilder().withUrl` / `connection.on` / `invoke` | C# hub classes |
+| phoenix | `endpoint:phoenix:<topic>#<event>` | template | `socket.channel('room:x')`, `channel.on` / `push` | Elixir `handle_in` |
+| actioncable | `endpoint:actioncable:<channel>` | template | `consumer.subscriptions.create({ channel })` | Ruby `ApplicationCable::Channel` |
 | webhook | `endpoint:webhook:<provider>:<event>` | exact; hmac/svix scheme is heuristic | `event.type === 'invoice.paid'` receives; svix `eventType` or a signed POST sends | a stored event name with no list in the repo (stays `{event}`), callback URLs built in a helper, drivers that share no interface or base class |
 | worker | `<script>`, `<script>:out`, `service-worker` | exact | `new Worker('./w.ts')` ↔ `self.onmessage` | worker message types, `MessageChannel` |
 | broadcastchannel | `<name>` | exact | `new BroadcastChannel(name).postMessage` | |

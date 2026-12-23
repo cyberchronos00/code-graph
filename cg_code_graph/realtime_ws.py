@@ -12,8 +12,8 @@
                `new EventSource(url)` / `fetchEventSource(url)` `http:GET <path>` ones with `stream: sse` (the TS
                extractor); this module links the WS ones to the ws server routes found here (in-repo, as HTTP calls).
   sse routes   a route whose handler sends `text/event-stream` (a Content-Type header / media_type / mimetype, not an
-               `Accept` header), returns `EventSourceResponse(..)` (sse-starlette) or calls Hono `streamSSE(..)` gets
-               `attrs.stream = "sse"`; Nest `@Sse()` routes get it from the Nest plugin.
+               `Accept` header), returns `EventSourceResponse(..)` (sse-starlette) or calls Hono `streamSSE(..)` /
+               `writeSSE(..)` gets `attrs.stream = "sse"`; Nest `@Sse()` routes get it from the Nest plugin.
 """
 from __future__ import annotations
 
@@ -27,8 +27,8 @@ WS_IMP = re.compile(r"""(?:from\s+|require\(\s*|import\s*\(\s*)['"](?:ws|isomorp
 WS_NEW = re.compile(r"\b(?:(?:const|let|var)\s+(\w+)|(?:this\.)?(\w+))\s*(?::\s*[\w.<>]+\s*)?=\s*new\s+"
                     r"((?:WebSocket|WS|ws)\s*\.\s*(?:WebSocket)?Server|WebSocketServer|Server)\s*\(")
 PY_SERVE = re.compile(r"\b(?:websockets\s*\.\s*(?:asyncio\s*\.\s*)?(?:server\s*\.\s*)?serve|(?<![.\w])serve)\s*\(")
-SSE_HINT = re.compile(r"text/event-stream|EventSourceResponse|streamSSE|ServerSentEvent")
-SSE_RX = re.compile(r"""\bEventSourceResponse\s*\(|\bstreamSSE\s*\(|response_class\s*=\s*EventSourceResponse|"""
+SSE_HINT = re.compile(r"text/event-stream|EventSourceResponse|streamSSE|writeSSE|ServerSentEvent")
+SSE_RX = re.compile(r"""\bEventSourceResponse\s*\(|\bstreamSSE\s*\(|\bwriteSSE\s*\(|response_class\s*=\s*EventSourceResponse|"""
                     r"""text/event-stream""")
 
 
@@ -117,9 +117,11 @@ class WS(BrokerScan):
         (`pathname` / a `new URL` or `url.parse` pathname, `===` or `case`, `startsWith` as a prefix,
         or a same-file object / `Map` keyed by that path) -> (handler, path, conf)."""
         m = re.compile(rf"\b(?:this\.)?{re.escape(var)}\s*\.\s*handleUpgrade\s*\(").search(src, after)
-        if m:
-            return self._upgrade_call(f, src, m.start())
-        return self._upgrade_table(f, src, var)
+        call = self._upgrade_call(f, src, m.start()) if m else None
+        if call and call[1]:
+            return call
+        # `handleUpgrade` inside `router.get('/x', ..)` has no path check in that callback: try the table / router forms
+        return self._upgrade_table(f, src, var) or self._upgrade_router(f, src, var) or call
 
     def _url_path_vars(self, src, lo, hi):
         """Locals in ``src[lo:hi]`` assigned from ``new URL(..).pathname`` or ``url.parse(..).pathname``."""
@@ -182,7 +184,8 @@ class WS(BrokerScan):
         return bool(inner) and (inner in names or inner.endswith((".pathname", ".url")))
 
     def _path_tables(self, src):
-        """``(table, path key, server var)`` from same-file object and ``new Map([[path, server]])`` literals."""
+        """``(table, path key, server var)`` from same-file object / Map literals, later `.set` / assignment,
+        and arrays of `{ path, server }` records."""
         from .sockets import split_args
         out = []
         for m in re.finditer(r"(?:const|let|var)\s+(\w+)\s*(?::[^=;\n]+)?=\s*", src):
@@ -192,6 +195,16 @@ class WS(BrokerScan):
                     km = re.match(r"""\s*(['"])(/[^'"\n]*)\1\s*:\s*(\w+)\s*$""", a.strip())
                     if km:
                         out.append((tname, km.group(2), km.group(3)))
+            elif src.startswith("[", j):
+                for a in _args(src, j):
+                    rec = a.strip()
+                    if not (rec.startswith("{") and rec.endswith("}")):
+                        continue
+                    pk = _key(rec, "path") or _key(rec, "pathname") or _key(rec, "url")
+                    sv = _key(rec, "server") or _key(rec, "wss") or _key(rec, "ws")
+                    key, val = _strlit(pk) if pk else None, (sv or "").strip()
+                    if key and key.startswith("/") and re.fullmatch(r"\w+", val):
+                        out.append((tname, key, val))
             else:
                 mm = re.match(r"new\s+Map\s*\(", src[j:])
                 if not mm:
@@ -211,6 +224,10 @@ class WS(BrokerScan):
                     val = bits[1].strip()
                     if key and key.startswith("/") and re.fullmatch(r"\w+", val):
                         out.append((tname, key, val))
+        for m in re.finditer(r"\b(\w+)\s*\.\s*set\s*\(\s*(['\"](/[^'\"]+)['\"])\s*,\s*(\w+)\s*\)", src):
+            out.append((m.group(1), m.group(3), m.group(4)))
+        for m in re.finditer(r"\b(\w+)\s*\[\s*(['\"](/[^'\"]+)['\"])\s*\]\s*=\s*(\w+)", src):
+            out.append((m.group(1), m.group(3), m.group(4)))
         return out
 
     def _index_is_pathname(self, f, src, pos, expr):
@@ -252,6 +269,20 @@ class WS(BrokerScan):
                 fn, _path, _conf = self._upgrade_call(f, src, call)
                 path = key.rstrip("/") or "/"
                 return fn, path, EXACT
+        return None
+
+    def _upgrade_router(self, f, src, var):
+        """A router library registers the path: `router.get('/x', ... handleUpgrade)` / `.ws` / `.all` / `.on`."""
+        rx = re.compile(
+            rf"\b(\w+)\s*\.\s*(?:get|ws|all|on|use)\s*\(\s*(['\"](/[^'\"]+)['\"])")
+        for m in rx.finditer(src):
+            window = src[m.start():m.start() + 600]
+            if not re.search(rf"\b(?:this\.)?{re.escape(var)}\s*\.\s*handleUpgrade\s*\(", window):
+                continue
+            call = m.start() + window.find("handleUpgrade")
+            fn, _p, _c = self._upgrade_call(f, src, call)
+            path = m.group(3).rstrip("/") or "/"
+            return fn, path, EXACT
         return None
 
     # ------------------------------------------------------------ websockets (Python)
@@ -302,25 +333,46 @@ class WS(BrokerScan):
             n.attrs["handler_unresolved"] = True        # an inline callback without its own node (not the module)
         return rid
 
-    def link(self, rids):
-        """The repo's own WebSocket clients (`new WebSocket('/live')`) -> the ws server routes found here."""
+    def link(self, rids=None):
+        """The repo's own WebSocket clients -> the WS server routes of the same repo (any language)."""
         from .link import match_endpoint
         routes = []
-        for rid in dict.fromkeys(rids):
-            n = self.b.nodes[rid]
-            if n.lang == "ts" and "{" not in n.attrs["uri"] and not n.attrs.get("any_path"):
-                routes.append({"id": rid, "uri": n.attrs["uri"], "method": "WS", "uris": [("as-declared", n.attrs["uri"])],
-                               "file": n.file, "line": n.line})
+        seen = set()
+        for n in self.b.nodes.values():
+            if n.kind != "route" or (n.attrs or {}).get("method") != "WS":
+                continue
+            uri = (n.attrs or {}).get("uri") or ""
+            if not uri or "{" in uri or n.attrs.get("any_path"):
+                continue
+            if n.id in seen:
+                continue
+            seen.add(n.id)
+            routes.append({"id": n.id, "uri": uri, "method": "WS", "uris": [("as-declared", uri)],
+                           "file": n.file, "line": n.line})
+        if rids:
+            for rid in dict.fromkeys(rids):
+                if rid in seen or rid not in self.b.nodes:
+                    continue
+                n = self.b.nodes[rid]
+                uri = (n.attrs or {}).get("uri") or ""
+                if uri and "{" not in uri and not n.attrs.get("any_path"):
+                    routes.append({"id": rid, "uri": uri, "method": "WS", "uris": [("as-declared", uri)],
+                                   "file": n.file, "line": n.line})
         if not routes:
             return
         rmap = {r["id"]: r for r in routes}
+        already = {(e.src, e.dst) for e in self.b.edges.values() if e.kind == "MATCHES_ROUTE"}
         for n in list(self.b.nodes.values()):
             a = n.attrs or {}
-            if n.kind != "http" or n.lang != "ts" or a.get("method") != "WS" or a.get("origin_kind", "api") == "other":
+            if n.kind != "http" or a.get("method") != "WS":
                 continue
             ok = a.get("origin_kind", "api")
-            res = match_endpoint("WS", a.get("path", ""), routes, "api" if ok == "same-origin" else ok, a.get("origin"))
+            # WS clients often carry an absolute ws:// URL (origin_kind other); in this repo the path still names the server
+            kind = "api" if ok in ("same-origin", "other") else ok
+            res = match_endpoint("WS", a.get("path", ""), routes, kind, None if kind == "api" else a.get("origin"))
             for m in res["matched"]:
+                if (n.id, m["route"]) in already:
+                    continue
                 r = rmap[m["route"]]
                 self.b.add_edge(n.id, m["route"], "MATCHES_ROUTE", file=r["file"], line=r["line"], confidence=m["confidence"],
                                 client_path=a.get("path"), uri_variant=m["uri_variant"], segments=m["segments"], in_repo=True)

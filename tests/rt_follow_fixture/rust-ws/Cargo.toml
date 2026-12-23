@@ -1,0 +1,8 @@
+[package]
+name = "rust-ws"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tokio-tungstenite = "0.21"
+tungstenite = "0.21"

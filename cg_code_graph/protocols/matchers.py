@@ -97,6 +97,25 @@ def _tpl_rx(name: str) -> re.Pattern:
                                     for part in re.split(r"(\{[^{}]*\})", name)) + "$", re.S)
 
 
+def path_hash(send: str, recv: str) -> dict | None:
+    """`<path>#<name>`: the path by URL rules, the name exactly or as a `{param}` template.
+    A bare path (no `#`) still matches as a URL path, so connection-level names keep the old rules."""
+    if "#" not in send and "#" not in recv:
+        return path(send, recv)
+    sp, _, sn = send.partition("#")
+    rp, _, rn = recv.partition("#")
+    if not sn or not rn:
+        return None
+    pi = path(sp or "/", rp or "/")
+    if pi is None:
+        return None
+    ni = template(sn, rn)
+    if ni is None:
+        return None
+    return _info(lit=pi["lit"] + ni["lit"], wild=pi["wild"] + ni["wild"], multi=pi["multi"] + ni["multi"],
+                 ph_into_lit=pi["ph_into_lit"] + ni["ph_into_lit"])
+
+
 def template(send: str, recv: str) -> dict | None:
     """Whole-name `{param}` templates (`order:{id}` ~ `order:42`, Socket.IO `<namespace>#<event>`): a receiver
     template takes any non-empty text per parameter; a sender template fitting a receiver literal is a placeholder fit."""
@@ -144,7 +163,7 @@ def amqp(send: str, recv: str) -> dict | None:
         i["lit"] += 1
     return i          # `{param}` templates only (Laravel channel names, Socket.IO rooms)
 
-MATCHERS = {"exact": exact, "glob": glob, "path": path, "template": template, "mqtt": mqtt, "nats": nats, "amqp_topic": amqp_topic,
+MATCHERS = {"exact": exact, "glob": glob, "path": path, "path_hash": path_hash, "template": template, "mqtt": mqtt, "nats": nats, "amqp_topic": amqp_topic,
             "dotted": dotted, "mcp": mcp, "amqp": amqp}
 
 

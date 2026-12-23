@@ -155,7 +155,7 @@ class Scan:
         if self._mods is None:
             self._mods = {}
             for nid, n in self.b.nodes.items():
-                if n.kind in ("module", "script", "file") and n.file:
+                if n.kind in ("module", "script", "file", "component", "page", "layout") and n.file:
                     self._mods.setdefault(n.file, nid)
         return self._mods.get(file)
 
