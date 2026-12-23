@@ -61,6 +61,11 @@ INTENTS = [
     ("brief", [r"\bbrief\b", r"\bstarting (scope|points?|pack)\b", r"\bwhere (do|should) i start\b",
                r"\bwhat (files|code) (do i|should i) (edit|change|touch)\b", r"\bscope pack\b"],
      'brief(task="{q}")', 'cg brief "{q}" --db DB', "a budgeted starting-scope pack for a task"),
+    ("branches", [r"\bswitch\b", r"\bmatch\b", r"\bwhen\b.*\b(enum|case)\b", r"\bcatch-?all\b",
+                  r"\bdefault\b.*\b(enum|case|branch)\b", r"\benum cases?\b", r"\bdiscriminated union\b",
+                  r"\bmissing cases?\b", r"\bexhaustive\b"],
+     'branches(symbol="{s}")', 'cg branches {s} --db DB',
+     "switch / when / match sites over an enum or union, missing cases, catch-all arms"),
 ]
 
 _STOP = {"who", "what", "which", "where", "does", "do", "the", "a", "an", "is", "are", "in", "to", "of", "for", "me",

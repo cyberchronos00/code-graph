@@ -27,13 +27,14 @@ Server: `code-graph`, DB: combined graph of `examples/bookstore-api` + `examples
 - `tests_covering`: Use for which tests exercise a symbol, route or table (direct and transitive). affected starts from changed files instead.
 - `affected`: Use with a list of changed files (or a git base): the tests and entry points they reach. For a review of a whole diff with callers and siblings use diff_impact. tests_for adds runner-ready commands and uncovered symbols.
 - `tests_for`: Use to pick the tests to run for a diff, a --since SHA, or named symbols / files: covering tests, why each matched, runner-ready commands, and production symbols with no test.
+- `branches`: Use before adding an enum case or union variant: every switch / when / match site, the cases it handles explicitly, the declared cases it misses, and whether a default / else / _ catch-all is present. check(diff=...) flags a new case that falls into those catch-alls.
 - `pack`: Use when you already know the symbol, file or diff you are about to edit: one token-budgeted context slice (definition, 1-hop signatures, tests) with coverage confidence. brief starts from a task description; snippet reads one body.
 - `node`: Use to inspect one symbol without reading its file: kind, file:line, doc, edge counts. search finds candidates; snippet prints the source.
 - `snippet`: Use instead of opening a whole file: the source of one symbol with line numbers. node gives metadata only.
 - `search`: Use to find a symbol's id or file when you only know part of its name (instead of grep). For one symbol's details use node; for its source use snippet.
 - `explore`: Use first for a broad question ("how does X work"): source, entry points, call paths and blast radius in one call. For one known symbol use node / impact instead.
 - `brief`: Use first, at the start of an unfamiliar task, before grep or reading whole files: a budgeted starting-scope pack (starting points, connections, reuse, tests, snippets). explore answers "how does X work"; brief is the edit-ready pack.
-- `check`: Use last, at the end of a task and before opening a PR: one pass/fail gate of what the diff changed, what it affects, and new findings versus already on base. Pass diff or since for the structural gate (unupdated callers, dangling exports, contracts, cycles, boundaries, untested changes). verify checks a cg-plan; diff_impact lists review scope.
+- `check`: Use last, at the end of a task and before opening a PR: one pass/fail gate of what the diff changed, what it affects, and new findings versus already on base. Pass diff or since for the structural gate (unupdated callers, dangling exports, contracts, cycles, boundaries, untested changes, new enum cases hitting a catch-all). verify checks a cg-plan; diff_impact lists review scope.
 - `routes`: Use for route, auth and middleware questions: routes with guards; filters for routes that write a table or miss a guard. api_calls is the frontend side.
 - `doctor`: Use when indexing looks incomplete: what this cg install can index and what to install.
 - `coverage`: Use when cg finds nothing or you need to know whether a file is indexed.
@@ -54,17 +55,17 @@ Server: `code-graph`, DB: combined graph of `examples/bookstore-api` + `examples
 - `repos`: Use to see which repos a shared multi-repo server can query and whether their graphs are fresh (graph commit vs checkout HEAD, and age). Pass `repo` to other tools to choose one.
 - `graphs`: Use when unsure which graph a question belongs to.
 
-## `stats {}`  (1355 chars)
+## `stats {}`  (1398 chars)
 
 ```
 project=bookstore-api+bookstore-web root=None indexed_at=<indexed_at> index_seconds=None
-nodes: method×53, column×30, class×27, config×18, property×14, route×14, request_key×12, external_class×10, http×10, env×8, function×8, module×6, script×6, composable×5, table×5, resolution×4, connection×3, page×3, setting×3, external×2, field×2, i18n×2, type×2, admin×1, channel×1, channel_sub×1, command×1, component×1, event×1, layout×1, store×1
-edges: CONTAINS×114, CALLS×30, READS_COLUMN×28(gated 1), EXTENDS×21, WRITES_COLUMN×20, VALIDATES×17, REFERENCES×16, READS_ENV×16, ROUTES_TO×14, READS_PROP×14, CONFIG_CONTAINS×14, READS_INPUT×12, HTTP_CALLS×10, WRITES_TABLE×8, CONNECTS_TO×7, USES_COMPOSABLE×6, FALLS_BACK_TO×6, CONFIGURED_BY×6, USES_CONNECTION×5(gated 1), MATCHES_ROUTE×5, INJECTS×5, VALIDATED_BY×4, MAPS_TO_TABLE×4, INSTANTIATES×4, HAS_RESOLUTION×4, HANDLED_BY×4, WRITES_SETTING×3, USES_LAYOUT×3, READS_SETTING×3, READS_CONFIG×3, WRITES_PROP×2, USES_TRAIT×2, USES_I18N×2, REGISTERS_CONNECTION×2, REFERS_TO×2, REFERENCES_TYPE×2, IMPORTS×2, WRITES_CONFIG×1, USES_STORE×1, SUBSCRIBES_CHANNEL×1, RENDERS×1, READS_TABLE×1, MENTIONS_COLUMN×1, MATCHES_CHANNEL×1, LISTENS_FOR×1, IMPLEMENTS×1, HAS_RELATION×1, DISPATCHES×1, BROADCASTS_ON×1, BINDS×1
+nodes: method×53, column×30, class×27, config×18, property×14, route×14, request_key×12, external_class×10, function×10, http×10, env×8, module×7, script×6, composable×5, table×5, resolution×4, connection×3, enum_case×3, page×3, setting×3, type×3, external×2, field×2, i18n×2, admin×1, channel×1, channel_sub×1, command×1, component×1, event×1, layout×1, store×1
+edges: CONTAINS×120, CALLS×30, READS_COLUMN×28(gated 1), EXTENDS×21, WRITES_COLUMN×20, VALIDATES×17, REFERENCES×16, READS_ENV×16, ROUTES_TO×14, READS_PROP×14, CONFIG_CONTAINS×14, READS_INPUT×12, HTTP_CALLS×10, WRITES_TABLE×8, CONNECTS_TO×7, USES_COMPOSABLE×6, FALLS_BACK_TO×6, CONFIGURED_BY×6, USES_VALUE×5, USES_CONNECTION×5(gated 1), READS_CONST×5, MATCHES_ROUTE×5, INJECTS×5, VALIDATED_BY×4, REFERENCES_TYPE×4, MAPS_TO_TABLE×4, INSTANTIATES×4, HAS_RESOLUTION×4, HANDLED_BY×4, WRITES_SETTING×3, USES_LAYOUT×3, READS_SETTING×3, READS_CONFIG×3, WRITES_PROP×2, USES_TRAIT×2, USES_I18N×2, REGISTERS_CONNECTION×2, REFERS_TO×2, IMPORTS×2, WRITES_CONFIG×1, USES_STORE×1, SUBSCRIBES_CHANNEL×1, RENDERS×1, READS_TABLE×1, MENTIONS_COLUMN×1, MATCHES_CHANNEL×1, LISTENS_FOR×1, IMPLEMENTS×1, HAS_RELATION×1, DISPATCHES×1, BROADCASTS_ON×1, BINDS×1
 coverage bookstore-api: php 32 exact
-coverage bookstore-web: typescript 12 exact | generated: 4 files excluded
+coverage bookstore-web: typescript 13 exact | generated: 4 files excluded
 ```
 
-structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 12, "excluded": 1, "indexed": 11, "mode": "exact"}}}`
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
 
 ## `search {'name': 'reserve'}`  (520 chars)
 
@@ -76,7 +77,7 @@ method     method:App\Http\Controllers\StockController::reserve  bookstore-api/a
 method     method:App\Services\StockService::reserveFromWarehouse  bookstore-api/app/Services/StockService.php:30
 ```
 
-structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 12, "excluded": 1, "indexed": 11, "mode": "exact"}}}`
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
 
 ## `search {'name': 'auth'}`  (225 chars)
 
@@ -86,7 +87,7 @@ middleware / guards / auth matching 'auth' (route attributes): 2 name(s) on 2 ro
   auth:sanctum  (middleware) on 1 route(s): POST /api/v1/orders/{order}/refund
 ```
 
-structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 12, "excluded": 1, "indexed": 11, "mode": "exact"}}}`
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
 
 ## `routes {'writes': '*'}`  (2533 chars)
 
@@ -127,7 +128,7 @@ guards: route-level and global enhancers per framework; Laravel kernel middlewar
 inline: access checks the handler runs before its own work (Laravel). --unguarded hides an unconditional one; --unguarded --strict counts route guards only.
 ```
 
-structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 12, "excluded": 1, "indexed": 11, "mode": "exact"}}}`
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
 
 ## `routes {'reaches': ['connection:warehouse'], 'unguarded': True}`  (888 chars)
 
@@ -146,7 +147,7 @@ POST /api/v1/stock/reserve  @bookstore-api/routes/api.php:22  NO AUTH
 guards: route-level and global enhancers per framework; Laravel kernel middleware and Django's MIDDLEWARE setting apply to every route and are not repeated per route.
 ```
 
-structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 12, "excluded": 1, "indexed": 11, "mode": "exact"}}}`
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
 
 ## `routes {'writes': 'books', 'missing': 'auth:api'}`  (874 chars)
 
@@ -165,7 +166,7 @@ PUT /api/v1/admin/books/{id}  @bookstore-api/routes/api.php:27  NO AUTH
 guards: route-level and global enhancers per framework; Laravel kernel middleware and Django's MIDDLEWARE setting apply to every route and are not repeated per route.
 ```
 
-structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 12, "excluded": 1, "indexed": 11, "mode": "exact"}}}`
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
 
 ## `reaches {'targets': ['connection:warehouse', 'table:warehouse_stock'], 'max_per_group': 12}`  (1543 chars)
 
@@ -283,6 +284,17 @@ uncovered symbols (1):
 
 structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}}}`
 
+## `branches {'symbol': 'OrderStatus'}`  (399 chars)
+
+```
+OrderStatus  enum  examples/bookstore-web/app/utils/orderStatus.ts:2  cases: Pending, Paid, Shipped
+sites: 2  catch-all: 1
+  examples/bookstore-web/app/utils/orderStatus.ts:9  orderStatusLabel  switch  explicit: Pending, Paid  missing: Shipped  catch-all: yes
+  examples/bookstore-web/app/utils/orderStatus.ts:20  orderStatusKnown  switch  explicit: Pending, Paid, Shipped  missing: -  catch-all: no
+```
+
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
+
 ## `pack {'target': 'StockService::reserve', 'budget': 800}`  (3054 chars)
 
 ```
@@ -362,19 +374,20 @@ budget: 764/800 tokens
 
 structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}}}`
 
-## `coverage {}`  (553 chars)
+## `coverage {}`  (618 chars)
 
 ```
 coverage bookstore-api: php 32 exact
   frameworks: laravel | presets: common, php, laravel | config: no .cg.yaml
-coverage bookstore-web: typescript 12 exact | generated: 4 files excluded
+coverage bookstore-web: typescript 13 exact | generated: 4 files excluded
   frameworks: nuxt | presets: common, typescript, nuxt | config: no .cg.yaml
   generated: 4 files excluded (Nuxt build output (.nuxt/) 4)
     Nuxt build output (.nuxt/): .nuxt/axios-shim.d.ts, .nuxt/nuxt.d.ts, .nuxt/types/components.d.ts, .nuxt/types/imports.d.ts
+  values: ts 3 enum cases, 0 constants, 5 references (enum_case)
 every source file cg found is indexed; edges still carry their own exact / resolved / heuristic label.
 ```
 
-structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 12, "excluded": 1, "indexed": 11, "mode": "exact"}}}`
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
 
 ## `siblings {'symbol': 'StockService::reserveLocal', 'limit': 6}`  (478 chars)
 
@@ -388,7 +401,7 @@ shared resources:
   Console\Commands\SyncWarehouseCommand::handle: column:books.isbn
 ```
 
-structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 12, "excluded": 1, "indexed": 11, "mode": "exact"}}}`
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
 
 ## `siblings {'symbol': 'StockService::reserve'}`  (793 chars)
 
@@ -399,7 +412,7 @@ try: siblings('Services\StockService::reserveLocal') (a callee that touches data
 coverage: every source file cg found is indexed (php, typescript); code outside these languages or generated at runtime is not in the graph.
 ```
 
-structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 12, "excluded": 1, "indexed": 11, "mode": "exact"}}}`
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
 
 ## `writers {'table': 'books'}`  (605 chars)
 
@@ -414,7 +427,7 @@ table books: 17 write edges from 4 writers
   Services\StockService::recordSale  route×1  cols: sold_count  @ StockService.php:42  conf=resolved
 ```
 
-structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 12, "excluded": 1, "indexed": 11, "mode": "exact"}}}`
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
 
 ## `writers {'table': 'books.age_rating'}`  (441 chars)
 
@@ -427,7 +440,7 @@ table-level writes of books (columns not recorded):
   App\Console\Commands\SyncWarehouseCommand::handle  WRITES_TABLE table:books  @SyncWarehouseCommand.php:19 (resolved)  entries: artisan_command
 ```
 
-structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 12, "excluded": 1, "indexed": 11, "mode": "exact"}}}`
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
 
 ## `readers {'prop': 'books.is_active'}`  (374 chars)
 
@@ -439,7 +452,7 @@ column books.is_active: 2 read edges from 2 readers
   App\Services\StockService::reserveLocal  READS_COLUMN column:books.is_active  @StockService.php:22 (resolved)  entries: http_route
 ```
 
-structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 12, "excluded": 1, "indexed": 11, "mode": "exact"}}}`
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
 
 ## `readers {'prop': 'books.titel'}`  (158 chars)
 
@@ -447,7 +460,7 @@ structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php"
 table books has no column 'titel'; similar: title. columns: id, store_id, isbn, title, price, is_active, stock, sold_count, age_rating, created_at, updated_at
 ```
 
-structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 12, "excluded": 1, "indexed": 11, "mode": "exact"}}}`
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
 
 ## `node {'id_or_symbol': 'App\\Http\\Controllers\\Admin\\InventoryController::index'}`  (764 chars)
 
@@ -468,7 +481,7 @@ in: CONTAINS×1, ROUTES_TO×1
   ROUTES_TO: route:GET /api/v1/{store}/admin/inventory :16
 ```
 
-structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 12, "excluded": 1, "indexed": 11, "mode": "exact"}}}`
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
 
 ## `path {'source': 'page:/', 'target': 'SalesReportService::remove'}`  (464 chars)
 
@@ -480,7 +493,7 @@ page:app/pages/index.vue
   -CALLS[resolved @ bookstore-api/app/Http/Controllers/ReportController.php:40]-> Services\SalesReportService::remove
 ```
 
-structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 12, "excluded": 1, "indexed": 11, "mode": "exact"}}}`
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
 
 ## `downstream {'target': 'page:/reports/:id', 'max_per_kind': 10}`  (586 chars)
 
@@ -497,7 +510,7 @@ tables touched (2): orders, stores
   column:stores.settings d8
 ```
 
-structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 12, "excluded": 1, "indexed": 11, "mode": "exact"}}}`
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
 
 ## `api_calls {'filter': 'unmatched'}`  (692 chars)
 
@@ -518,7 +531,7 @@ POST /refunds  ⇒ UNMATCHED
       body keys: reason, note
 ```
 
-structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 12, "excluded": 1, "indexed": 11, "mode": "exact"}}}`
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
 
 ## `resolutions {'concept': 'timezone'}`  (2946 chars)
 
@@ -553,7 +566,7 @@ backend resolution sites: 2 in 2 distinct fallback chains; request keys of the c
   app/pages/reports/[id].vue @bookstore-web/app/pages/reports/[id].vue:10 passes date_from to app/composables/useReports.ts#useReports.fetchTop; the request @bookstore-web/app/composables/useReports.ts:9 (GET /api/v1/main/admin/reports/top) sends only category_id, mode, timezone
 ```
 
-structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 12, "excluded": 1, "indexed": 11, "mode": "exact"}}}`
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
 
 ## `plan_list {}`  (180 chars)
 
@@ -561,7 +574,7 @@ structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php"
 preorders [agreed] Pre-order books: signed-in customers only, never filled from warehouse stock | +1 nodes ~3 modified +3 edges 1 forbidden 1 required | issues #7 | schema errors 0
 ```
 
-structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 12, "excluded": 1, "indexed": 11, "mode": "exact"}}}`
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
 
 ## `plan_check {'name': 'preorders'}`  (2209 chars)
 

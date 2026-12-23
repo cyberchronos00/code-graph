@@ -24,6 +24,7 @@
   python -m cg_code_graph.cli channels [PATTERN] --db ...   (who can join, which events publish, which client code listens)
   python -m cg_code_graph.cli tests <spec> --db ...          (tests covering a symbol / route / table: direct + transitive)
   python -m cg_code_graph.cli tests-for --diff --db ...      (covering tests and runner-ready commands for a change)
+  python -m cg_code_graph.cli branches <EnumSymbol> --db ... (switch / when / match sites, missing cases, catch-all)
   python -m cg_code_graph.cli bridges [PATTERN] --db ... [--protocol capacitor] [--unmatched]   (web / native bridge calls)
   python -m cg_code_graph.cli external [PATTERN] --db ... [--protocol P] [--source S] [--tls-off] [--transport udp|tcp] [--check]   (databases, caches, brokers, mail ... and who reaches them)
   python -m cg_code_graph.cli tools [PATTERN] --db ... [--framework F] [--agent A] [--unmatched]   (LLM / MCP tools: handler, tables, agents, checks)
@@ -608,6 +609,18 @@ def _main(argv=None):
     p.add_argument("--root", help="project root for git and relative paths (default: the indexed root, else cwd)")
     p.add_argument("--min-confidence", default="heuristic", choices=["heuristic", "resolved", "exact"])
     p.add_argument("--max-targets", type=int, default=200, help="walk at most N changed symbols (0: no cap)")
+    p.add_argument("--auto-refresh", action="store_true",
+                   help="incrementally refresh stale files before answering")
+    p = sub.add_parser("branches", help="branch sites over an enum, sealed type or discriminated union: "
+                       "explicit cases, missing cases, and default / else / _ catch-all arms")
+    p.add_argument("spec", help="enum, sealed type or union name (Class, FQN, or node id)")
+    p.add_argument("--db", required=True)
+    p.add_argument("--format", dest="fmt", default="text", choices=["text", "json"],
+                   help="text (default) or json")
+    p.add_argument("--json", action="store_true", help="same as --format json")
+    p.add_argument("--catch-all-only", action="store_true",
+                   help="only sites that have a default / else / _ catch-all arm")
+    p.add_argument("--root", help="project root for source files (default: the indexed root, else cwd)")
     p.add_argument("--auto-refresh", action="store_true",
                    help="incrementally refresh stale files before answering")
     p = sub.add_parser("diff-impact", usage="cg diff-impact <base> [<head>] --db DB [--root ROOT] [--depth N] [--limit N] "
@@ -1360,6 +1373,13 @@ def _main(argv=None):
         if out:
             print(out)
         return
+    if a.cmd == "branches":
+        from .branches import branches, format_result
+        root = a.root or (st.meta() or {}).get("root") or os.getcwd()
+        res = branches(st, a.spec, root=root, catch_all_only=bool(a.catch_all_only))
+        fmt = "json" if a.json else a.fmt
+        print(format_result(res, fmt))
+        return 0 if res.get("status") == "ok" else 1
     if a.cmd == "search":
         limit = a.limit
         compact = _compact_output(a, args_in)

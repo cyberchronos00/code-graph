@@ -62,6 +62,12 @@ RULES = {
         "title": "Modified logic with no covering test",
         "help": "A production function or method changed and `tests-for` maps no covering test.",
     },
+    "enum_catch_all": {
+        "severity": "warning",
+        "title": "New enum or union case hits a catch-all branch",
+        "help": "The diff added an enum, sealed-type or union case and a switch / when / match site "
+                "does not handle it explicitly (it falls into default / else / _ or is missing).",
+    },
 }
 
 FUNC_KINDS = frozenset({"function", "method"})
@@ -945,6 +951,41 @@ def check_untested(st, changes, root) -> tuple[list[dict], dict]:
     return findings, summary
 
 
+def check_enum_branches(root, rng, changes, base_src, head_src) -> list[dict]:
+    """New enum / union cases that a branch site does not handle explicitly."""
+    from .branches import collect_files, diff_findings
+
+    base_changed, head_changed = {}, {}
+    for ch in changes:
+        path = _norm(ch.get("path"))
+        if not path:
+            continue
+        if base_src.get(path):
+            base_changed[path] = base_src[path]
+        if head_src.get(path):
+            head_changed[path] = head_src[path]
+        old = _norm(ch.get("old_path"))
+        if old and base_src.get(path) is None and ch.get("status") == "R":
+            src = file_at(root, rng["base"], old)
+            if src:
+                base_changed[old] = src
+    head_all = collect_files(root)
+    # Prefer the head revision / staged contents of changed files over the worktree walk.
+    for path, src in head_changed.items():
+        head_all[path] = src
+    rows = diff_findings(root, base_changed, head_changed, head_all)
+    findings = []
+    for r in rows:
+        findings.append(_finding(
+            "enum_catch_all",
+            r["message"],
+            file=r["file"], line=r["line"], symbol=r.get("symbol") or r.get("type"),
+            extra={"enum": r["type"], "case": r["case"], "has_catch_all": r["has_catch_all"],
+                   "form": r.get("form")},
+        ))
+    return findings
+
+
 # --------------------------------------------------------------------------- run / render
 
 def _blocking(findings: list[dict], fail_on: str) -> list[dict]:
@@ -1030,6 +1071,7 @@ def run(db: str | None = None, *, root=None, diff: str | None = None, since: str
         findings += check_boundaries(changes, head_nodes, head_edges, load_boundaries(root), scanned)
         untested, affected = check_untested(query_st, changes, root)
         findings += untested
+        findings += check_enum_branches(root, rng, changes, base_src, head_src)
 
         # stable order
         findings.sort(key=lambda f: (
