@@ -77,7 +77,8 @@ HEADS: dict[str, tuple[str, str]] = {
                 'bridges(unmatched=true)'),
     "protocol_links": ("Use for every protocol endpoint in one view (HTTP, websocket, GraphQL, gRPC, queues) and "
                        "which side lacks a partner.", 'protocol_links(protocol="http", unmatched=true)'),
-    "external_systems": ("Use for the outside systems the code connects to (databases, caches, brokers, mail).",
+    "external_systems": ("Use for the outside systems the code connects to (databases, caches, brokers, mail, "
+                         "DNS, SNMP, syslog, StatsD, OTLP).",
                          'external_systems(protocol="redis")'),
     "attack_surface": ("Use for security review: findings plus inbound / outbound surface.",
                        'attack_surface(inbound=true)'),

@@ -1,0 +1,13 @@
+[package]
+name = "net46"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+hickory-resolver = "0.24"
+snmp = "0.2"
+syslog = "6"
+cadence = "1"
+opentelemetry-otlp = "0.15"
+tokio-modbus = "0.9"
+opcua = "0.12"

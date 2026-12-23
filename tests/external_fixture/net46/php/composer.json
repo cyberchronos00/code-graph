@@ -1,0 +1,7 @@
+{
+  "name": "fixture/net46-php",
+  "require": {
+    "monolog/monolog": "^3.0",
+    "league/statsd": "^1.0"
+  }
+}

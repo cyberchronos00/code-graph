@@ -22,7 +22,7 @@
   python -m cg_code_graph.cli channels [PATTERN] --db ...   (who can join, which events publish, which client code listens)
   python -m cg_code_graph.cli tests <spec> --db ...          (tests covering a symbol / route / table: direct + transitive)
   python -m cg_code_graph.cli bridges [PATTERN] --db ... [--protocol capacitor] [--unmatched]   (web / native bridge calls)
-  python -m cg_code_graph.cli external [PATTERN] --db ... [--protocol P] [--source S] [--tls-off] [--check]   (databases, caches, brokers, mail ... and who reaches them)
+  python -m cg_code_graph.cli external [PATTERN] --db ... [--protocol P] [--source S] [--tls-off] [--transport udp|tcp] [--check]   (databases, caches, brokers, mail ... and who reaches them)
   python -m cg_code_graph.cli tools [PATTERN] --db ... [--framework F] [--agent A] [--unmatched]   (LLM / MCP tools: handler, tables, agents, checks)
   python -m cg_code_graph.cli protocols [PATTERN] --db ... [--protocol P] [--side send|receive] [--unmatched] [--listeners]   (every protocol endpoint: senders, receivers, checks; listening sockets)
   python -m cg_code_graph.cli platforms [summary|divergence] --db ... [--target ios]   (platform-specific code, gaps between variants)
@@ -486,10 +486,15 @@ def _main(argv=None):
     p.add_argument("--protocol", help="postgres, mysql, redis, smtp, smtps, imap, imaps, pop3, pop3s, mail, "
                                          "amqp, mongodb, ldap, ldaps, kerberos, radius, oidc, saml, auth, directory, "
                                          "ssh, sftp, scp, ftp, ftps, "
-                                         "tftp, smb, telnet, rdp, vnc, s3, https, aws, saas, ...")
+                                         "tftp, smb, telnet, rdp, vnc, s3, https, aws, saas, "
+                                         "dns, snmp, syslog, statsd, otlp, gelf, fluentd, ntp, "
+                                         "modbus, opcua, bacnet, xmpp, irc, sip, ...")
     p.add_argument("--host", help="only systems whose id, host or target contains this host name")
     p.add_argument("--source", help="address or credential source: literal, env, env-example, compose, config")
     p.add_argument("--tls-off", action="store_true", help="only systems known to be reached without TLS")
+    p.add_argument("--transport", choices=["udp", "tcp", "tls", "grpc", "http"],
+                   help="only systems using this transport; udp / tcp also apply the TCP / UDP split "
+                        "(tls, grpc and http count as tcp)")
     p.add_argument("--check", action="store_true",
                    help="flag hard-coded credentials, plaintext protocols on non-internal hosts, and one system "
                         "used by several repos with different credentials; exit 1 when any finding remains")
@@ -1162,7 +1167,8 @@ def _main(argv=None):
             print(json.dumps(res, indent=1, default=str) if a.json else render_check(res))
             return 0 if res["ok"] else 1
         res = external(st, a.pattern, protocol=a.protocol, source=a.source, tls_off=a.tls_off,
-                       max_items=max(a.max_items, 200) if a.json else a.max_items, host=getattr(a, "host", None))
+                       max_items=max(a.max_items, 200) if a.json else a.max_items, host=getattr(a, "host", None),
+                       transport=getattr(a, "transport", None))
         print(json.dumps(res, indent=1, default=str) if a.json else render_external(res, max_items=a.max_items))
         if not a.json:
             from .coverage import endpoint_note
