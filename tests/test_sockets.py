@@ -147,7 +147,8 @@ def test_osc_coap_ssdp(graph):
     assert _pairs(con, "endpoint:osc:/mixer/volume") == (
         {"function:pyapp.apps.osc_sender", "function:node/apps.ts#oscVolume"}, {"function:pyapp.apps.volume"})
     # the python-osc server and client are UDP sockets too
-    assert _pairs(con, "endpoint:udp:9000") == ({"function:pyapp.apps.osc_sender"}, {"function:pyapp.apps.osc_receiver"})
+    assert _pairs(con, "endpoint:udp:9000") == (
+        {"function:pyapp.apps.osc_sender", "function:node/apps.ts#oscVolume"}, {"function:pyapp.apps.osc_receiver"})
     assert _pairs(con, "endpoint:coap:/time") == ({"function:pyapp.apps.coap_client"}, {"method:pyapp.apps.TimeResource.render_get"})
     assert _pairs(con, "endpoint:ssdp:urn:schemas-upnp-org:device:BinaryLight:1") == (
         {"function:pyapp.apps.ssdp_search", "function:node/apps.ts#findLights"}, {"function:pyapp.apps.ssdp_advertise"})

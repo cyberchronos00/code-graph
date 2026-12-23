@@ -293,6 +293,11 @@ def link_db(db) -> dict:
                    [(s, d, "MATCHES_ENDPOINT", *loc.get(d, (None, None)), c, CONFIDENCE_RANK[c], json.dumps(a), None)
                     for s, d, c, a in rows])
     db.commit()
+    from ..sockets_part2 import env_matches_db
+    env_n = env_matches_db(db)
+    if env_n:
+        st.setdefault("tcp", {})
+        st["env_matches"] = env_n
     if rq_paths:
         st.setdefault("job", {})["rq_import_paths"] = rq_paths
     return st

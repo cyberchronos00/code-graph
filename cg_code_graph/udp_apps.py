@@ -30,7 +30,8 @@ from .sockets import _lit, _strip, split_args
 SVC = re.compile(r"_[\w-]+\._(?:tcp|udp)", re.I)
 HINT = re.compile(r"zeroconf|ServiceBrowser|bonjour|NWBrowser|NetService|NsdManager|NsdServiceInfo|JmDNS|jmdns|Bonsoir|"
                   r"pythonosc|node-osc|osc\.js|['\"]osc['\"]|aiocoap|californium|CoapResource|CoapClient|['\"]coap['\"]|"
-                  r"node-ssdp|ssdpy|async_upnp_client|NWListener\.Service")
+                  r"node-ssdp|ssdpy|async_upnp_client|NWListener\.Service|mdns-sd|mdns_sd|coap-lite|coap_lite|"
+                  r"\brosc\b|libcoap|oscpack|NSBonjourServices")
 
 
 def norm_service(t: str) -> str | None:

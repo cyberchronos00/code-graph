@@ -47,10 +47,10 @@ protocol_receive(builder, "mqtt", "devices/+/state", handler_id, file, line, "ex
 | `mqtt` | `/` levels, `+` one level, `#` the rest | mqtt |
 | `nats` | `.` tokens, `*` one, `>` the rest | nats |
 | `amqp` | same exchange, then topic key (`.` / `*` / `#`); `queue:<name>` exact | amqp |
-| `glob` | `*` / `?` / `[...]` | kafka, redis-pubsub, osc |
+| `glob` | `*` / `?` / `[...]` | kafka, redis-pubsub, osc, webrtc-dc |
 | `template` | whole-name `{param}` | socketio, unix, pipe |
 | `dotted` | `.` segments with `{param}` | pusher |
-| `exact` | same name | bridges, nest-*, jobs, events, llm_tool, grpc, thrift, trpc, jsonrpc, graphql, redis-stream, tcp, udp |
+| `exact` | same name | bridges, nest-*, jobs, events, llm_tool, grpc, thrift, trpc, jsonrpc, graphql, redis-stream, tcp, udp, quic, enet, renet |
 | `mcp` | `<server>/<name>`; `*` if the client omits the server | mcp_tool, mcp_resource, mcp_prompt ([AI tools](ai-tools.md)) |
 
 ## Existing kinds
@@ -238,8 +238,11 @@ Worker processes come from Procfile, compose, systemd, supervisor and scripts (`
 | isolate | `<file>#<entry>`, `:out`, `:in` | exact | `Isolate.spawn` / `compute` ↔ `port.listen`; parent `childSendPort.send` after the first reply ↔ the entry's inbox | a `SendPort` that did not come from that first reply |
 | xpc | `<service>`, `<Protocol>.<method>` | exact | `NSXPCConnection(machServiceName:)` ↔ `shouldAcceptNewConnection` | `Info.plist` `NSXPCListener.service()`, dependency protocols |
 | darwin-notification | `<name>` | exact, fan-out | `CFNotificationCenterPostNotification` ↔ `AddObserver` | |
-| tcp, udp | `endpoint:tcp:<port>`, `udp:<port>` | same port; `env:KEY` is heuristic | `listen(6379)` ↔ `connect(6379)` across the languages in `cg_code_graph/sockets.py` | proof they speak; QUIC; WebRTC; port only in a config file; `env:` across `cg link` |
-| mdns, osc, coap, ssdp | service type, OSC address, CoAP path, SSDP USN | exact / glob / path | zeroconf `ServiceInfo` ↔ `ServiceBrowser`; `dispatcher.map` ↔ `send_message` | |
+| tcp, udp | `endpoint:tcp:<port>`, `udp:<port>`, framing `tcp:<port>#<type>` | same port; `env:KEY` is heuristic | `listen(6379)` ↔ `connect(6379)` across the languages in `cg_code_graph/sockets.py` and `sockets_part2.py` | proof they speak on that port |
+| quic | `endpoint:quic:<alpn>@<port>` | exact ALPN and port | quinn `Endpoint::server` / `connect`, aioquic `serve` / `connect`, quic-go `ListenAddr` / `DialAddr` | ALPN built at run time (`*` pairs with `*`) |
+| webrtc-dc | `endpoint:webrtc-dc:<label>` | glob | `createDataChannel(label)` ↔ `ondatachannel` label check | a label that is not a literal |
+| enet, renet | `<port>`, `<port>#<channel>`, `<port>#pkt<id>` | exact, heuristic | ENet `enet_host_create` / `enet_peer_send`; renet server / `send_message` | channel or packet id that is not a literal or constant |
+| mdns, osc, coap, ssdp | service type, OSC address, CoAP path, SSDP USN | exact / glob / path | zeroconf `ServiceInfo` ↔ `ServiceBrowser`; `dispatcher.map` ↔ `send_message`; `NSBonjourServices` | |
 | grpc | `endpoint:grpc:<pkg>.<Service>/<Method>` | contract method, case-insensitive | `.proto` `rpc` ↔ servicer class / stub call, Go `Register<Svc>Server` / `New<Svc>Client`, Java `ImplBase`, Nest `@GrpcMethod` / `ClientGrpc` | a method whose generated stub is built at run time |
 | thrift | `endpoint:thrift:<stem>.<Service>/<method>` | same, including `extends` | `.thrift` service ↔ `Svc.Client` / `Processor`, Java `implements Svc.Iface` / `Svc.Client` | a client held only as an untyped value |
 | rmi | `endpoint:rmi:<pkg.Interface>/<method>` | exact | Java `interface X extends Remote` ↔ `implements X` / `Naming.lookup` | a lookup name that is not a literal interface type |
@@ -327,10 +330,39 @@ JSON-RPC also covers jayson `new jayson.Method({ handler })`, jsonrpsee
 (`textDocument/hover`, `launch`, …), and a PHP top-level `$client->request("x")` on
 `script:<file>`.
 
+## Raw TCP / UDP sockets
+
+`cg_code_graph/sockets.py` records `endpoint:tcp:<port>` and `endpoint:udp:<port>` from listen / bind
+versus connect / send. A listener `RECEIVED_BY` its handler and stores `bind_address` plus
+`exposure` (`all` / `loopback` / `specific`). A unix-socket path is `bind_address` on
+`endpoint:unix:<path>`. A port read from the environment without a value is `env:<KEY>`;
+`cg index` matches that name to a numbered port whose `port_envs` lists the same key, and
+`cg link` repeats the match across repositories.
+
+Part 2 (`cg_code_graph/sockets_part2.py`) adds:
+
+- C / C++: Boost.Asio `tcp::acceptor` / `udp::socket`, Winsock `WSAStartup` with `bind` /
+  `connect`, ENet, libcoap, oscpack.
+- Rust: quinn, `coap-lite`, `rosc`, `mdns-sd`, renet.
+- JS / TS: `RTCPeerConnection` data channels, node-osc `new Client(host, port)` /
+  `new Server(port)`, `coap.createServer` routing on `req.url`.
+- Python: aioquic `serve` / `connect` with `alpn_protocols`.
+- Java / Kotlin: Netty `ServerBootstrap.bind` / `Bootstrap.connect`.
+- Swift / PHP: SwiftNIO bootstraps, ReactPHP `SocketServer` / `Connector`, Swoole servers.
+- Go: `net.Listen` / `net.Dial` (`tcp` / `udp` / `unix`), `ListenUDP`, quic-go
+  `ListenAddr` / `DialAddr`.
+
+Custom QUIC is `endpoint:quic:<alpn>@<port>`. WebRTC `iceServers` `stun:` / `turn:` URLs
+become `external:stun:` / `external:turn:` nodes with `CONNECTS_TO`. `NSBonjourServices` in
+`Info.plist` is an mDNS browse. `redis.conf` and indexed `.ini` / `.conf` files supply
+server ports (`port 6379`, `port = 8125`). Custom framing pairs a first-byte or `type`
+switch with the sender's constants as `endpoint:tcp:<port>#<type>` (heuristic).
+
 ## Not covered yet
 
 - Guards on Bull processors are not copied onto the adapted `job` node, so `unguarded` is not
   checked there.
 - `schema_mismatch` needs `schema` on both sides.
-- Go sockets are not modelled yet.
 - GraphQL: a nested selection is linked only when the schema maps the parent field to an object type. Federation `_entities` / `_service` stay undeclared unless the schema lists them.
+- Socket framing and ENet / renet channel ids are heuristic: a type or channel that is not a
+  literal or a same-project constant stays unlinked. QUIC without a readable ALPN uses `*`.

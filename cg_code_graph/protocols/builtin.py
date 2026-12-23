@@ -176,8 +176,16 @@ register(Protocol("process", "ipc", "Child process running an in-repo program: e
 
 # ---- raw sockets (#39, cg_code_graph/sockets.py): endpoint:tcp:<port> / endpoint:udp:<port> (env:<KEY> without a value)
 register(Protocol("tcp", "tcp", "Raw TCP socket: connect -> listener on the same port (listen / bind vs connect; "
-                  "bind address and exposure on the listener)"))
+                  "bind address and exposure on the listener). Custom framing types are `endpoint:tcp:<port>#<type>`"))
 register(Protocol("udp", "udp", "Raw UDP socket: send_to / connect -> socket bound on the same port", fanout=True))
+register(Protocol("quic", "quic", "Custom QUIC protocol: `endpoint:quic:<alpn>@<port>` from quinn, aioquic and quic-go "
+                  "(ALPN `*` when the source names no protocol)", fanout=True))
+register(Protocol("webrtc-dc", "udp", "WebRTC data channel label: `createDataChannel(label)` -> `ondatachannel` label "
+                  "check (`*` when the handler does not name a label)", matcher=M.glob, fanout=True))
+register(Protocol("enet", "udp", "ENet host / peer: `enet_host_create` vs `enet_host_connect` by port; channel and "
+                  "packet ids as `<port>#<channel>` / `<port>#pkt<id>` (heuristic)", fanout=True))
+register(Protocol("renet", "udp", "renet netcode: server vs client by port; channel and packet ids as `<port>#<channel>` "
+                  "/ `<port>#pkt<id>` (heuristic)", fanout=True))
 
 # UDP application protocols with a shared name (#39, cg_code_graph/udp_apps.py)
 register(Protocol("mdns", "udp", "mDNS / DNS-SD service type: browse -> advertise (zeroconf, bonjour, NWBrowser / "
