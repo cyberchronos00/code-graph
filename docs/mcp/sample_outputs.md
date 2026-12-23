@@ -28,6 +28,7 @@ Server: `code-graph`, DB: combined graph of `examples/bookstore-api` + `examples
 - `affected`: Use with a list of changed files (or a git base): the tests and entry points they reach. For a review of a whole diff with callers and siblings use diff_impact. tests_for adds runner-ready commands and uncovered symbols.
 - `tests_for`: Use to pick the tests to run for a diff, a --since SHA, or named symbols / files: covering tests, why each matched, runner-ready commands, and production symbols with no test.
 - `branches`: Use before adding an enum case or union variant: every switch / when / match site, the cases it handles explicitly, the declared cases it misses, and whether a default / else / _ catch-all is present. check(diff=...) flags a new case that falls into those catch-alls.
+- `onboard`: Use first on an unfamiliar repository, before grep or prose docs: a compact architectural map (stack, modules, entrypoints, hubs, tests) inside a token budget. brief starts from a task; explore answers how something works.
 - `pack`: Use when you already know the symbol, file or diff you are about to edit: one token-budgeted context slice (definition, 1-hop signatures, tests) with coverage confidence. brief starts from a task description; snippet reads one body.
 - `node`: Use to inspect one symbol without reading its file: kind, file:line, doc, edge counts. search finds candidates; snippet prints the source.
 - `snippet`: Use instead of opening a whole file: the source of one symbol with line numbers. node gives metadata only.
@@ -291,6 +292,45 @@ OrderStatus  enum  examples/bookstore-web/app/utils/orderStatus.ts:2  cases: Pen
 sites: 2  catch-all: 1
   examples/bookstore-web/app/utils/orderStatus.ts:9  orderStatusLabel  switch  explicit: Pending, Paid  missing: Shipped  catch-all: yes
   examples/bookstore-web/app/utils/orderStatus.ts:20  orderStatusKnown  switch  explicit: Pending, Paid, Shipped  missing: -  catch-all: no
+```
+
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
+
+## `onboard {'budget': 1200}`  (2569 chars)
+
+```
+# onboard
+stack: env,javascript,php,sql,ts  frameworks: -  files=44  symbols=255  sha=bookstore-api:945ff600060c,bookstore-web:945ff600060c  freshness=unknown
+## modules
+bookstore-api/  data  files=32  symbols=170
+bookstore-web/  ui  files=12  symbols=33
+## surface
+entrypoints: admin_panel=1  artisan_command=1  channel_auth=1  http_route=14  ui_global=1  ui_page=3
+http_route ×14  DELETE /api/v1/{store}/admin/reports/{report}, GET /api/v1/{store}/admin/archive, GET /api/v1/{store}/admin/inventory
+ui_page ×3  /, /orders, /reports/:id
+admin_panel ×1  BookResource
+artisan_command ×1  bookstore:sync-warehouse
+channel_auth ×1  App.Models.User.{id}
+ui_global ×1  app/layouts/default.vue
+routes: DELETE /api/v1/{store}/admin/reports/{report} @bookstore-api/routes/api.php:15; GET /api/v1/{store}/admin/archive @bookstore-api/routes/api.php:17; GET /api/v1/{store}/admin/inventory @bookstore-api/routes/api.php:16; GET /api/v1/{store}/admin/reports/summary @bookstore-api/routes/api.php:13; GET /api/v1/{store}/admin/reports/top @bookstore-api/routes/api.php:12; GET /api/v1/{store}/admin/reports/top/export.{format} @bookstore-api/routes/api.php:14; POST /api/orders/{order}/checkout @bookstore-api/routes/api.php:32; POST /api/v1/admin/books @bookstore-api/routes/api.php:26
+routes: +6 more
+pages: /; /orders; /reports/:id
+stores: store:useSessionStore; table:books; table:orders; table:stores; table:users; table:warehouse_stock
+jobs: bookstore:sync-warehouse @bookstore-api/app/Console/Commands/SyncWarehouseCommand.php:10
+## hubs
+bookstore-api/app/Http/Controllers/ReportController.php  fan_in=8
+bookstore-api/app/Http/Controllers/OrderController.php  fan_in=6
+bookstore-api/app/Services/StockService.php  fan_in=5
+bookstore-api/routes/api.php  fan_in=5
+bookstore-web/app/composables/useReports.ts  fan_in=5
+bookstore-api/app/Events/OrderShipped.php  fan_in=4
+bookstore-api/app/Http/Controllers/Admin/BookController.php  fan_in=4
+bookstore-api/app/Models/Store.php  fan_in=4
+primitives: ReportController (bookstore-api/app/Http/Controllers/ReportController.php, fan_in=4); OrderController (bookstore-api/app/Http/Controllers/OrderController.php, fan_in=3); useApi (bookstore-web/app/composables/useApi.ts, fan_in=3); getSetting (bookstore-api/app/Models/Store.php, fan_in=3); BookController (bookstore-api/app/Http/Controllers/Admin/BookController.php, fan_in=2); BookResource (bookstore-api/app/Http/Resources/BookResource.php, fan_in=2)
+## tests
+test_files: 0
+runners: artisan (`php artisan test`)
+budget: 643/1200 tokens  omitted: hub_symbols=47 hubs=18 routes=6
 ```
 
 structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`

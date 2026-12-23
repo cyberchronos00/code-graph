@@ -33,7 +33,7 @@ python -m cg_code_graph doctor
 
 ## Prebuilt graph
 
-A fresh runner can restore a graph that CI packed on `main`, then catch up with `cg refresh`, instead of a cold `cg index`.
+A fresh runner can restore a graph that CI packed on `main`, then catch up with `cg refresh`, instead of a cold `cg index`. After the graph is in place, `cg onboard --db out/graph.db --output out/onboard.md` writes a compact orientation map that agents can read without walking the tree.
 
 On each push to `main`, pack and upload the artifact:
 

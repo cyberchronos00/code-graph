@@ -19,6 +19,7 @@
   python -m cg_code_graph.cli rules [--dir ROOT] [--target agents|claude|cursor] [--all] [--dry-run]
   python -m cg_code_graph.cli pack --db out/graph.db [-o code-graph.tar.gz]
   python -m cg_code_graph.cli pack <target> --budget 4000 --db ...   (token-budgeted context pack)
+  python -m cg_code_graph.cli onboard --db ... [--budget 1200] [--format markdown|json] [--output PATH]
   python -m cg_code_graph.cli fetch [SOURCE] [--db out/graph.db] [--refresh] [--fallback-index]
   python -m cg_code_graph.cli stats --session [--since TS] [--json]
   python -m cg_code_graph.cli channels [PATTERN] --db ...   (who can join, which events publish, which client code listens)
@@ -832,6 +833,19 @@ def _main(argv=None):
     p.add_argument("--root", help="project root for git and relative paths (default: the indexed root)")
     p.add_argument("--auto-refresh", action="store_true",
                    help="incrementally refresh stale files before answering")
+    p = sub.add_parser("onboard", help="compact graph-generated repo orientation: stack, modules, "
+                       "entrypoints, hubs, tests; stays inside --budget tokens")
+    p.add_argument("--db", default="out/graph.db", help="graph file (default: out/graph.db)")
+    p.add_argument("--budget", type=int, default=None,
+                   help="token budget (default 1200)")
+    p.add_argument("--format", dest="fmt", default=None, choices=["markdown", "json"],
+                   help="markdown (default) or json")
+    p.add_argument("--json", action="store_true", help="same as --format json")
+    p.add_argument("--output", "-o", dest="output",
+                   help="write the orientation to this path (also prints to stdout)")
+    p.add_argument("--root", help="project root for runner detection and freshness (default: the indexed root)")
+    p.add_argument("--auto-refresh", action="store_true",
+                   help="incrementally refresh stale files before answering")
     p = sub.add_parser("fetch", help="restore a prebuilt graph from a path, URL, or GitHub artifact / release")
     p.add_argument("source", nargs="?", help="local file or directory, file:// path, or http(s) URL")
     p.add_argument("--db", default="out/graph.db", help="graph file to replace (default: out/graph.db)")
@@ -1174,6 +1188,8 @@ def _main(argv=None):
             return pack_context_cmd(a)
         from .prebuilt import pack_cmd
         return pack_cmd(a.db, a.out, a.json)
+    if a.cmd == "onboard":
+        return onboard_cmd(a)
     if a.cmd == "fetch":
         from .prebuilt import fetch_cmd
         source = a.source or a.from_
@@ -1769,6 +1785,38 @@ def check_cmd(a) -> int:
         return 2
     print(C.to_json(res) if a.json or a.fmt == "json" else C.render(res))
     return res["exit_code"]
+
+
+def onboard_cmd(a) -> int:
+    """`cg onboard`: compact repo orientation. Exit 0, 2 on missing DB / usage."""
+    from .onboard import DEFAULT_BUDGET, format_result, onboard
+    if not a.db or not os.path.isfile(a.db):
+        print("cg onboard: no graph found: give --db", file=sys.stderr)
+        return 2
+    if a.auto_refresh:
+        try:
+            _maybe_auto_refresh(a)
+        except Exception:  # noqa: BLE001
+            pass
+    st = GraphStore(a.db)
+    try:
+        root = a.root or (st.meta() or {}).get("root")
+        try:
+            res = onboard(st, budget=a.budget if a.budget is not None else DEFAULT_BUDGET,
+                          root=root, db=a.db,
+                          fmt="json" if a.json or a.fmt == "json" else (a.fmt or "markdown"))
+        except ValueError as ex:
+            print(f"cg onboard: {ex}", file=sys.stderr)
+            return 2
+        fmt = "json" if a.json or a.fmt == "json" else (a.fmt or "markdown")
+        text = format_result(res, fmt)
+        if a.output:
+            from pathlib import Path
+            Path(a.output).write_text(text + ("" if text.endswith("\n") else "\n"), encoding="utf-8")
+        print(text)
+        return 0
+    finally:
+        st.db.close()
 
 
 def pack_context_cmd(a) -> int:

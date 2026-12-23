@@ -52,6 +52,7 @@ PHRASES = {   # question -> the tool the first suggestion must name
     "where is currency resolved differently": "resolutions",
     "what depends on the table orders": "reaches",
     "how does the refund flow work": "explore",
+    "onboard me to this unfamiliar repository": "onboard",
 }
 
 

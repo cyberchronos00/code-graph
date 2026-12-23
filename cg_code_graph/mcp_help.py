@@ -16,6 +16,10 @@ HEADS: dict[str, tuple[str, str]] = {
               "starting-scope pack (starting points, connections, reuse, tests, snippets). explore answers "
               "\"how does X work\"; brief is the edit-ready pack.",
               'brief(task="place an order")'),
+    "onboard": ("Use first on an unfamiliar repository, before grep or prose docs: a compact architectural map "
+                "(stack, modules, entrypoints, hubs, tests) inside a token budget. brief starts from a task; "
+                "explore answers how something works.",
+                'onboard(budget=1200)'),
     "pack": ("Use when you already know the symbol, file or diff you are about to edit: one token-budgeted "
              "context slice (definition, 1-hop signatures, tests) with coverage confidence. brief starts from "
              "a task description; snippet reads one body.",
@@ -194,7 +198,8 @@ def unknown_tool_hint(name: str, tools: list[str]) -> str:
     close = difflib.get_close_matches(name, tools, n=3, cutoff=0.5)
     alias = {"diff-impact": "diff_impact", "tests": "tests_covering", "tests-for": "tests_for",
              "branches": "branches", "switch": "branches",
-             "context": "pack", "find": "search", "grep": "search",
+             "context": "pack", "orientation": "onboard", "overview": "onboard",
+             "find": "search", "grep": "search",
              "who_calls": "callers", "usages": "callers", "source": "snippet", "show": "node", "api-calls": "api_calls"}
     if name in alias and alias[name] in tools:
         close = [alias[name]] + [c for c in close if c != alias[name]]

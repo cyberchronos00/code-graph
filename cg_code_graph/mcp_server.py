@@ -2,7 +2,7 @@
 
 Run:  .venv/bin/python -m cg_code_graph.mcp_server --db out/graph.db [--root path/to/project --gates path/to/gates.json] [--plans plans/]
 
-Tools: how, brief, check, explore, diff_impact, verify, reuse, reaches, impact, callers, siblings, writers, readers, roundtrip, lint_async_state, routes, node, search, stats, status, starters, index, downstream, path,
+Tools: how, brief, onboard, check, explore, diff_impact, verify, reuse, reaches, impact, callers, siblings, writers, readers, roundtrip, lint_async_state, routes, node, search, stats, status, starters, index, downstream, path,
 api_calls, resolutions, channels, bridges, protocol_links, llm_tools, external_systems, tests_covering, affected, tests_for, pack, coverage, platforms, platform_divergence, plan_list, plan_load, plan_validate, plan_check, plan_baseline (planned-change layer,
 plans/<name>.yaml).
 Point --db at a combined graph (`cg link`, any number of repos) to query across repos (pages -> routes -> tables).
@@ -68,6 +68,7 @@ GUIDE = (
         "Code graph of a project: classes, functions, routes, commands, jobs, pages, DB tables/columns, connections, "
         "config/env keys, each edge with file:line evidence and a confidence (exact / resolved / heuristic). Stacks: "
         "For a task or issue, start with `brief`: a budgeted pack of starting points, connections, reuse, tests and snippets. "
+        "On an unfamiliar repository, `onboard` returns a compact architectural map (stack, modules, entrypoints, hubs, tests) inside a token budget. "
         "For one known symbol, file or diff, `pack` returns a token-budgeted context slice (definition, 1-hop signatures, tests) with coverage confidence. "
         "For a broad question ('how does X work') start with `explore`: source, entry points, call paths and blast radius in one call. "
         "Laravel, Django (django-ninja, DRF), FastAPI/Starlette, Flask, NestJS, Next.js, Express/Fastify/Koa/Hono/Elysia, Nuxt/Vue, React Router / Remix, Flutter/Dart, Rust, C, C++. "
@@ -99,6 +100,7 @@ GUIDE = (
         "direct (the test calls or requests it) and transitive (through application code). `tests_for` maps a diff, "
         "`since` SHA, symbols or files to covering tests, runner-ready commands and uncovered production symbols. "
         "`pack` returns a token-budgeted context slice for a symbol, file or diff, with coverage confidence. "
+        "`onboard` returns a compact architectural map of the indexed repo (stack, modules, entrypoints, hubs, tests) inside a token budget. "
         "`branches` lists switch / when / match sites over an enum or union, missing cases, and catch-all arms. "
         "Platforms: code under a platform condition (#[cfg(windows)], cfg!, #ifdef _WIN32, Platform.OS / Platform.select, "
         "Platform.isIOS / kIsWeb, .ios.ts / .android.ts / .native.ts files, Dart conditional imports) is tagged with "
@@ -1632,6 +1634,24 @@ def branches(symbol: str, catch_all_only: bool = False, format: str = "text") ->
 
 
 @tool
+def onboard(budget: int = 1200, format: str = "markdown") -> str:
+    """Compact architectural map of this indexed repository: languages and frameworks,
+    module boundaries, entrypoints / routes / stores / jobs, high-fan-in hubs, and
+    test roots with detected runners. Stays inside `budget` tokens (default 1200).
+    `format` is `markdown` (default) or `json`. Prefer this on an unfamiliar repo
+    before grep or reading prose docs; `brief` starts from a task description."""
+    from .onboard import DEFAULT_BUDGET, format_result, onboard as _onboard
+    root = STATE["root"] or (_st().meta() or {}).get("root")
+    try:
+        res = _onboard(_st(), budget=budget if budget is not None else DEFAULT_BUDGET,
+                       root=root, db=STATE.get("db"), fmt=format or "markdown")
+    except ValueError as ex:
+        return f"onboard: {ex}"
+    _scope(whole=True)
+    return format_result(res, format or "markdown")
+
+
+@tool
 def pack(target: str | None = None, file: str | None = None, diff: str | None = None,
          since: str | None = None, budget: int = 4000, format: str = "markdown") -> str:
     """Token-budgeted context for one symbol, a file, or a git diff. Packs the target definition,
@@ -2483,7 +2503,7 @@ def _aliases() -> dict:
         return {}
 
 
-_CORE_TOOLS = ("brief", "check", "explore", "pack", "search", "node", "snippet", "impact", "reaches", "callers", "routes",
+_CORE_TOOLS = ("brief", "onboard", "check", "explore", "pack", "search", "node", "snippet", "impact", "reaches", "callers", "routes",
                 "downstream", "path", "coverage", "index", "graphs", "how", "status")
 
 
