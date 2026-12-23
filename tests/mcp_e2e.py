@@ -37,6 +37,7 @@ CALLS = [
     ("branches", {"symbol": "OrderStatus"}),
     ("onboard", {"budget": 1200}),
     ("pack", {"target": "StockService::reserve", "budget": 800}),
+    ("primitives", {"limit": 8, "min_callers": 2}),
     ("coverage", {}),
     ("siblings", {"symbol": "StockService::reserveLocal", "limit": 6}),
     ("siblings", {"symbol": "StockService::reserve"}),
@@ -156,6 +157,9 @@ def check(outs: dict):
     assert "# onboard" in oriented and "## modules" in oriented and "budget:" in oriented
     packed = get("pack")
     assert "# pack" in packed and "confidence:" in packed and "budget:" in packed
+    prim = get("primitives")
+    assert "# primitives" in prim and "fan_in=" in prim
+    assert "class Controller" in prim or "Controller" in prim
     br = get("branches")
     assert "OrderStatus" in br and "catch-all" in br
     # replies carry repo-relative paths only

@@ -30,6 +30,7 @@ Server: `code-graph`, DB: combined graph of `examples/bookstore-api` + `examples
 - `branches`: Use before adding an enum case or union variant: every switch / when / match site, the cases it handles explicitly, the declared cases it misses, and whether a default / else / _ catch-all is present. check(diff=...) flags a new case that falls into those catch-alls.
 - `onboard`: Use first on an unfamiliar repository, before grep or prose docs: a compact architectural map (stack, modules, entrypoints, hubs, tests) inside a token budget. brief starts from a task; explore answers how something works.
 - `pack`: Use when you already know the symbol, file or diff you are about to edit: one token-budgeted context slice (definition, 1-hop signatures, tests) with coverage confidence. brief starts from a task description; snippet reads one body.
+- `primitives`: Use BEFORE writing a helper, wrapper, UI component, store or base class: ranked shared abstractions already reused across files. reuse matches a description; primitives lists what the repo already treats as shared. Filter with path, kind, category or query.
 - `node`: Use to inspect one symbol without reading its file: kind, file:line, doc, edge counts. search finds candidates; snippet prints the source.
 - `snippet`: Use instead of opening a whole file: the source of one symbol with line numbers. node gives metadata only.
 - `search`: Use to find a symbol's id or file when you only know part of its name (instead of grep). For one symbol's details use node; for its source use snippet.
@@ -300,7 +301,7 @@ structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php"
 
 ```
 # onboard
-stack: env,javascript,php,sql,ts  frameworks: -  files=44  symbols=255  sha=bookstore-api:945ff600060c,bookstore-web:945ff600060c  freshness=unknown
+stack: env,javascript,php,sql,ts  frameworks: -  files=44  symbols=255  sha=bookstore-api:1d12f008bb3b,bookstore-web:1d12f008bb3b  freshness=unknown
 ## modules
 bookstore-api/  data  files=32  symbols=170
 bookstore-web/  ui  files=12  symbols=33
@@ -413,6 +414,29 @@ budget: 764/800 tokens
 ```
 
 structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}}}`
+
+## `primitives {'limit': 8, 'min_callers': 2}`  (1213 chars)
+
+```
+# primitives
+scope: path=-  kind=-  category=-  query=-  min_callers=2
+1. Controller  class  bookstore-api/app/Http/Controllers/Controller.php:5  fan_in=8 modules=2 edges=8  exported  [-]
+  abstract class Controller
+2. getSetting  method  bookstore-api/app/Models/Store.php:10  fan_in=3 modules=3 edges=3  exported  [db_query]
+  public function getSetting(string $key, mixed $default = null): mixed
+3. useApi  composable  bookstore-web/app/composables/useApi.ts:11  fan_in=3 modules=2 edges=3  exported  [ui_component,http_api]
+  export const useApi = () => {
+4. StockService  class  bookstore-api/app/Services/StockService.php:8  fan_in=2 modules=1 edges=2  exported  [-]
+  class StockService
+5. reserve  method  bookstore-api/app/Services/StockService.php:10  fan_in=2 modules=1 edges=2  exported  [utility]
+  public function reserve(string $isbn): array
+6. useReports  composable  bookstore-web/app/composables/useReports.ts:6  fan_in=2 modules=2 edges=2  exported  [ui_component]
+  export const useReports = () => {
+7. TopQuery  type  bookstore-web/app/utils/params.ts:1  fan_in=2 modules=2 edges=2  exported  [db_query]
+  export type TopQuery = { category_id?: number, timezone?: string, date_from?: string }
+```
+
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
 
 ## `coverage {}`  (618 chars)
 

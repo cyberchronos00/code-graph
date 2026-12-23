@@ -24,6 +24,10 @@ HEADS: dict[str, tuple[str, str]] = {
              "context slice (definition, 1-hop signatures, tests) with coverage confidence. brief starts from "
              "a task description; snippet reads one body.",
              'pack(target="OrderService::place", budget=4000)'),
+    "primitives": ("Use BEFORE writing a helper, wrapper, UI component, store or base class: ranked shared "
+                   "abstractions already reused across files. reuse matches a description; primitives lists "
+                   "what the repo already treats as shared. Filter with path, kind, category or query.",
+                   'primitives(path="app", category="http_api")'),
     "check": ("Use last, at the end of a task and before opening a PR: one pass/fail gate of what the diff "
               "changed, what it affects, and new findings versus already on base. Pass diff or since for the "
               "structural gate (unupdated callers, dangling exports, contracts, cycles, boundaries, untested "

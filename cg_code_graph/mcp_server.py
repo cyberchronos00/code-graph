@@ -2,7 +2,7 @@
 
 Run:  .venv/bin/python -m cg_code_graph.mcp_server --db out/graph.db [--root path/to/project --gates path/to/gates.json] [--plans plans/]
 
-Tools: how, brief, onboard, check, explore, diff_impact, verify, reuse, reaches, impact, callers, siblings, writers, readers, roundtrip, lint_async_state, routes, node, search, stats, status, starters, index, downstream, path,
+Tools: how, brief, onboard, check, explore, diff_impact, verify, reuse, primitives, reaches, impact, callers, siblings, writers, readers, roundtrip, lint_async_state, routes, node, search, stats, status, starters, index, downstream, path,
 api_calls, resolutions, channels, bridges, protocol_links, llm_tools, external_systems, tests_covering, affected, tests_for, pack, coverage, platforms, platform_divergence, plan_list, plan_load, plan_validate, plan_check, plan_baseline (planned-change layer,
 plans/<name>.yaml).
 Point --db at a combined graph (`cg link`, any number of repos) to query across repos (pages -> routes -> tables).
@@ -70,6 +70,7 @@ GUIDE = (
         "For a task or issue, start with `brief`: a budgeted pack of starting points, connections, reuse, tests and snippets. "
         "On an unfamiliar repository, `onboard` returns a compact architectural map (stack, modules, entrypoints, hubs, tests) inside a token budget. "
         "For one known symbol, file or diff, `pack` returns a token-budgeted context slice (definition, 1-hop signatures, tests) with coverage confidence. "
+        "Before writing a helper or wrapper, `primitives` ranks shared abstractions already reused across files. "
         "For a broad question ('how does X work') start with `explore`: source, entry points, call paths and blast radius in one call. "
         "Laravel, Django (django-ninja, DRF), FastAPI/Starlette, Flask, NestJS, Next.js, Express/Fastify/Koa/Hono/Elysia, Nuxt/Vue, React Router / Remix, Flutter/Dart, Rust, C, C++. "
         "Check the blast radius before editing: `reaches` lists everything that depends on a symbol/column/connection "
@@ -101,6 +102,7 @@ GUIDE = (
         "`since` SHA, symbols or files to covering tests, runner-ready commands and uncovered production symbols. "
         "`pack` returns a token-budgeted context slice for a symbol, file or diff, with coverage confidence. "
         "`onboard` returns a compact architectural map of the indexed repo (stack, modules, entrypoints, hubs, tests) inside a token budget. "
+        "`primitives` ranks shared helpers, wrappers, UI components, stores and base classes by fan-in. "
         "`branches` lists switch / when / match sites over an enum or union, missing cases, and catch-all arms. "
         "Platforms: code under a platform condition (#[cfg(windows)], cfg!, #ifdef _WIN32, Platform.OS / Platform.select, "
         "Platform.isIOS / kIsWeb, .ios.ts / .android.ts / .native.ts files, Dart conditional imports) is tagged with "
@@ -1672,6 +1674,31 @@ def pack(target: str | None = None, file: str | None = None, diff: str | None = 
         return f"pack: {ex}"
     _scope([s["id"] for s in res.get("seeds") or [] if s.get("id")])
     return format_result(res, format or "markdown")
+
+
+@tool
+def primitives(path: str = "", kind: str = "", category: str = "", query: str = "",
+               limit: int = 20, min_callers: int = 2, format: str = "text") -> str:
+    """Rank high-centrality helpers, wrappers, UI components, stores and base classes
+    by fan-in (distinct calling files / modules and call / import / render / extends
+    edges). Each row has export status, a brief signature, file:line and inferred
+    category tags (`http_api`, `ui_component`, `state_store`, `db_query`, `auth`,
+    `formatting`, `utility`). `path` scopes to a directory or module; `kind` filters
+    node kinds; `category` and `query` answer questions such as which wrappers already
+    cover HTTP, dialogs, formatting, auth or DB access. `format` is `text` (default)
+    or `json`. Prefer this over grep when you need to reuse an existing abstraction."""
+    from .primitives import DEFAULT_LIMIT, DEFAULT_MIN_CALLERS, discover, format_result
+    try:
+        root = STATE["root"] or (_st().meta() or {}).get("root")
+        res = discover(_st(), path=path or None, kind=kind or None, category=category or None,
+                       query=query or None,
+                       limit=limit if limit is not None else DEFAULT_LIMIT,
+                       min_callers=min_callers if min_callers is not None else DEFAULT_MIN_CALLERS,
+                       root=root)
+    except ValueError as ex:
+        return f"primitives: {ex}"
+    _scope(whole=True)
+    return format_result(res, format or "text")
 
 
 @tool
