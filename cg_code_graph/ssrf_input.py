@@ -11,11 +11,19 @@ assigned from them, and looks at the URL argument of outbound HTTP calls and DNS
                         $_REQUEST / $_COOKIE, route parameters of controller actions
               Python    Django request.GET|POST|data|query_params|headers|META, Flask request.args|form|json|values|headers,
                         FastAPI / Starlette handler parameters and request.query_params, Django URL kwargs
+              Dart      request.url.queryParameters, shelf Request
+              Kotlin    call.request.queryParameters, @RequestParam / @QueryParam
+              Swift     req.query / request.url.query (Vapor)
+              Rust      axum Query / Path extractors
     sinks     TS / JS   fetch / $fetch / axios / got / ky / needle / undici / node http(s), dns.lookup / resolve*
               PHP       Http:: (Laravel), Guzzle clients, curl_init / CURLOPT_URL, file_get_contents / fopen, gethostbyname /
                         dns_get_record
               Python    requests / httpx / aiohttp (modules and sessions / clients), urllib urlopen, socket.gethostbyname /
                         getaddrinfo
+              Dart      http.get / dio.get / Dio().get
+              Kotlin    Ktor / OkHttp / Retrofit client calls
+              Swift     URLSession / Alamofire
+              Rust      reqwest::get and Client get / post
     flow      same function (direct use, local variables, template / f-string / concatenation / sprintf / format,
               `new URL(x)` / urljoin) and one helper level: a handler passes an input-derived value to a function (a CALLS
               edge) whose URL uses that parameter
@@ -37,7 +45,8 @@ from .tests_index import is_test_node
 
 MAX_BYTES = 1_500_000
 JS_EXT = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte"}
-LANG = {".py": "py", ".php": "php", **{e: "js" for e in JS_EXT}}
+LANG = {".py": "py", ".php": "php", ".dart": "dart", ".kt": "kt", ".kts": "kt", ".swift": "swift", ".rs": "rs",
+        **{e: "js" for e in JS_EXT}}
 FN_KINDS = ("function", "method", "constructor")
 SCALARS = {"str", "int", "float", "bool", "string", "number", "boolean", "bytes", "uuid", "uuid.uuid", "any", "optional[str]",
            "str | none", "none", "mixed", "array", "integer", "double", "path"}
@@ -92,7 +101,29 @@ PY_SOURCES: list[tuple[re.Pattern, callable]] = [
     (re.compile(r"""\brequest\s*\.\s*(?:get_data|body|text)\b"""), lambda m: ("body", None)),
     (re.compile(r"""\bawait\s+request\s*\.\s*(?:json|form|body)\s*\(\s*\)"""), lambda m: ("body", None)),
 ]
-SOURCES = {"js": JS_SOURCES, "php": PHP_SOURCES, "py": PY_SOURCES}
+DART_SOURCES: list[tuple[re.Pattern, callable]] = [
+    (re.compile(r"""\b(?:request|req)\s*\.\s*(?:url\s*\.\s*)?queryParameters(?:\s*\[\s*['"]([^'"]+)['"]\s*\])?"""),
+     lambda m: ("query", m.group(1))),
+    (re.compile(r"""\b(?:request|req)\s*\.\s*(?:headers)\s*\[\s*['"]([^'"]+)['"]\s*\]"""), lambda m: ("header", m.group(1))),
+]
+KT_SOURCES: list[tuple[re.Pattern, callable]] = [
+    (re.compile(r"""\b(?:call|request)\s*\.\s*(?:request\s*\.\s*)?queryParameters\s*\[\s*["']([^"']+)["']\s*\]"""),
+     lambda m: ("query", m.group(1))),
+    (re.compile(r"""@(?:RequestParam|QueryParam)\s*(?:\(\s*(?:value\s*=\s*)?["']([^"']+)["']\s*\))?"""),
+     lambda m: ("query", m.group(1))),
+    (re.compile(r"""\b(?:call|request)\s*\.\s*receive(?:Text|Parameters)?\s*\("""), lambda m: ("body", None)),
+]
+SWIFT_SOURCES: list[tuple[re.Pattern, callable]] = [
+    (re.compile(r"""\b(?:req|request)\s*\.\s*query\s*\[\s*([A-Za-z_][\w]*)\s*\.\s*self"""), lambda m: ("query", m.group(1))),
+    (re.compile(r"""\b(?:req|request)\s*\.\s*query\s*\[\s*["']([^"']+)["']\s*\]"""), lambda m: ("query", m.group(1))),
+    (re.compile(r"""\b(?:req|request)\s*\.\s*url\s*\.\s*query"""), lambda m: ("query", None)),
+]
+RS_SOURCES: list[tuple[re.Pattern, callable]] = [
+    (re.compile(r"""\bQuery\s*\(\s*(?:mut\s+)?([A-Za-z_][\w]*)\s*\)"""), lambda m: ("query", m.group(1))),
+    (re.compile(r"""\b(?:params|query)\s*\.\s*(?:get\s*\(\s*)?["']([^"']+)["']"""), lambda m: ("query", m.group(1))),
+]
+SOURCES = {"js": JS_SOURCES, "php": PHP_SOURCES, "py": PY_SOURCES, "dart": DART_SOURCES, "kt": KT_SOURCES,
+           "swift": SWIFT_SOURCES, "rs": RS_SOURCES}
 
 # ------------------------------------------------------------------ sinks: (kind, lib, regex, url arg index, tail)
 SinkT = tuple
@@ -129,7 +160,28 @@ PY_SINKS: list[SinkT] = [
     ("dns", "socket", re.compile(r"\bsocket\s*\.\s*(?:gethostbyname|gethostbyname_ex|getaddrinfo|getfqdn|gethostbyaddr)\s*\("), 0),
     ("dns", "dnspython", re.compile(r"\bdns\s*\.\s*resolver\s*\.\s*(?:resolve|query)\s*\(|\bresolver\s*\.\s*(?:resolve|query)\s*\("), 0),
 ]
-SINKS = {"js": JS_SINKS, "php": PHP_SINKS, "py": PY_SINKS}
+DART_SINKS: list[SinkT] = [
+    ("ssrf", "http", re.compile(r"(?<![\w.])(?:http\s*\.\s*)?(?:get|post|put|patch|delete|head|read)\s*\("), 0),
+    ("ssrf", "dio", re.compile(r"(?<![\w.])(?:dio|Dio\s*\(\s*\))\s*\.\s*(?:get|post|put|patch|delete|head|request)\s*\("), 0),
+    ("dns", "dns", re.compile(r"\bInternetAddress\s*\.\s*lookup\s*\("), 0),
+]
+KT_SINKS: list[SinkT] = [
+    ("ssrf", "ktor", re.compile(r"(?<![\w.])(?:client|httpClient|http)\s*\.\s*(?:get|post|put|patch|delete|request|submitForm)\s*[<(]"), 0),
+    ("ssrf", "okhttp", re.compile(r"\bRequest\s*\.\s*Builder\s*\(\s*\)\s*\.\s*url\s*\("), 0),
+    ("ssrf", "url", re.compile(r"\bURL\s*\(\s*"), 0),
+]
+SWIFT_SINKS: list[SinkT] = [
+    ("ssrf", "urlsession", re.compile(r"\bURLSession\b[\s\S]{0,80}?\.\s*(?:data|dataTask|download)\s*\("), 0),
+    ("ssrf", "urlsession", re.compile(r"\.\s*(?:data|dataTask)\s*\(\s*(?:from|with)\s*:"), 0),
+    ("ssrf", "alamofire", re.compile(r"\bAF\s*\.\s*(?:request|download)\s*\("), 0),
+    ("ssrf", "url", re.compile(r"\bURL\s*\(\s*string\s*:"), 0),
+]
+RS_SINKS: list[SinkT] = [
+    ("ssrf", "reqwest", re.compile(r"\breqwest\s*::\s*(?:blocking\s*::\s*)?get\s*\("), 0),
+    ("ssrf", "reqwest", re.compile(r"(?<![\w.])(?:client|http)\s*\.\s*(?:get|post|put|patch|delete|head|request)\s*\("), 0),
+]
+SINKS = {"js": JS_SINKS, "php": PHP_SINKS, "py": PY_SINKS, "dart": DART_SINKS, "kt": KT_SINKS,
+         "swift": SWIFT_SINKS, "rs": RS_SINKS}
 
 ALLOW_WORD = re.compile(r"allow|white_?list|trusted|safe_?host|permitted|known_?host", re.I)
 CONST_NAME = re.compile(r"(?<![\w$.])[A-Z][A-Z0-9_]{3,}\b|self::[A-Z][A-Z0-9_]+")
@@ -268,6 +320,10 @@ ASSIGN = {
     "js": re.compile(r"""^[ \t]*(?:export\s+)?(?:(?:const|let|var)\s+)?(?P<lhs>[A-Za-z_$][\w$]*|\{[^}=\n]*\}|\[[^\]=\n]*\])\s*(?::\s*[^=\n]+?)?\s*=(?![=>])\s*(?P<rhs>[^\n]+)$""", re.M),
     "py": re.compile(r"""^[ \t]*(?P<lhs>[A-Za-z_]\w*)\s*(?::\s*[^=\n]+?)?\s*=(?!=)\s*(?P<rhs>[^\n]+)$""", re.M),
     "php": re.compile(r"""^[ \t]*\$(?P<lhs>\w+)\s*=(?![=>])\s*(?P<rhs>[^\n]+)$""", re.M),
+    "dart": re.compile(r"""^[ \t]*(?:(?:final|var|const|late)\s+)?(?:[A-Za-z_]\w*\??\s+)?(?P<lhs>[A-Za-z_]\w*)\s*=(?!=)\s*(?P<rhs>[^\n]+)$""", re.M),
+    "kt": re.compile(r"""^[ \t]*(?:(?:val|var)\s+)?(?P<lhs>[A-Za-z_]\w*)\s*(?::\s*[^=\n]+?)?\s*=(?!=)\s*(?P<rhs>[^\n]+)$""", re.M),
+    "swift": re.compile(r"""^[ \t]*(?:(?:let|var)\s+)?(?P<lhs>[A-Za-z_]\w*)\s*(?::\s*[^=\n]+?)?\s*=(?!=)\s*(?P<rhs>[^\n]+)$""", re.M),
+    "rs": re.compile(r"""^[ \t]*(?:let\s+(?:mut\s+)?)?(?P<lhs>[A-Za-z_]\w*)\s*(?::\s*[^=\n]+?)?\s*=(?!=)\s*(?P<rhs>[^\n]+)$""", re.M),
 }
 
 
@@ -454,10 +510,18 @@ def _signature(lines: list[str], name: str, lang: str) -> tuple[str, str] | None
     """(parameter text, text before the parameters) of the function defined at lines[0]."""
     head = "\n".join(lines[:8])
     short = re.escape(name.split(".")[-1].split("::")[-1]) if name else ""
-    rx = {"py": rf"\bdef\s+{short}\s*\(", "php": rf"\bfunction\s+&?{short}\s*\(", "js": rf"(?<![\w$.]){short}\s*[<(]"}[lang]
-    m = re.search(rx, head) if short else None
+    rx = {
+        "py": rf"\bdef\s+{short}\s*\(",
+        "php": rf"\bfunction\s+&?{short}\s*\(",
+        "js": rf"(?<![\w$.]){short}\s*[<(]",
+        "dart": rf"\b{short}\s*\(",
+        "kt": rf"\bfun\s+{short}\s*\(",
+        "swift": rf"\bfunc\s+{short}\s*\(",
+        "rs": rf"\bfn\s+{short}\s*\(",
+    }.get(lang)
+    m = re.search(rx, head) if short and rx else None
     if not m:
-        m = re.search(r"(?:=|:|\()\s*(?:async\s*)?\(", head) if lang == "js" else None
+        m = re.search(r"(?:=|:|\()\s*(?:async\s*)?\(", head) if lang in ("js", "dart", "kt", "swift", "rs") else None
         if not m:
             return None
         at = m.end() - 1
@@ -574,10 +638,10 @@ def _url_expr(args: list[str], idx, lang: str, tail: str | None = None) -> str |
         if a.startswith("{"):
             m = re.search(r"""\burl\s*:\s*([^,}\n]+)""", a)
             return m.group(1).strip() if m else None
-        if lang == "py" and re.match(r"\w+\s*=", a):
-            a = _kwarg(args, "url") or ""
+        if lang in ("py", "rs", "kt", "swift", "dart") and re.match(r"\w+\s*=", a):
+            a = _kwarg(args, "url") or _kwarg(args, "string") or a
         return a or None
-    return _kwarg(args, "url")
+    return _kwarg(args, "url") or _kwarg(args, "string")
 
 
 def has_sink(text: str, lang: str) -> bool:

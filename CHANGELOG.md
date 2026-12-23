@@ -8,6 +8,9 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+### Added
+- External connections (#42): third-party HTTP hosts from TypeScript, Dart, Kotlin, Swift, Python (`requests` / `httpx` / `aiohttp` / `urlopen`), PHP and Rust (`reqwest`) group under `external:https:<host>:<port>` / `external:http:<host>:<port>`. This affects `CONNECTS_TO` `op`, Authorization / API-key `CREDENTIAL_FROM`, and own-API `env` bases left for `cg link`. Cloud and SaaS SDKs in Rust, Kotlin, Swift and Dart (`aws-sdk-*`, Soto, Firebase, `async-openai`) reuse the `external:s3` / `aws` / `gcs` / `gcp` / `llm` shapes, including env resources and ambient vs explicit credentials. `cg external --host` and MCP `external_systems(..., host=)` filter by host. Outbound URLs built from request input, hardcoded keys, and plain `http://` stay structured metadata for `cg surface`. See [external](docs/external.md).
+
 ## [0.48.0] - 2026-12-24
 
 ### Added

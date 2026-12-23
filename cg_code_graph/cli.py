@@ -483,7 +483,8 @@ def _main(argv=None):
                                          "stores, third-party HTTP hosts): users, entry points, address and credential sources")
     p.add_argument("pattern", nargs="?", help="external id, substring or glob (`external:postgres:*`, `redis`)")
     p.add_argument("--db", required=True); p.add_argument("--json", action="store_true")
-    p.add_argument("--protocol", help="postgres, mysql, redis, smtp, amqp, mongodb, ldap, ssh, ftp, s3, https, ...")
+    p.add_argument("--protocol", help="postgres, mysql, redis, smtp, amqp, mongodb, ldap, ssh, ftp, s3, https, aws, saas, ...")
+    p.add_argument("--host", help="only systems whose id, host or target contains this host name")
     p.add_argument("--source", help="address or credential source: literal, env, env-example, compose, config")
     p.add_argument("--tls-off", action="store_true", help="only systems known to be reached without TLS")
     p.add_argument("--check", action="store_true",
@@ -1158,7 +1159,7 @@ def _main(argv=None):
             print(json.dumps(res, indent=1, default=str) if a.json else render_check(res))
             return 0 if res["ok"] else 1
         res = external(st, a.pattern, protocol=a.protocol, source=a.source, tls_off=a.tls_off,
-                       max_items=max(a.max_items, 200) if a.json else a.max_items)
+                       max_items=max(a.max_items, 200) if a.json else a.max_items, host=getattr(a, "host", None))
         print(json.dumps(res, indent=1, default=str) if a.json else render_external(res, max_items=a.max_items))
         if not a.json:
             from .coverage import endpoint_note

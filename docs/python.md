@@ -153,6 +153,10 @@ Fixture chains, Django / DRF / FastAPI / Flask HTTP test requests, and a subproc
 `cg coverage` adds a `python tests:` line: cases per framework, test files, fixtures, HTTP test requests, and how many reached a route.
 The plugin stats carry the same under `tests` and `subprocess` (`linked`, `outside_project`, `unresolved`, with samples).
 
+## Outbound HTTP
+
+`requests` / `httpx` / `aiohttp` module and session calls, and `urllib.request` `urlopen`, become `http:` client endpoints (`HTTP_CALLS`). A literal third-party host is `origin_kind` `other` and `cg external` groups it under `external:https:<host>:443`. A base read from `os.environ` / `os.getenv` is `origin_kind` `env`; own-API keys such as `API_URL` stay client endpoints for `cg link`. See [external](external.md).
+
 ## Web routes
 
 A project that depends on or imports `fastapi` / `starlette` or `flask` gets `route:` nodes and `ROUTES_TO` the handler.

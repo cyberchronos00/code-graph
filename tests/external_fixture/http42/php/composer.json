@@ -1,0 +1,1 @@
+{ "name": "fixture/http42-php", "require": { "laravel/framework": "^11.0" } }

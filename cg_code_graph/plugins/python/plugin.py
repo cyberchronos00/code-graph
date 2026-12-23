@@ -1653,6 +1653,9 @@ class PythonPlugin(LanguagePlugin):
         from .external import index as ext_index
         if (n_ext := ext_index(prog, b, walk_body)):
             refs["external_settings"] = n_ext
+        from .http_client import index as http_client_index
+        if (n_http := http_client_index(prog, b, project.root)):
+            refs["http_clients"] = n_http
         # LLM tools, MCP servers / clients, agents -> endpoint:llm_tool / mcp_* (protocol model, #66)
         from .aitools import index as ai_index
         ai_st = ai_index(prog, b, walk_body, Ctx)
