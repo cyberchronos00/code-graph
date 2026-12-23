@@ -1609,8 +1609,7 @@ def search(name: str, kind: str | None = None, limit: int = 20, platform: str | 
     st = _st()
     pf, _ = _platform(st, platform)
     res = Q.search(st, name, kind=kind, limit=limit, platform=pf)
-    ids = [n["id"] for n in res.get("nodes") or [] if n.get("id")]
-    _scope(ids or None, whole=not ids)
+    _scope(whole=True)
     return Q.render_search(res)
 
 
