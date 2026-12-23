@@ -20,7 +20,7 @@ const stacks = [
   },
   {
     title: 'TypeScript and JavaScript',
-    detail: 'Nuxt, Vue, NestJS, Next.js, Astro, Angular, Express, Fastify, Koa, Hono, Elysia, React Router, Remix. The extractor runs on Node or Bun.',
+    detail: 'Nuxt, Vue, NestJS, Next.js, Astro, Angular, Svelte, SvelteKit, Express, Fastify, Koa, Hono, Elysia, React Router, Remix. The extractor runs on Node or Bun.',
     icons: [
       { name: 'i-simple-icons-typescript', label: 'TypeScript' },
       { name: 'i-simple-icons-javascript', label: 'JavaScript' },
@@ -30,6 +30,8 @@ const stacks = [
       { name: 'i-simple-icons-nextdotjs', label: 'Next.js' },
       { name: 'i-simple-icons-astro', label: 'Astro' },
       { name: 'i-simple-icons-angular', label: 'Angular' },
+      { name: 'i-simple-icons-svelte', label: 'Svelte' },
+      { name: 'i-simple-icons-svelte', label: 'SvelteKit' },
       { name: 'i-simple-icons-express', label: 'Express' },
       { name: 'i-simple-icons-fastify', label: 'Fastify' },
       { name: 'i-simple-icons-koa', label: 'Koa' },

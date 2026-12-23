@@ -45,6 +45,7 @@ def _git_head(root) -> str | None:
         return None
     return (proc.stdout or "").strip() or None
 from .plugins.astro.plugin import AstroPlugin
+from .plugins.sveltekit.plugin import SvelteKitPlugin
 from .plugins.kotlin.plugin import KotlinPlugin
 from .plugins.java.plugin import JavaPlugin
 from .plugins.swift.plugin import SwiftPlugin
@@ -55,7 +56,7 @@ from .plugins.goweb.plugin import GoWebPlugin
 LANGUAGE_PLUGINS = [PhpPlugin(), TypeScriptPlugin(), PythonPlugin(), DartPlugin(), RustPlugin(), CFamilyPlugin(),
                     KotlinPlugin(), JavaPlugin(), SwiftPlugin(), ObjcPlugin(), GoPlugin(),
                     *SCIP_PLUGINS]
-FRAMEWORK_PLUGINS = [LaravelPlugin(), NuxtPlugin(), DjangoPlugin(), FastAPIPlugin(), FlaskPlugin(), FlutterPlugin(), NestPlugin(), NextPlugin(), ExpressPlugin(), AstroPlugin(), GoWebPlugin()]
+FRAMEWORK_PLUGINS = [LaravelPlugin(), NuxtPlugin(), DjangoPlugin(), FastAPIPlugin(), FlaskPlugin(), FlutterPlugin(), NestPlugin(), NextPlugin(), ExpressPlugin(), AstroPlugin(), SvelteKitPlugin(), GoWebPlugin()]
 
 
 def _crash_site(ex: BaseException) -> str | None:

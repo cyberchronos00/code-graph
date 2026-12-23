@@ -378,7 +378,9 @@ class TypeScriptPlugin(LanguagePlugin):
         if (project.exists("tsconfig.json") or project.exists("jsconfig.json")
                 or "typescript" in (project.detected.get("languages") or {})
                 or "astro" in (project.detected.get("frameworks") or {})
-                or "angular" in (project.detected.get("frameworks") or {})):
+                or "angular" in (project.detected.get("frameworks") or {})
+                or "sveltekit" in (project.detected.get("frameworks") or {})
+                or "svelte" in (project.detected.get("frameworks") or {})):
             return True
         if project.exists("package.json") and cordova_www_dirs(project.root):
             return True     # a Cordova plugin / app: plain JS under www/ calling cordova.exec (#61)

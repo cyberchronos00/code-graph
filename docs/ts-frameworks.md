@@ -1,9 +1,9 @@
 # TypeScript / JavaScript frameworks
 
-What NestJS, Next.js, Astro, Angular, Express-style routers and React Router / Remix add on top of the TypeScript plugin. They share
+What NestJS, Next.js, Astro, Angular, Svelte / SvelteKit, Express-style routers and React Router / Remix add on top of the TypeScript plugin. They share
 one program with the Nuxt layer, so aliases and types go through the checker. Plain JavaScript
 (CommonJS or ESM, with or without `jsconfig.json`) is indexed with `allowJs`. Samples:
-`examples/bookstore-nest`, `bookstore-next`, `bookstore-express`, `bookstore-angular`. Without a root tsconfig, the
+`examples/bookstore-nest`, `bookstore-next`, `bookstore-express`, `bookstore-angular`, `bookstore-svelte`. Without a root tsconfig, the
 program is the per-package `tsconfig.json` next to a `package.json` one or two levels down, plus
 a `tsconfig.json` in `src/`, `app/`, `lib/` or `web/` without one. The extractor runs under Node.js 20+ or Bun ([Installing and updating cg](install.md#javascript-runtime)).
 
@@ -80,6 +80,29 @@ Detect: `@angular/core` in `package.json`, or `angular.json`. `cg coverage` repo
 | HttpClient | `http.get<T>(url)`, `post` / `put` / `patch` / `delete`, `request(method, url)` → `http:<METHOD> <path>` + HTTP_CALLS (`client: angular-http`). Base URLs from a service field or `${environment.apiUrl}` use `environment.ts` values; `angular.json` `fileReplacements` contribute the other values. Functional `withInterceptors` and class `{ provide: HTTP_INTERCEPTORS, useClass }` interceptors are `attrs.interceptors` on the call and the endpoint. `cg link` pairs these with a backend (`MATCHES_ROUTE`) |
 | DI | `@Injectable({ providedIn })`, `providers: [{ provide: X, useClass \| useExisting \| useFactory \| useValue }]`, `InjectionToken`, `inject(X)` in fields and functions, constructor types → INJECTS. BOUND_TO (`via: angular-di`) from an abstract token to the provider |
 | tests | Jasmine / Karma (`karma.conf.js`, `jasmine` types), Jest (`jest-preset-angular`) and Vitest labelled by framework. `TestBed.createComponent(X)` → TEST_USES. `HttpTestingController.expectOne(url)` is recorded on the test (`http_expects`) and TEST_HTTP to the client endpoint, not a server route |
+
+## Svelte and SvelteKit
+
+Detect: `@sveltejs/kit` in `package.json` or `svelte.config.*` → `sveltekit`. `svelte` alone (no Kit) is plain Svelte: `.svelte` components, no file routes. `cg coverage` reports `frameworks: sveltekit` and presets `common, typescript, sveltekit`. Sample: `examples/bookstore-svelte`. `.svelte` files are counted under `typescript`.
+
+`.svelte` files become virtual TypeScript at their real lines. Instance `<script>` and module `<script context="module">` / `<script module>` stay in place (`lang="ts"` or JS). The virtual suffix is `.svelte.cg.ts`, so a real rune module `cart.svelte.ts` stays ordinary TypeScript. Template expressions, `on:click` / Svelte 5 `onclick` handlers and component tags are stubs. References stay on the component, page or layout node.
+
+When `.svelte-kit/` is missing, `$lib` maps to `src/lib` (or `kit.files.lib`) and `kit.alias` is read from `svelte.config.*`.
+
+| feature | graph |
+|---|---|
+| pages | `src/routes/**/+page.svelte` (or `kit.files.routes`) → `page:<file>` (`attrs.route`, `uri`, `framework: sveltekit`, entry `ui_page`) |
+| layouts | `+layout.svelte` → `layout:` (`ui_global`). Pages `USES_LAYOUT` every enclosing layout |
+| segments | `[id]` → `{id}`, `[...rest]` → `{rest*}`, `[[opt]]` → `{opt?}`, `(group)` dropped, `[id=matcher]` → `{id}` |
+| load | `+page.ts` / `+layout.ts` `load` and `+page.server.ts` / `+layout.server.ts` `load`: the page `CALLS` them (`via: load` / `server-load`). `fetch` inside `load` uses the existing client handling |
+| endpoints | `+server.ts` `GET` / `POST` / `PUT` / `PATCH` / `DELETE` / `HEAD` / `OPTIONS` / `fallback` → `route:<METHOD> <uri>` `ROUTES_TO` the handler (entry `http_route`; `fallback` is `ANY`) |
+| actions | `export const actions` in `+page.server.ts`: `default` → `route:POST <uri>`, a named action → `route:POST <uri>?/<name>` |
+| hooks | `hooks.server.ts` `handle` and `sequence(...)` → `USES_MIDDLEWARE` on every route and page (`heuristic`). `handleFetch` is recorded on the hooks module |
+| components | `<BookCard />` → `RENDERS`. Imports between `.svelte`, `.ts` and `.svelte.ts` resolve |
+| navigation | `goto('/x')`, `redirect(303, '/x')` and `<a href="/books/{book.id}">` → `NAVIGATES_TO` through `ts/nav.py` |
+| forms | `<form method="POST" action="?/checkout">` and `use:enhance` → `HTTP_CALLS` the action route (`MATCHES_ROUTE` in the same repo) |
+
+Svelte 5 runes (`$state` / `$derived` / `$props` / `$effect`) read as plain calls. `+error.svelte`, `prerender` / `ssr` options and param matcher bodies are not modelled.
 
 ## Express, Koa, Fastify, Hono, Elysia
 

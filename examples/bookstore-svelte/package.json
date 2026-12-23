@@ -1,0 +1,6 @@
+{
+  "name": "bookstore-svelte",
+  "private": true,
+  "description": "Fictional SvelteKit bookstore storefront used by code-graph's tests (not meant to run).",
+  "dependencies": { "@sveltejs/kit": "^2.0.0", "svelte": "^5.0.0" }
+}

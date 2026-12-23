@@ -66,6 +66,11 @@ def detect(root: Path) -> dict:
     from ..plugins.ts.angular import is_angular
     if is_angular(root):
         fw["angular"] = {"version": deps.get("@angular/core")} if deps.get("@angular/core") else {}
+    from ..plugins.sveltekit.plugin import is_svelte, is_sveltekit
+    if is_sveltekit(root):
+        fw["sveltekit"] = {"version": deps.get("@sveltejs/kit")} if deps.get("@sveltejs/kit") else {}
+    elif is_svelte(root):
+        fw["svelte"] = {"version": deps.get("svelte")}
     from ..plugins.tsweb.common import SERVER_DEPS   # TS / JS servers (NestJS, Next.js, Express / Koa / Fastify / Hono ...)
     for name, pkgs in SERVER_DEPS.items():
         hit = [d for d in pkgs if d in deps]
