@@ -1608,7 +1608,10 @@ def search(name: str, kind: str | None = None, limit: int = 20, platform: str | 
     be evaluated (those stay in)."""
     st = _st()
     pf, _ = _platform(st, platform)
-    return Q.render_search(Q.search(st, name, kind=kind, limit=limit, platform=pf))
+    res = Q.search(st, name, kind=kind, limit=limit, platform=pf)
+    ids = [n["id"] for n in res.get("nodes") or [] if n.get("id")]
+    _scope(ids or None, whole=not ids)
+    return Q.render_search(res)
 
 
 @tool
@@ -1712,15 +1715,19 @@ def routes(writes: str | None = None, reaches: list[str] | None = None, missing:
 
 
 @tool
-def doctor(root: str | None = None, scip: list[str] | None = None, json_output: bool = False) -> str:
+def doctor(root: str | None = None, scip: list[str] | None = None, json_output: bool = False,
+           ci: bool = False) -> str:
     """What this cg installation can index: versions of cg and the tools it uses, whether the Node / PHP / Dart
     extractor dependencies are installed, and per language whether indexing runs in exact or heuristic mode, why, and
     the command that installs what is missing. `root`: a project directory; also checks project conditions (a
     compile_commands.json, `.cg.yaml` rust.targets) and lists only its languages. `scip`: SCIP index files to check
-    (documents, occurrences with a usable position, definitions; a warning when cg could not use them)."""
-    from .doctor import render, report
-    r = report(root, scip=scip)
-    return json.dumps(r, indent=2) if json_output else render(r)
+    (documents, occurrences with a usable position, definitions; a warning when cg could not use them). `ci`: the
+    CI / cloud-agent image profile (exact vs heuristic vs unavailable, supported fallback, bootstrap commands)."""
+    from .doctor import render, render_ci, report
+    r = report(root, scip=scip, ci=ci)
+    if json_output:
+        return json.dumps(r, indent=2)
+    return render_ci(r) if ci else render(r)
 
 
 @tool
@@ -1804,9 +1811,13 @@ def stats() -> str:
     gp = st.q("SELECT scenario, method, value FROM gate_predicates")
     if gp:
         out.append("gate predicates: " + "; ".join(f"[{r['scenario']}] {short(r['method'])}={r['value']}" for r in gp))
-    from .coverage import for_graph, summary_line
+    from .coverage import for_graph, heuristic_fallback_line, summary_line
     for repo, cov in for_graph(st).items():
         out.append(summary_line(cov, repo or None))
+        line = heuristic_fallback_line(cov)
+        if line:
+            out.append(line)
+    _scope(whole=True)
     return "\n".join(out)
 
 

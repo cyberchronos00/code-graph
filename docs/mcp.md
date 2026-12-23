@@ -88,7 +88,7 @@ A registry entry may set `tools` (written by `cg install --migrate` from that ho
 | `plan_list` `plan_load` `plan_validate` `plan_baseline` | plan files under the plans directory |
 | `plan_check` | compact plan report; `details=true` adds file:line and chains |
 | `index` | re-index into temp files, then swap the DBs; `.cg.yaml` is re-read |
-| `doctor` | the `cg doctor` report; no graph needed |
+| `doctor` | the `cg doctor` report; no graph needed. `ci=true` is the `cg doctor --ci` profile |
 | `coverage` | languages, files, blind spots ([Completeness](completeness.md)) |
 | `platforms` / `platform_divergence` | build targets, and variants that leave one uncovered |
 | `starters` | starter queries that resolve to nodes in this graph |

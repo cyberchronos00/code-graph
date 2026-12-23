@@ -6,8 +6,8 @@ the index is complete, and an agent knows where to fall back to text search when
 
 Recorded at index time as `stats.coverage`: file buckets per language, unsupported source
 types, and blind spots (patterns cg does not model, with `file:line` samples). `routes`,
-`impact`, `callers`, `reaches`, `tests_covering` and `plan_check` add one `coverage note:`
-when the answer could be affected. A repo with no gaps keeps the short output. Every MCP reply
+`impact`, `callers`, `reaches`, `tests_covering`, `plan_check`, `search`, `brief` and `stats` add one `coverage note:`
+when the answer could be affected. A heuristic language is a gap (`Swift heuristic only`): the graph is usable, not exact, and an empty search is not proof of absence. A repo with no gaps keeps the short output. Every MCP reply
 also carries a `completeness` object.
 
 ## File completeness

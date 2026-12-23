@@ -535,6 +535,16 @@ def gaps(cov: dict | None) -> list[dict]:
     return [e for e in (cov or {}).get("languages", []) if _is_gap(e)]
 
 
+def heuristic_fallback_line(cov: dict | None) -> str:
+    """One line when a language indexed on the heuristic layer: the graph is usable, not exact."""
+    langs = [e["language"] for e in (cov or {}).get("languages", []) if e.get("status") == "heuristic" and e.get("files")]
+    if not langs:
+        return ""
+    names = ", ".join(langs)
+    return (f"heuristic fallback: {names} (syntax layer; not an exact / complete graph. "
+            "An empty search is not proof of absence. `cg doctor --ci` lists the bootstrap for exact mode)")
+
+
 def blind_spots(cov: dict | None) -> list[dict]:
     return list((cov or {}).get("blind_spots") or [])
 

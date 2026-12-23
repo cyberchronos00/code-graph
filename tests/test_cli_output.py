@@ -65,6 +65,7 @@ def test_detected_languages_come_from_the_plugins_that_ran():
 def test_search_prints_root_relative_paths():
     out = cg("search", "close", "--db", xc_db()).stdout
     assert "App/Toolbar.swift:5" in out
+    assert "coverage note:" in out and "heuristic only" in out
 
 
 def test_min_confidence_message_names_the_filter():

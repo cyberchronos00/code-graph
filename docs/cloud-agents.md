@@ -115,6 +115,47 @@ The MCP `graphs` tool reports that commit and a freshness word:
 
 `heuristic` means the tree-sitter layer indexed the files. `exact` means a compiler index ran. A heuristic Swift, Kotlin, Java, Rust or C/C++ row is expected when the toolchain or the build file is absent. The `fix:` line under that row is how to get exact mode. It does not mean the cg package failed to install. `cg doctor` also prints `Not a Rust crate` so the install stays on pip, pipx or uv.
 
+On a CI or cloud-agent image, run the profile instead of reading every tool row:
+
+```console
+cg doctor --ci
+cg doctor --ci --json
+cg setup ci
+```
+
+`cg doctor --ci` classifies each language as exact, heuristic, or unavailable, says whether heuristic is the supported fallback on that image, and prints the bootstrap command for exact mode. Queries on a heuristic graph print a `coverage note:` (`Swift heuristic only`, and the same for Kotlin, Java, Rust, C / C++ and Go). An empty `cg search` on that graph is not proof of absence.
+
+## Exact toolchains on a Linux image
+
+A typical Ubuntu / Debian cloud image has Python and often Node. Swift, PHP, `scip-java`, and a working `rust-analyzer` are usually missing, so doctor stays on the heuristic (or unavailable) layer. Heuristic Swift, Kotlin, Java, Rust, C / C++ and Go is the supported fallback on that image. PHP, TypeScript and Dart have no heuristic layer: without the runtime those files are not indexed.
+
+Bootstrap into user directories (no sudo for the toolchains themselves). `install.sh --with` is the same recipe when the install script is at hand.
+
+```console
+# PHP 8.2+ and Composer, then the extractor
+# apt on the image, or a user-prefix PHP; Composer can live in ~/.local/bin
+cg setup php
+
+# Swift: swiftly into the user directory, then opt in
+# https://www.swift.org/install/linux/
+export PATH="$HOME/.local/share/swiftly/bin:$PATH"
+swiftly install latest
+export CG_SWIFT_INDEX=1                 # SwiftPM root Package.swift
+# or: export CG_SWIFT_INDEX_STORE=/path/to/Index.noindex/DataStore
+
+# Kotlin / Java: JDK 17+ and scip-java (coursier or the checksum-verified launchers)
+install.sh --with kotlin                # same path as --with java
+export CG_KOTLIN_SCIP=1                 # or CG_JAVA_SCIP=1; one scip-java run serves both
+
+# Rust exact mode
+rustup component add rust-analyzer      # or install.sh --with rust
+
+# Go exact mode (on by default once go and scip-go are installed)
+cg setup go                             # or install.sh --with go
+```
+
+`cg setup ci` prints this recipe and the current `cg doctor --ci` classification. It does not download toolchains. `cg setup ci swift php` limits the recipe to those languages. After a bootstrap, re-run `cg doctor --ci` and re-index.
+
 ## Compact queries
 
 ```console

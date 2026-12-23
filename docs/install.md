@@ -101,6 +101,8 @@ cg doctor
 
 It lists the tools it found, whether extractor dependencies are installed, and for each language whether indexing is exact or heuristic. A `heuristic` row is the syntax layer, not a failed install. Pass a project path to check that project. When `cg` is not on PATH, the report includes the exact `export PATH=...` line and `python -m cg_code_graph`. The MCP `doctor` tool prints the same report.
 
+On a CI or cloud-agent Linux image, `cg doctor --ci` (and `--json`) is the short profile: exact vs heuristic vs unavailable, whether heuristic is the supported fallback, and the bootstrap command for exact mode. `cg setup ci` prints the user-directory recipe for Swift, PHP, `scip-java`, `rust-analyzer` and the other exact indexers. See [Cloud agent bootstrap](cloud-agents.md#exact-toolchains-on-a-linux-image).
+
 ### One MCP server for many graphs
 
 `cg install --yes --project` registers the project graph without a prompt. When no host config exists, `--yes` writes the Cursor project file `.cursor/mcp.json`. `cg install --host cursor` is the same registration with an explicit host. In a project it also writes a short "use cg first" rule for agents: a marked section in `AGENTS.md` and `.cursor/rules/cg.mdc` (`--no-rules` skips both; see [Install into a host](mcp.md#install-into-a-host)). When several repos would each add their own `cg-*` server, register them once and run a single `cg-mcp`:
@@ -197,5 +199,5 @@ The old package name `codegraph` (through v0.9.0) is removed by the install scri
 ## Elsewhere
 
 - Extractors install on the first index that needs them, or with `cg setup`. Cache and prune: `cg setup -h` and [clean](cli.md#clean).
-- Exact mode for Rust, C / C++, Kotlin, Swift and Go needs optional indexers: [Rust, C and C++](native.md), [Kotlin](kotlin.md), [Swift](swift.md), [Go](go.md). `cg setup go` / `install.sh --with go` install scip-go. Java heuristic mode needs no JDK; `cg setup java` / `install.sh --with java` print the JDK 17+ hint for scip-java ([Java](java.md)).
+- Exact mode for Rust, C / C++, Kotlin, Swift and Go needs optional indexers: [Rust, C and C++](native.md), [Kotlin](kotlin.md), [Swift](swift.md), [Go](go.md). `cg setup go` / `install.sh --with go` install scip-go. Java heuristic mode needs no JDK; `cg setup java` / `install.sh --with java` print the JDK 17+ hint for scip-java ([Java](java.md)). On a CI / cloud-agent Linux image, `cg doctor --ci` and `cg setup ci` are the profile and the user-directory recipe ([Cloud agents](cloud-agents.md#exact-toolchains-on-a-linux-image)).
 - What the install scripts do: `install.sh --help`. Working on a checkout of cg: [Contributing](../CONTRIBUTING.md).
