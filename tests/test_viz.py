@@ -166,7 +166,12 @@ def _style_colours() -> tuple[dict, list, list]:
     style = src[src.index("const makeStyle = () => ["):]
     style = style[:style.index("\n  ]\n")]
     lines = re.findall(r"'((?:mid-)?(?:target-arrow|line|border)-color)': c\('(#[0-9a-fA-F]{3,6})'\)", style)
+    proto_src = src[src.index("const PROTO_EDGE = {"):]
+    proto = dict(re.findall(r"['\"]?([\w-]+)['\"]?: '(#[0-9a-fA-F]{6})'", proto_src[:proto_src.index("}")]))
+    fb_src = src[src.index("const PROTO_FALLBACK = ["):]
+    proto.update({f"fallback {i}": c for i, c in enumerate(re.findall(r"'(#[0-9a-fA-F]{6})'", fb_src[:fb_src.index("]")]))})
     lines += [("conf " + c, v[0]) for c, v in conf.items()] + [(k, const[k]) for k in ("GATED", "PARTGATED")]
+    lines += [("proto " + k, v) for k, v in proto.items()]
     texts = re.findall(r"[{ ,]color: c\('(#[0-9a-fA-F]{3,6})'\)", style)
     return {"const": const, "conf": conf, "dark": dark, "family": family}, lines, texts
 

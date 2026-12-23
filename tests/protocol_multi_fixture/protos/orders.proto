@@ -1,0 +1,10 @@
+syntax = "proto3";
+
+package shop.v1;
+
+service Orders {
+  rpc Place(PlaceRequest) returns (PlaceReply);
+}
+
+message PlaceRequest { string sku = 1; }
+message PlaceReply { string id = 1; }

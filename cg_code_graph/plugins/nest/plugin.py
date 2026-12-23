@@ -648,10 +648,14 @@ class NestPlugin(FrameworkPlugin):
                 if run:
                     b.add_edge(cid, run, "HANDLED_BY", file=c["file"], line=cmd.get("line") or c["line"], confidence="exact")
                 st["commands"] += 1
+            proc_guards = [nm for r, nm, _ in self._enhancer_refs(c.get("decorators") or []) if r == "UseGuards"]
             if proc and "WorkerHost" in ((c.get("extends") or {}).get("text") or ""):
                 h = self.method_of(c["id"], "process")
+                hm = next((m for m in (c.get("methods") or []) if m.get("name") == "process"), None)
+                proc_guards = list(dict.fromkeys(proc_guards + [nm for r, nm, _ in self._enhancer_refs((hm or {}).get("decorators") or []) if r == "UseGuards"]))
                 jid = b.add_node("job", f"{queue}", name=f"queue {queue}", file=c["file"], line=proc.get("line") or c["line"], module=module_of(c["file"]),
-                                 lang="ts", entry_kind="queue_job", attrs={"queue": queue, "framework": "bullmq", "class": c.get("name")})
+                                 lang="ts", entry_kind="queue_job", attrs={"queue": queue, "framework": "bullmq", "class": c.get("name"),
+                                                                          "guards": proc_guards})
                 if h:
                     b.add_edge(jid, h, "HANDLED_BY", file=c["file"], line=proc.get("line") or c["line"], confidence="exact")
                 jobs.setdefault(queue, {})[None] = jid
@@ -677,9 +681,10 @@ class NestPlugin(FrameworkPlugin):
                     d = md["Process"]
                     a0 = (d.get("args") or [None])[0]
                     jname = sval(a0) or sval(obj(a0).get("name"))
+                    jguards = list(dict.fromkeys(proc_guards + [nm for r, nm, _ in self._enhancer_refs(m.get("decorators") or []) if r == "UseGuards"]))
                     jid = b.add_node("job", f"{queue}:{jname}" if jname else queue, name=f"queue {queue}" + (f" job {jname}" if jname else ""),
                                      file=c["file"], line=d.get("line") or line, module=module_of(c["file"]), lang="ts", entry_kind="queue_job",
-                                     attrs={"queue": queue, "job": jname, "framework": "bull"})
+                                     attrs={"queue": queue, "job": jname, "framework": "bull", "guards": jguards})
                     b.add_edge(jid, m["id"], "HANDLED_BY", file=c["file"], line=d.get("line") or line, confidence="exact")
                     jobs.setdefault(queue, {})[jname] = jid
                     st["jobs"] += 1

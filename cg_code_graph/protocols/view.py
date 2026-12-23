@@ -280,10 +280,10 @@ def collect(st) -> dict:
             if n["protocol"] == "graphql" and a.get("deprecated") and (n["senders"] or n["test_senders"]):
                 ck.append("deprecated_in_use")
         # guards: routes as in `cg routes`, generic receivers from attrs.guards
-        if n["kind"] == "route" or (n["kind"] in ("endpoint", "message") and "guards" in a):
+        if n["kind"] == "route" or (n["kind"] in ("endpoint", "message", "job") and "guards" in a):
             if n["kind"] == "route":
                 g = route_guards(a, n["mw"], is_auth)
-            elif n["kind"] == "message":   # Nest @UseGuards / APP_GUARD class names: classified like route guards (#69)
+            elif n["kind"] in ("message", "job"):   # Nest @UseGuards / APP_GUARD class names: classified like route guards (#69)
                 g = [{"name": x, "auth": is_auth(x), "secret": is_auth.secret(x)} for x in a.get("guards") or []]
             else:   # recorded by the plugin as a check that rejects (connect handler, io.use, interceptor): auth
                 g = [{"name": x if isinstance(x, str) else x.get("name"), "auth": True} for x in a.get("guards") or []]
@@ -297,6 +297,18 @@ def collect(st) -> dict:
         else:
             n["guards"] = None
         n["checks"] = ck
+        n["brokers"] = []
+    # broker / host nodes (#112): endpoint CONNECTS_TO external:<protocol>:<host>
+    ids = [nid for nid in ep if nid.startswith("endpoint:")]
+    if ids:
+        q = ",".join("?" * len(ids))
+        for r in st.q(f"SELECT src, dst FROM edges WHERE kind='CONNECTS_TO' AND src IN ({q})", ids):
+            if r["src"] in ep and str(r["dst"]).startswith("external:"):
+                ep[r["src"]].setdefault("brokers", [])
+                if r["dst"] not in ep[r["src"]]["brokers"]:
+                    ep[r["src"]]["brokers"].append(r["dst"])
+        for n in ep.values():
+            n["brokers"] = sorted(n.get("brokers") or [])
     return ep
 
 
@@ -305,12 +317,15 @@ SOCKET_ATTRS = ("port", "port_envs", "bind_addresses", "exposure", "multicast_gr
 
 
 def protocols(st, pattern: str | None = None, protocol: str | None = None, side: str | None = None,
-              unmatched: bool = False, max_items: int = 200, listeners: bool = False) -> dict:
-    """listeners: every listening TCP / UDP socket (#39) with its bind address, exposure and handler."""
+              unmatched: bool = False, max_items: int = 200, listeners: bool = False,
+              broker: str | None = None) -> dict:
+    """listeners: every listening TCP / UDP socket (#39) with its bind address, exposure and handler.
+    broker: keep endpoints whose CONNECTS_TO broker id or host contains this substring."""
     ep = collect(st)
     if listeners:
         side = "receive"
     summ = defaultdict(lambda: defaultdict(int))
+    brokers = defaultdict(lambda: defaultdict(int))
     for n in ep.values():
         s = summ[n["protocol"]]
         s["endpoints"] += 1
@@ -320,13 +335,18 @@ def protocols(st, pattern: str | None = None, protocol: str | None = None, side:
         for c in n["checks"]:
             s[c] += 1
         s["external"] += bool(n["external"])
+        for b in n.get("brokers") or []:
+            brokers[b]["endpoints"] += 1
+            brokers[b][n["protocol"]] += 1
     sel = []
-    listing = bool(pattern or protocol or side or unmatched or listeners)
+    listing = bool(pattern or protocol or side or unmatched or listeners or broker)
     if listing:
         p = pattern[len("endpoint:"):] if pattern and pattern.startswith("endpoint:") else pattern
         for nid in sorted(ep):
             n = ep[nid]
             if protocol and n["protocol"] != protocol and not (protocol == "job" and n["protocol"] in JOB_ADAPTERS):
+                continue
+            if broker and not any(broker.lower() in b.lower() for b in n.get("brokers") or []):
                 continue
             if listeners and (n["protocol"] not in ("tcp", "udp") or not n["receivers"]):
                 continue
@@ -343,6 +363,8 @@ def protocols(st, pattern: str | None = None, protocol: str | None = None, side:
     for n in sel[:max_items]:
         item = {k: n[k] for k in ("id", "kind", "protocol", "name", "side", "linked", "checks", "external", "guards", "senders",
                                   "test_senders", "receivers", "matches")}
+        if n.get("brokers"):
+            item["brokers"] = n["brokers"]
         item["at"] = f"{n['file']}:{n['line']}" if n["file"] else None
         item["transport"] = (REGISTRY.get(n["protocol"]).transport if REGISTRY.get(n["protocol"]) else None)
         if n.get("schemas"):
@@ -360,7 +382,9 @@ def protocols(st, pattern: str | None = None, protocol: str | None = None, side:
     reg = [{"name": p.name, "transport": p.transport, "matcher": getattr(p.matcher, "__name__", "custom"), "fanout": p.fanout,
             "source": p.source, "description": p.description} for p in REGISTRY.values()]
     return {"pattern": pattern, "protocol": protocol, "side": side, "unmatched": unmatched, "listeners": listeners,
-            "summary": {k: dict(v) for k, v in sorted(summ.items())}, "endpoints": out, "selected": len(sel),
+            "broker": broker, "summary": {k: dict(v) for k, v in sorted(summ.items())},
+            "brokers": {k: dict(v) for k, v in sorted(brokers.items())},
+            "endpoints": out, "selected": len(sel),
             "listing": listing, "registry": reg}
 
 
@@ -374,13 +398,18 @@ def render_protocols(res: dict, max_items: int = 60) -> str:
         for p, s in res["summary"].items():
             ck = ", ".join(f"{k} {v}" for k, v in s.items() if k not in ("endpoints", "send", "receive", "linked") and v)
             L.append(f"{p:<19} {s['endpoints']:>9}  {s.get('send', 0):>4}  {s.get('receive', 0):>7}  {s.get('linked', 0):>6}  {ck or '-'}")
-        L.append("(cg protocols --protocol P | PATTERN | --unmatched for endpoints; cg link / channels / bridges for the "
+        if res.get("brokers"):
+            L.append("broker                              endpoints  protocols")
+            for b, s in res["brokers"].items():
+                ps = ", ".join(f"{k} {v}" for k, v in s.items() if k != "endpoints")
+                L.append(f"{b:<35} {s['endpoints']:>9}  {ps}")
+        L.append("(cg protocols --protocol P | PATTERN | --broker HOST | --unmatched for endpoints; cg link / channels / bridges for the "
                  "HTTP, Pusher and bridge views)")
         return "\n".join(L)
     eps = res["endpoints"]
     if not eps:
         return "no protocol endpoint matches " + ", ".join(
-            f"{k}={res[k]!r}" for k in ("pattern", "protocol", "side") if res.get(k)) + (" (unmatched only)" if res["unmatched"] else "")
+            f"{k}={res[k]!r}" for k in ("pattern", "protocol", "side", "broker") if res.get(k)) + (" (unmatched only)" if res["unmatched"] else "")
     if res.get("listeners"):
         L.append("listening sockets (port, bind address / exposure, handler):")
         for i in eps[:max_items]:
@@ -398,9 +427,12 @@ def render_protocols(res: dict, max_items: int = 60) -> str:
         flags = list(i["checks"]) + ([f"external ({i['external']})"] if i["external"] else [])
         L.append(f"[{i['protocol']}] {i['name']}  ({i['side']}{', linked' if i['linked'] else ''})"
                  + (f"  guards: {', '.join(i['guards']) or 'none'}" if i["guards"] is not None else "")
+                 + (f"  broker: {', '.join(i['brokers'])}" if i.get("brokers") else "")
                  + (f"  ! {'; '.join(flags)}" if flags else ""))
         if detail:
             L.append(f"    node {i['id']}" + (f" @ {i['at']}" if i.get("at") else ""))
+            if i.get("brokers"):
+                L.append(f"    broker {', '.join(i['brokers'])}")
             if i.get("bind_addresses") or i.get("multicast_group") or i.get("port_envs"):
                 L.append("    " + "; ".join(x for x in (
                     f"bind {', '.join(b or '*' for b in i.get('bind_addresses') or [])} ({i.get('exposure')})" if i.get("bind_addresses") else "",

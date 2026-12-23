@@ -77,7 +77,9 @@ def test_rust_socketio_client(db):
 def test_mobile_clients(db, recv, send, lib):
     rx, tx = _edges(db, "RECEIVED_BY"), _edges(db, "SENDS_TO")
     assert rx[(E + "/#chat:message", recv)]["library"] == lib
+    assert rx[(E + "/#chat:message", recv)]["process"] == "client"
     assert tx[(send, E + "/#chat:send")]["role"] == "emit"
+    assert tx[(send, E + "/#chat:send")]["process"] == "client"
     assert tx[(send, E + "/#chat:history")]["role"] == "request"                                    # emitWithAck / ack callback
 
 

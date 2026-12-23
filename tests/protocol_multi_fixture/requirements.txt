@@ -1,0 +1,4 @@
+fastapi
+python-socketio
+confluent-kafka
+grpcio

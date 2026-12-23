@@ -74,6 +74,7 @@ def test_client(dbs):
     assert ("function:src/chat.ts#kick", E + "/admin#kick") in st                               # io('http://h/admin')
     rb = _edges(db, "RECEIVED_BY")
     assert (E + "/#member:joined", "function:src/chat.ts#showJoined") in rb
+    assert rb[(E + "/#member:joined", "function:src/chat.ts#showJoined")][1]["process"] == "client"
     for ev in ("admin:stats", "admin:alert"):                                                   # admin.on(..).on(..)
         assert (E + "/admin#" + ev, "function:src/chat.ts#connectAdmin") in rb
 

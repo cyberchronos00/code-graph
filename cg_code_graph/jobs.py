@@ -176,7 +176,10 @@ class Scan(Part2):
         from .protocols import protocol_receive
         key = (fw, name)
         jid = self.job_of_handler.get(handler)
-        protocol_receive(self.b, "job", f"{fw}:{name}", handler, file, line, conf, library=fw, how=how,
+        guards = None
+        if jid and jid in self.b.nodes and "guards" in (self.b.nodes[jid].attrs or {}):
+            guards = list(self.b.nodes[jid].attrs.get("guards") or [])
+        protocol_receive(self.b, "job", f"{fw}:{name}", handler, file, line, conf, guards=guards, library=fw, how=how,
                          node_attrs={"framework": fw, "task": name, "queue": queue, "job_node": jid})
         nid = f"endpoint:job:{fw}:{name}"
         if jid and self.b.nodes[nid].entry_kind == "message_handler":

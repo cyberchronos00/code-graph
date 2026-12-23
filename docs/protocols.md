@@ -77,7 +77,7 @@ A side is judged only when the graph has some endpoint of that protocol on the o
 | `no_sender` | received; nothing sends it (or the producer is outside the repos) |
 | `test_sender_only` | received, sent from tests only |
 | `ambiguous` | several receivers matched equally |
-| `schema_mismatch` | both sides name a message type, and they differ. gRPC / Thrift endpoints record the request type from the `.proto` / `.thrift` contract |
+| `schema_mismatch` | both sides name a message type, and they differ. gRPC / Thrift endpoints record the request type from the `.proto` / `.thrift` contract. Event, message, broker and Socket.IO edges record a declared payload type: a handler parameter (Pydantic model, TypeScript DTO, `ArgOf<'Event'>`) or the static type of the `emit` / `publish` / `produce` argument |
 | `no_consumer` | jobs are sent to a queue, workers of that framework run, none consumes it |
 | `unguarded` | an outside-reachable receiver with no auth guard (HTTP / WS / GraphQL routes, server Socket.IO). Nest message handlers record `@UseGuards` and `APP_GUARD`; `app.useGlobalGuards()` is HTTP only. GraphQL resolvers record Nest `@UseGuards`, graphene permission decorators, strawberry `permission_classes`, Spring `@PreAuthorize` / `@Secured`, Lighthouse `@guard` / `@can` |
 | `deprecated_in_use` | a GraphQL field marked `@deprecated` (SDL) or with a code-first `deprecationReason` / `deprecation_reason` that a client still requests |
@@ -100,11 +100,14 @@ cg protocols --db combined.db --protocol socketio
 cg protocols 'orders.*' --db combined.db
 cg protocols --db combined.db --unmatched --side send
 cg protocols --db g.db --listeners          # TCP/UDP listeners: port, exposure, bind, handler
+cg protocols --db g.db --broker kafka:9092  # endpoints CONNECTS_TO that broker / host
 ```
 
-`--json`: `summary`, `endpoints` (id, kind, protocol, name, side, linked, checks, external,
-guards, senders, receivers, matches, at, transport), `registry`. MCP:
-`protocol_links(pattern?, protocol?, side?, unmatched?, listeners?)`.
+`--json`: `summary`, `brokers` (broker id → endpoint counts), `endpoints` (id, kind, protocol, name, side, linked, checks, external,
+guards, senders, receivers, matches, at, transport, brokers), `registry`. MCP:
+`protocol_links(pattern?, protocol?, side?, unmatched?, listeners?, broker?)`.
+
+The summary lists each broker `external:` node that an endpoint `CONNECTS_TO`. `cg path` from a producer to a consumer inserts that broker hop when the topic endpoint is attached to one.
 
 ```text
 $ cg protocols --db combined.db --protocol socketio
@@ -358,11 +361,12 @@ become `external:stun:` / `external:turn:` nodes with `CONNECTS_TO`. `NSBonjourS
 server ports (`port 6379`, `port = 8125`). Custom framing pairs a first-byte or `type`
 switch with the sender's constants as `endpoint:tcp:<port>#<type>` (heuristic).
 
+Nest `@Processor` / BullMQ `WorkerHost` jobs record `@UseGuards` on the adapted `job` node; `cg protocols --protocol bull` prints those guards.
+
 ## Not covered yet
 
-- Guards on Bull processors are not copied onto the adapted `job` node, so `unguarded` is not
-  checked there.
-- `schema_mismatch` needs `schema` on both sides.
+- `schema_mismatch` needs `schema` on both sides. An untyped `dict` / `Any` / `unknown` payload is not recorded. Field-level incompatibility with the same type name is not flagged.
+- Bull / BullMQ processors list recorded guards; `unguarded` is not raised for queue jobs.
 - GraphQL: a nested selection is linked only when the schema maps the parent field to an object type. Federation `_entities` / `_service` stay undeclared unless the schema lists them.
 - Socket framing and ENet / renet channel ids are heuristic: a type or channel that is not a
   literal or a same-project constant stays unlinked. QUIC without a readable ALPN uses `*`.
