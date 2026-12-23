@@ -31,6 +31,7 @@ Server: `code-graph`, DB: combined graph of `examples/bookstore-api` + `examples
 - `onboard`: Use first on an unfamiliar repository, before grep or prose docs: a compact architectural map (stack, modules, entrypoints, hubs, tests) inside a token budget. brief starts from a task; explore answers how something works.
 - `pack`: Use when you already know the symbol, file or diff you are about to edit: one token-budgeted context slice (definition, 1-hop signatures, tests) with coverage confidence. brief starts from a task description; snippet reads one body.
 - `primitives`: Use BEFORE writing a helper, wrapper, UI component, store or base class: ranked shared abstractions already reused across files. reuse matches a description; primitives lists what the repo already treats as shared. Filter with path, kind, category or query.
+- `overlap`: Use before merging parallel branches: symbol-level collisions git will not see. Direct means the same function / class / route / type; 1-hop is a caller, callee or shared route / event / type consumer; same-file edits on unrelated symbols stay separate. diff_impact is one diff; overlap compares two or more branches.
 - `node`: Use to inspect one symbol without reading its file: kind, file:line, doc, edge counts. search finds candidates; snippet prints the source.
 - `snippet`: Use instead of opening a whole file: the source of one symbol with line numbers. node gives metadata only.
 - `search`: Use to find a symbol's id or file when you only know part of its name (instead of grep). For one symbol's details use node; for its source use snippet.
@@ -301,7 +302,7 @@ structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php"
 
 ```
 # onboard
-stack: env,javascript,php,sql,ts  frameworks: -  files=44  symbols=255  sha=bookstore-api:1d12f008bb3b,bookstore-web:1d12f008bb3b  freshness=unknown
+stack: env,javascript,php,sql,ts  frameworks: -  files=44  symbols=255  sha=bookstore-api:4dc5ccc6858d,bookstore-web:4dc5ccc6858d  freshness=unknown
 ## modules
 bookstore-api/  data  files=32  symbols=170
 bookstore-web/  ui  files=12  symbols=33
@@ -434,6 +435,35 @@ scope: path=-  kind=-  category=-  query=-  min_callers=2
   export const useReports = () => {
 7. TopQuery  type  bookstore-web/app/utils/params.ts:1  fan_in=2 modules=2 edges=2  exported  [db_query]
   export type TopQuery = { category_id?: number, timezone?: string, date_from?: string }
+```
+
+structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
+
+## `overlap {'branches': ['HEAD', 'HEAD~0'], 'base': 'main'}`  (308 chars)
+
+```
+# overlap
+base: main
+branches: HEAD, HEAD~0
+direct=0  1-hop=0  same-file=0  retest=0
+
+## branches
+HEAD  files=0  symbols=0  merge-base=<sha>
+HEAD~0  files=0  symbols=0  merge-base=<sha>
+
+## direct
+(none)
+
+## 1-hop
+(none)
+
+## same-file (benign)
+(none)
+
+## merge order
+1. HEAD
+2. HEAD~0
+retest together: (none)
 ```
 
 structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`

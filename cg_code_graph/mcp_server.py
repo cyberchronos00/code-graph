@@ -2,7 +2,7 @@
 
 Run:  .venv/bin/python -m cg_code_graph.mcp_server --db out/graph.db [--root path/to/project --gates path/to/gates.json] [--plans plans/]
 
-Tools: how, brief, onboard, check, explore, diff_impact, verify, reuse, primitives, reaches, impact, callers, siblings, writers, readers, roundtrip, lint_async_state, routes, node, search, stats, status, starters, index, downstream, path,
+Tools: how, brief, onboard, check, explore, diff_impact, verify, reuse, primitives, overlap, reaches, impact, callers, siblings, writers, readers, roundtrip, lint_async_state, routes, node, search, stats, status, starters, index, downstream, path,
 api_calls, resolutions, channels, bridges, protocol_links, llm_tools, external_systems, tests_covering, affected, tests_for, pack, coverage, platforms, platform_divergence, plan_list, plan_load, plan_validate, plan_check, plan_baseline (planned-change layer,
 plans/<name>.yaml).
 Point --db at a combined graph (`cg link`, any number of repos) to query across repos (pages -> routes -> tables).
@@ -71,6 +71,7 @@ GUIDE = (
         "On an unfamiliar repository, `onboard` returns a compact architectural map (stack, modules, entrypoints, hubs, tests) inside a token budget. "
         "For one known symbol, file or diff, `pack` returns a token-budgeted context slice (definition, 1-hop signatures, tests) with coverage confidence. "
         "Before writing a helper or wrapper, `primitives` ranks shared abstractions already reused across files. "
+        "Before merging parallel branches, `overlap` reports direct symbol collisions, 1-hop caller / contract overlaps, and a merge order. "
         "For a broad question ('how does X work') start with `explore`: source, entry points, call paths and blast radius in one call. "
         "Laravel, Django (django-ninja, DRF), FastAPI/Starlette, Flask, NestJS, Next.js, Express/Fastify/Koa/Hono/Elysia, Nuxt/Vue, React Router / Remix, Flutter/Dart, Rust, C, C++. "
         "Check the blast radius before editing: `reaches` lists everything that depends on a symbol/column/connection "
@@ -103,6 +104,8 @@ GUIDE = (
         "`pack` returns a token-budgeted context slice for a symbol, file or diff, with coverage confidence. "
         "`onboard` returns a compact architectural map of the indexed repo (stack, modules, entrypoints, hubs, tests) inside a token budget. "
         "`primitives` ranks shared helpers, wrappers, UI components, stores and base classes by fan-in. "
+        "`overlap` compares git branches at symbol level: direct collisions, 1-hop caller / contract overlaps, "
+        "benign same-file edits, and a recommended merge order. "
         "`branches` lists switch / when / match sites over an enum or union, missing cases, and catch-all arms. "
         "Platforms: code under a platform condition (#[cfg(windows)], cfg!, #ifdef _WIN32, Platform.OS / Platform.select, "
         "Platform.isIOS / kIsWeb, .ios.ts / .android.ts / .native.ts files, Dart conditional imports) is tagged with "
@@ -1697,6 +1700,30 @@ def primitives(path: str = "", kind: str = "", category: str = "", query: str = 
                        root=root)
     except ValueError as ex:
         return f"primitives: {ex}"
+    _scope(whole=True)
+    return format_result(res, format or "text")
+
+
+@tool
+def overlap(branches: list[str] | None = None, base: str = "", all: bool = False,
+            pattern: str = "", format: str = "text") -> str:
+    """Symbol-level overlap across git branches. Each branch is diffed from
+    merge-base(base, branch) and hunk lines map to enclosing graph symbols.
+    Reports direct symbol collisions, 1-hop caller / callee / contract overlaps,
+    benign same-file edits on unrelated symbols, a recommended merge order, and
+    pairs that should be rebased and re-tested together. `branches` names refs;
+    `all` discovers local branches; `pattern` is a glob or substring filter.
+    `base` defaults to auto-detected main / master. `format` is `text` (default)
+    or `json`."""
+    from .overlap import format_result, overlap as _overlap
+    if not branches and not all and not pattern:
+        return "overlap: pass branches, all=true, or pattern"
+    root = STATE["root"] or (_st().meta() or {}).get("root") or os.getcwd()
+    try:
+        res = _overlap(_st(), root=root, branches=branches or [], base=base or None,
+                       all_branches=bool(all), pattern=pattern or None)
+    except ValueError as ex:
+        return f"overlap: {ex}"
     _scope(whole=True)
     return format_result(res, format or "text")
 

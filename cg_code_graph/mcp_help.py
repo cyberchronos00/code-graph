@@ -28,6 +28,11 @@ HEADS: dict[str, tuple[str, str]] = {
                    "abstractions already reused across files. reuse matches a description; primitives lists "
                    "what the repo already treats as shared. Filter with path, kind, category or query.",
                    'primitives(path="app", category="http_api")'),
+    "overlap": ("Use before merging parallel branches: symbol-level collisions git will not see. Direct "
+                "means the same function / class / route / type; 1-hop is a caller, callee or shared "
+                "route / event / type consumer; same-file edits on unrelated symbols stay separate. "
+                "diff_impact is one diff; overlap compares two or more branches.",
+                'overlap(branches=["feat-a", "feat-b"], base="main")'),
     "check": ("Use last, at the end of a task and before opening a PR: one pass/fail gate of what the diff "
               "changed, what it affects, and new findings versus already on base. Pass diff or since for the "
               "structural gate (unupdated callers, dangling exports, contracts, cycles, boundaries, untested "
@@ -203,6 +208,7 @@ def unknown_tool_hint(name: str, tools: list[str]) -> str:
     alias = {"diff-impact": "diff_impact", "tests": "tests_covering", "tests-for": "tests_for",
              "branches": "branches", "switch": "branches",
              "context": "pack", "orientation": "onboard", "overview": "onboard",
+             "conflict": "overlap", "conflicts": "overlap", "merge": "overlap",
              "find": "search", "grep": "search",
              "who_calls": "callers", "usages": "callers", "source": "snippet", "show": "node", "api-calls": "api_calls"}
     if name in alias and alias[name] in tools:

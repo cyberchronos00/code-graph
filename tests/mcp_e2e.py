@@ -38,6 +38,7 @@ CALLS = [
     ("onboard", {"budget": 1200}),
     ("pack", {"target": "StockService::reserve", "budget": 800}),
     ("primitives", {"limit": 8, "min_callers": 2}),
+    ("overlap", {"branches": ["HEAD", "HEAD~0"], "base": "main"}),
     ("coverage", {}),
     ("siblings", {"symbol": "StockService::reserveLocal", "limit": 6}),
     ("siblings", {"symbol": "StockService::reserve"}),
@@ -96,6 +97,7 @@ def stable(txt: str) -> str:
     txt = re.sub(r"(?:/[^\s/]+)*/(?:tmp|T)/[^\s/]+/", "<tmp>/", txt.replace(str(ROOT) + "/", ""))
     txt = re.sub(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC", "<indexed_at>", txt)
     txt = re.sub(r"index_seconds=[\d.]+", "index_seconds=<s>", txt)
+    txt = re.sub(r"merge-base=[0-9a-f]{7,40}", "merge-base=<sha>", txt)
     return re.sub(r"\bin [\d.]+s\b", "in <s>s", txt)
 
 
@@ -160,6 +162,8 @@ def check(outs: dict):
     prim = get("primitives")
     assert "# primitives" in prim and "fan_in=" in prim
     assert "class Controller" in prim or "Controller" in prim
+    ov = get("overlap")
+    assert "# overlap" in ov and "merge order" in ov
     br = get("branches")
     assert "OrderStatus" in br and "catch-all" in br
     # replies carry repo-relative paths only
