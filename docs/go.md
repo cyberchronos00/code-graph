@@ -2,7 +2,7 @@
 
 What `.go` adds beyond [Install](install.md), [CLI specs](cli.md#query-targets-specs), and [Graph schema](schema.md): the heuristic syntax layer, scip-go exact mode, and the ids those pages do not spell out. Toolchain fit: `cg doctor`. Why a file stayed heuristic: `cg coverage`.
 
-Web frameworks (net/http, Gin, Echo, Chi), GORM / sqlc tables, Wire / fx `BOUND_TO`, cobra / cron entry points, HTTP clients, Go tests, message-broker clients (sarama, kafka-go, confluent-kafka-go, amqp091-go, nats.go, paho.mqtt.golang), and `examples/bookstore-go` are below.
+Web frameworks (net/http, Gin, Echo, Chi), GORM / sqlc tables, Wire / fx `BOUND_TO`, cobra / cron entry points, HTTP clients, Go tests, message-broker clients (sarama, kafka-go, confluent-kafka-go, amqp091-go, nats.go, paho.mqtt.golang), raw sockets (`net.Listen` / `net.Dial`, quic-go), and `examples/bookstore-go` are below.
 
 ## Modes
 
@@ -83,6 +83,7 @@ Definitions and references map onto the ids in [What is extracted](#what-is-extr
 | Tables | GORM model structs: table from `TableName()`, else GORM snake_case plural. `Create` / `Save` / `Delete` / `First` / `Find` / `Updates` / `Update` / `Model(&X{})` / `Table("x")` are `READS_TABLE` / `WRITES_TABLE`. sqlc: `sqlc.yaml` plus the query files (`-- name: GetBook :one` and the SQL). Generated `*.sql.go` carries the `Code generated` banner, so table edges come from the SQL |
 | Entry points | `&cobra.Command{Use: ..., RunE: ...}` / `Run:` (`cli_command`). `c.AddFunc(...)` cron jobs |
 | HTTP clients | `http.Get` / `http.Post`, `http.NewRequest` / `http.NewRequestWithContext`, and resty verbs become `http:` nodes for `cg link` |
+| Sockets | `net.Listen` / `net.Dial` (`tcp`, `udp`, `unix`), `ListenUDP` / `DialUDP`, and quic-go `ListenAddr` / `DialAddr` become `endpoint:tcp:` / `udp:` / `unix:` / `quic:` ([protocols](protocols.md#raw-tcp--udp-sockets)) |
 | Tests | `TestX(t *testing.T)` in `*_test.go`, `t.Run("...", ...)`, testify suite methods. `httptest.NewRequest` served by a router, and calls against an `httptest.NewServer` URL, emit `TEST_HTTP` to the matching route |
 
 `examples/bookstore-go` is a Chi service on the `bookstore-django` paths (not meant to be built). Heuristic mode (`CG_GO_SCIP=0`):

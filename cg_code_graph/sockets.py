@@ -18,10 +18,12 @@ A source scan over the built graph (every language with function nodes) finds li
 Port values are read from literals (`"127.0.0.1:6379"`, `8125`), format strings (`format!("127.0.0.1:{port}")`,
 f-strings, template literals, concatenation), the last assignment in the function, fallbacks (`cli.port
 .unwrap_or(DEFAULT_PORT)`, `config.port || 8125`, `?:`), constants of the file or a unique one of the project, `self.x`
-fields, parameter defaults, CLI option defaults (clap `default_value_t`, argparse / click `default=`) and environment
-reads (`os.environ.get("PORT", 8125)` -> port 8125 with `port_env`; without a default the name is `env:PORT`). When the
-port is a parameter of the enclosing function, the function is a wrapper and its call sites (CALLS / INSTANTIATES
-edges) are resolved instead (two levels). Port 0 (ephemeral) and unresolved ports are counted, not linked.
+fields, parameter defaults, CLI option defaults (clap `default_value_t`, argparse / click `default=`), environment
+reads (`os.environ.get("PORT", 8125)` -> port 8125 with `port_env`; without a default the name is `env:PORT`) and
+indexed `.ini` / `.conf` / `redis.conf` keys. When the port is a parameter of the enclosing function, the function is a
+wrapper and its call sites (CALLS / INSTANTIATES edges) are resolved instead (two levels). Port 0 (ephemeral) and
+unresolved ports are counted, not linked. Extra libraries, QUIC, WebRTC, netcode, framing, Bonjour plists and
+config-declared servers are in `sockets_part2.py` (#129).
 
 The receiver of a listener is its handler when one is named (callback, `Handler.handle`, protocol factory, the
 function the listener is passed to: `server::run(listener, ..)`), else the function that listens. Listeners record
@@ -40,13 +42,18 @@ EXTS = {".py": "py", ".js": "js", ".mjs": "js", ".cjs": "js", ".ts": "js", ".mts
         ".cc": "c", ".cpp": "c", ".cxx": "c", ".hpp": "c", ".swift": "swift", ".dart": "dart", ".php": "php",
         ".go": "go"}
 # cheap pre-filter per language: a file without any of these words is not scanned
-HINTS = {"py": ("socket", "asyncio", "create_server", "create_datagram_endpoint", "open_connection"),
-         "js": ("net", "dgram"), "rs": ("TcpListener", "TcpStream", "UdpSocket"),
-         "jvm": ("ServerSocket", "Socket(", "DatagramSocket", "DatagramChannel", "DatagramPacket", "aSocket", "SocketChannel"),
-         "c": ("bind", "connect", "sendto", "uv_tcp_", "uv_udp_"), "swift": ("NWListener", "NWConnection"),
+HINTS = {"py": ("socket", "asyncio", "create_server", "create_datagram_endpoint", "open_connection", "aioquic"),
+         "js": ("net", "dgram", "RTCPeerConnection", "createDataChannel", "node-osc", "coap"),
+         "rs": ("TcpListener", "TcpStream", "UdpSocket", "quinn", "renet", "Endpoint::"),
+         "jvm": ("ServerSocket", "Socket(", "DatagramSocket", "DatagramChannel", "DatagramPacket", "aSocket", "SocketChannel",
+                 "ServerBootstrap", "Bootstrap"),
+         "c": ("bind", "connect", "sendto", "uv_tcp_", "uv_udp_", "tcp::acceptor", "udp::socket", "WSAStartup",
+               "enet_host_", "coap_", "UdpListeningReceiveSocket", "UdpTransmitSocket"),
+         "swift": ("NWListener", "NWConnection", "ServerBootstrap", "ClientBootstrap"),
          "dart": ("ServerSocket", "Socket.connect", "RawDatagramSocket", "SecureSocket"),
-         "php": ("stream_socket_", "socket_bind", "socket_connect", "socket_sendto", "fsockopen"),
-         "go": ()}
+         "php": ("stream_socket_", "socket_bind", "socket_connect", "socket_sendto", "fsockopen",
+                 "SocketServer", "Swoole\\Server", "Swoole\\Coroutine\\Server"),
+         "go": ("net.Listen", "net.Dial", "ListenUDP", "DialUDP", "ListenTCP", "DialTCP", "quic.")}
 ALL_IFACES = {"0.0.0.0", "::", "", "*", "[::]", "0:0:0:0:0:0:0:0"}
 LOOPBACK = {"localhost", "::1", "[::1]", "ip6-localhost"}
 INT = re.compile(r"\d{1,5}")
@@ -58,8 +65,10 @@ ENV_RX = [  # (regex, group of the key); the default is read from the rest of th
     re.compile(r"""env::var\(\s*"(\w+)"\s*\)"""), re.compile(r"""System\.getenv\(\s*"(\w+)"\s*\)"""),
     re.compile(r"""Platform\.environment\[\s*['"](\w+)['"]\s*\]"""), re.compile(r"""\$_ENV\[\s*['"](\w+)['"]\s*\]"""),
     re.compile(r"""ProcessInfo\.processInfo\.environment\[\s*"(\w+)"\s*\]"""),
+    re.compile(r"""os\.Getenv\(\s*"(\w+)"\s*\)"""), re.compile(r"""os\.LookupEnv\(\s*"(\w+)"\s*\)"""),
 ]
 SEMI = {"rs", "jvm_java", "c", "php", "dart"}
+UNIX_PATH = re.compile(r"^(?:/|\./|\.\./).+\.(?:sock|socket)$|^/var/run/|^/tmp/.+\.sock$|^@")
 
 
 def split_args(text: str) -> list[str]:
@@ -365,6 +374,14 @@ class Scan:
                     a.update({k: v for k, v in self.resolve(d.group(1), ctx, depth + 1).items() if k in ("port", "host")})
                     a["default"], a["how"] = True, "env default"
                 return a
+        keys = re.findall(r"""(?:\[['\"](\w+)['\"]\]|\.get\(\s*['\"](\w+)['\"]|config(?:uration)?\.(\w+)|\$\w+\[['\"](\w+)['\"]\])""", e)
+        for groups in keys:
+            key = next((g for g in groups if g), None)
+            if key and re.search(r"port|listen", key, re.I):
+                p = self.config_port(key)
+                if p is not None:
+                    a["port"], a["how"], a["default"] = p, "config", True
+                    return a
         s = _lit(e)
         fm = re.fullmatch(r"(?:format!|format)\s*\(\s*(" + LIT.pattern + r")\s*(.*)\)", e, re.S)
         if s is None and e[:1] in "fF" and _lit(e[1:]) is not None:
@@ -447,7 +464,7 @@ class Scan:
         if ctx.get("fn") and ctx["fn"] in self.sig_end and ctx["fn"] in self.b.nodes and self.b.nodes[ctx["fn"]].file == file:
             lo = max(lo, min(self.sig_end[ctx["fn"]], pos))      # parameter defaults are not assignments
         body = src[lo:pos]
-        semi = ctx["lang"] in ("rs", "c", "php", "dart") or (ctx["lang"] in ("jvm", "js") and ";" in body)
+        semi = ctx["lang"] in ("rs", "c", "php", "dart", "go") or (ctx["lang"] in ("jvm", "js") and ";" in body)
         if not qualified:
             rx = re.compile(rf"(?<![\w.$])(?:\$)?{re.escape(name)}\s*(?::\s*[^=\n;]+?)?\s*(?<![=!<>])=(?![=>])\s*")
             hits = list(rx.finditer(body))
@@ -501,6 +518,10 @@ class Scan:
                     r["how"] = "constant"
                 r.setdefault("const", name)
             return r
+        cfg = self.config_port(name)
+        if cfg is not None:
+            a = Addr(port=cfg, how="config", default=True)
+            return a
         if qualified:
             od = self.option_default(src, name)
             if od:
@@ -520,6 +541,26 @@ class Scan:
         m = re.search(rf"""(?:add_argument|option)\(\s*['"]--{re.escape(name).replace('_', '[-_]')}['"][^)]*?default\s*=\s*([^,)]+)""", src)
         return m.group(1).strip() if m else None
 
+    def config_index(self):
+        if getattr(self, "_sock_cfg", None) is None:
+            from .sockets_part2 import load_socket_config
+            self._sock_cfg = load_socket_config(self.root)
+        return self._sock_cfg
+
+    def config_port(self, name: str) -> int | None:
+        """A unique port from indexed `.ini` / `.conf` / `redis.conf` when `name` is a port-like key."""
+        if not name or not re.search(r"port|listen", name, re.I):
+            return None
+        idx = self.config_index()
+        ports = idx.get("ports") or {}
+        if name in ports:
+            return ports[name]
+        low = {k.lower(): v for k, v in ports.items()}
+        if name.lower() in low:
+            return low[name.lower()]
+        uniq = idx.get("unique_port")
+        return uniq if name.lower() in ("port", "listen", "listen_port", "server_port", "bind_port") else None
+
     # ------------------------------------------------------------ edges
     def emit(self, proto, role, file, pos, addr: Addr, api, ctx, handler=None, how_site=None, src_override=None):
         port, env = addr.get("port"), addr.get("env")
@@ -529,13 +570,16 @@ class Scan:
             return False
         src = src_override or ctx.get("fn")
         if src is None:
-            self.miss("no_enclosing_function", f"{file}:{line}")
-            return False
+            src = self.b.add_node("file", file, name=file, file=file, line=1)
         if port == 0:
             self.st["ephemeral"] += 1
             return False
         if port is None and env and not re.search(r"PORT", env, re.I):
             env = None          # an address / path from the environment (SSH_AUTH_SOCK, SERVER_ADDR): no port to pair
+        host = addr.get("host")
+        unix = bool(host and (UNIX_PATH.search(host) or host.endswith(".sock") or host.startswith("/")))
+        if unix and port is None:
+            return self.emit_unix(role, file, pos, host, api, ctx, handler, src_override)
         if port is None and not env:
             if addr.get("param") and not src_override:
                 self.wrappers.append((src, proto, role, addr["param"], file, line, api, addr.get("param_of")))
@@ -545,7 +589,6 @@ class Scan:
             return False
         name = str(port) if port is not None else f"env:{env}"
         conf = RESOLVED if port is not None and not addr.get("default") and addr.get("how") in ("literal", "constant", "call site") else HEURISTIC
-        host = addr.get("host")
         attrs = {"library": api, "how": how_site or addr.get("how"), "port_env": env}
         node = {"port": port}
         from .protocols import protocol_receive, protocol_send
@@ -574,6 +617,30 @@ class Scan:
             protocol_send(self.b, proto, name, src, file, line, conf, test=bool(sn and is_test_node(sn)), role=role,
                           node_attrs=node, host=host, **attrs)
             self.st[f"{proto}_senders"] += 1
+        return True
+
+    def emit_unix(self, role, file, pos, path, api, ctx, handler=None, src_override=None):
+        """A unix-socket path as `bind_address` on `endpoint:unix:<path>`."""
+        from .protocols import protocol_receive, protocol_send
+        from .tests_index import is_test_node
+        line = self.line_of(file, pos)
+        src = src_override or ctx.get("fn")
+        if src is None:
+            src = self.b.add_node("file", file, name=file, file=file, line=1)
+        name = path.lstrip("@")
+        if role == "listen":
+            hid = handler or src
+            nid = protocol_receive(self.b, "unix", name, hid, file, line, RESOLVED, library=api,
+                                   bind_address=path, exposure="specific")
+            n = self.b.nodes[nid]
+            n.attrs["bind_addresses"] = sorted(set(n.attrs.get("bind_addresses") or []) | {path})
+            n.attrs["bind_address"] = path
+            self.st["unix_listeners"] += 1
+        else:
+            sn = self.b.nodes.get(src)
+            protocol_send(self.b, "unix", name, src, file, line, RESOLVED, test=bool(sn and is_test_node(sn)),
+                          role=role, library=api, bind_address=path)
+            self.st["unix_senders"] += 1
         return True
 
     def multicast(self, ctx) -> str | None:
@@ -1025,6 +1092,59 @@ class Scan:
             role = "listen" if op == "bind" else "send" if proto == "udp" else "connect"
             self.emit(proto, role, file, m.start(), a, f"socket_{op}", c)
 
+    def s_go(self, file, src):
+        def addr_of(expr, c):
+            a = self.resolve(expr, c)
+            s = _lit(_strip(expr))
+            if s is not None:
+                host, port = parse_addr(s if ":" in s or s.startswith("/") else s)
+                if host is not None and a.get("host") is None:
+                    a["host"] = host
+                if port and INT.fullmatch(port) and a.get("port") is None:
+                    a["port"] = int(port)
+                    a.setdefault("how", "literal")
+            pm = re.search(r"\bPort:\s*([^,}\n]+)", expr)
+            if pm and a.get("port") is None:
+                p = self.resolve(pm.group(1), c)
+                if p.get("port") is not None:
+                    a["port"] = p["port"]
+                    a.setdefault("how", p.get("how") or "literal")
+                elif p.get("env"):
+                    a["env"] = p["env"]
+            hm = re.search(r"\bIP:\s*([^,}\n]+)", expr)
+            if hm and a.get("host") is None:
+                h = self.resolve(hm.group(1), c)
+                if h.get("host") is not None:
+                    a["host"] = h["host"]
+            return a
+        for m, args in self._calls(src, re.compile(r"\bnet\.(Listen|ListenTCP|ListenUDP|Dial|DialTCP|DialUDP)\s*\(")):
+            if len(args) < 2:
+                continue
+            c = self.ctx(file, "go", m.start())
+            op = m.group(1)
+            netw = (_lit(_strip(args[0])) or "").lower()
+            a = addr_of(args[1], c)
+            if netw.startswith("unix") or (a.get("host") or "").startswith("/"):
+                role = "listen" if op.startswith("Listen") else "connect"
+                self.emit_unix(role, file, m.start(), a.get("host") or _lit(_strip(args[1])) or "", "net." + op, c)
+                continue
+            proto = "udp" if "udp" in netw or "UDP" in op else "tcp"
+            role = "listen" if op.startswith("Listen") else "send" if proto == "udp" else "connect"
+            self.emit(proto, role, file, m.start(), a, "net." + op, c)
+        for m, args in self._calls(src, re.compile(r"\b(?:\w+\.)?Listen(?:TCP|UDP)?\s*\(")):
+            if "net." in src[max(0, m.start() - 4):m.start() + 4]:
+                continue
+            # net.ListenConfig.Listen(ctx, network, address)
+            if len(args) >= 3 and _lit(_strip(args[1])):
+                c = self.ctx(file, "go", m.start())
+                netw = (_lit(_strip(args[1])) or "").lower()
+                a = addr_of(args[2], c)
+                if netw.startswith("unix"):
+                    self.emit_unix("listen", file, m.start(), a.get("host") or "", "ListenConfig.Listen", c)
+                else:
+                    proto = "udp" if "udp" in netw else "tcp"
+                    self.emit(proto, "listen", file, m.start(), a, "ListenConfig.Listen", c)
+
     # ------------------------------------------------------------ wrappers: resolve at the call sites
     def call_sites(self, depth=0):
         todo, self.wrappers = self.wrappers, []
@@ -1125,6 +1245,8 @@ class Scan:
             if lang:
                 self.scan(file, lang)
         self.call_sites()
+        from .sockets_part2 import apply_part2
+        apply_part2(self)
         self.env_matches()
         out = {k: v for k, v in self.st.items() if v}
         if self.apps.st:
