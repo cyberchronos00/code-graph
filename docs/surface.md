@@ -18,7 +18,7 @@ cg surface --db out/graph.db --fail-on hardcoded,unverified   # exit 1 in CI
 | surface | items | per item |
 |---|---|---|
 | `--inbound` | HTTP routes, webhooks, WebSocket / Socket.IO / SSE, gRPC / GraphQL / tRPC / JSON-RPC handlers, message consumers, TCP / UDP listeners, Unix sockets, modelled IPC handlers (Electron, Tauri, Android) | guard state, whether it reaches a write (as `cg routes --writes`), protocol, transport, bind exposure for listeners |
-| `--outbound` | every `external:` system ([External systems](external.md)) | address source, credential source, TLS, entry points that reach it |
+| `--outbound` | every `external:` system ([External systems](external.md)) | address source, credential source, TLS, transport, protocol, entry points that reach it |
 
 Guard state is `guarded`, `secret-checked` (a signature or shared-secret check), `inline-guarded` (an unconditional
 check inside the action), `public` (a route in the [public-by-design table](#public-by-design-routes)), `unguarded`, or
@@ -29,14 +29,14 @@ client bundle are not an inbound surface and are left out.
 
 | finding | triggers | severity |
 |---|---|---|
-| `hardcoded` | an external system or SDK call with a literal credential (`credential_source=literal`, `credential_literal`, an edge with `literal_credential`); a DSN with a password in it; a config key named like a secret (`password`, `token`, `secret`, `*_key`) with a literal value, or an `env('X', 'literal')` default for a secret-looking variable | high |
-| `plaintext` | an external system with `tls=false` and a non-loopback host (`http://`, `ws://`, `redis://`, `amqp://`, `ftp://`, `ldap://`, plain SMTP, a Docker TCP host); also Telnet / TFTP, MQTT on 1883 and SMTP on 25 at `heuristic`; and a gRPC channel or port created without TLS (protocol `grpc`, see below) | medium |
+| `hardcoded` | an external system or SDK call with a literal credential (`credential_source=literal`, `credential_literal`, an edge with `literal_credential`); a DSN with a password in it; a config key named like a secret (`password`, `token`, `secret`, `*_key`) with a literal value, or an `env('X', 'literal')` default for a secret-looking variable. Covers DB, SMTP, LDAP bind, SSH, FTP, RADIUS secrets and SNMP communities. The value is never shown | high |
+| `plaintext` | an external system with `tls=false` and a non-loopback host (`http://`, `ws://`, `redis://`, `amqp://`, `ftp://`, `ldap://` without StartTLS, plain SMTP, a Docker TCP host); also Telnet / TFTP, MQTT on 1883 and SMTP on 25 at `heuristic`; SNMP v1 / v2c; unauthenticated Modbus / OPC UA / BACnet; and a gRPC channel or port created without TLS (protocol `grpc`, see below) | medium |
 | `unverified` | a webhook route that reads a provider header and never verifies it ([Protocol links](protocols.md)) | high |
 | `unguarded` | a route or handler with no guard after the [guard rules](#how-unguarded-decides): the `cg routes --unguarded` rule plus framework defaults, checks at the top of the handler and the public-route table; `--strict` keeps route guards only | medium when nothing looks like a check and a write is reached; low otherwise; `heuristic` confidence when unclear |
 | `exposed-listener` | a TCP / UDP listener bound to all interfaces (`0.0.0.0`, `::`, no host) | medium |
-| `tls-off` | certificate verification or SSH host key checking switched off in code or configuration (table below) | high |
+| `tls-off` | certificate verification or SSH host key checking switched off in code or configuration (table below), plus external systems whose scanner recorded `tls_verify` false (LDAP `OPT_X_TLS_NEVER`, mail `builder_dangerous` / `ignoreTLS`) or SSH `host_key_check` off | high |
 | `ipc-exposed` | local IPC open to callers it should not trust (table below), for what `unguarded` does not already report | medium |
-| `ssrf` | the host or the whole URL of an outbound HTTP call is built from request input and no allow-list check precedes it (see "Outbound URLs from request input"); a DNS lookup of request input is reported at the lower severity | high (DNS lookup of input: medium) |
+| `ssrf` | the host or the whole URL of an outbound HTTP call is built from request input and no allow-list check precedes it (see "Outbound URLs from request input"); a DNS lookup of request input is reported at the lower severity; an unescaped LDAP filter or a JNDI lookup built from request input is reported at high | high (DNS lookup of input: medium) |
 
 ### How `unguarded` decides
 

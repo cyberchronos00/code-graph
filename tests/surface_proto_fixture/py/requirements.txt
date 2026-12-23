@@ -1,0 +1,7 @@
+django
+ldap3
+python-ldap
+pysnmp
+dnspython
+requests
+paramiko

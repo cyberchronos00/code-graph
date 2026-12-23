@@ -81,7 +81,7 @@ A registry entry may set `tools` (written by `cg install --migrate` from that ho
 | `protocol_links` | protocol endpoints and their checks ([Protocol links](protocols.md)) |
 | `llm_tools` | LLM and MCP tools, resources and prompts ([AI tools](ai-tools.md)) |
 | `external_systems` | databases, caches, brokers, remote-access hosts (SSH / SFTP / FTP / SMB, …), mail transports (SMTP / IMAP / POP3), directory and authentication services (LDAP / LDAPS, Kerberos, RADIUS, OIDC, SAML), network / telemetry / device protocols (DNS, SNMP, syslog, StatsD, OTLP, GELF, Fluentd, NTP, Modbus, OPC UA, BACnet, XMPP, IRC, SIP) and other systems. `protocol` (`mail` lists SMTP / IMAP / POP3 and API mail providers; `ldap` also lists LDAPS; `auth` / `directory` group those services), `source`, `tls_off`, `host`, `transport` (`udp` / `tcp` / `tls` / `grpc` / `http`; `udp` / `tcp` use the TCP / UDP split) ([External systems](external.md)) |
-| `attack_surface` | findings and the inbound / outbound surface; same filters as `cg surface` ([Attack surface](surface.md)) |
+| `attack_surface` | findings and the inbound / outbound surface; same filters as `cg surface` (`inbound`, `outbound`, `protocol`, `finding`, `min_confidence`). Findings link to `external_systems` / `protocol_links` details ([Attack surface](surface.md)) |
 | `tests_covering` | tests that reach a symbol, route or table |
 | `affected` | tests and entry points reached by changed files or a git diff ([CLI reference](cli.md#affected)) |
 | `resolutions` | where a concept's value is decided ([Value facts](value-facts.md)) |

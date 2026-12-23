@@ -1489,9 +1489,10 @@ def attack_surface(inbound: bool = False, outbound: bool = False, protocol: str 
     (certificate or SSH host key verification switched off), ipc-exposed (postMessage to '*', world-writable Unix socket,
     wildcard externally_connectable, Electron nodeIntegration / contextIsolation off; plaintext also covers insecure gRPC
     channels), ssrf (host or whole URL of an outbound HTTP call built from request input; a DNS lookup of request input is
-    reported at medium severity; path- or query-only input and allow-listed hosts are recorded, not reported). inbound=true
+    reported at medium severity; unescaped LDAP filters and JNDI lookups from request input are reported too; path- or
+    query-only input and allow-listed hosts are recorded, not reported). inbound=true
     lists routes, webhooks, sockets, consumers and IPC handlers with guard state and whether they reach a write;
-    outbound=true lists every external system with address source, credential source and TLS. protocol narrows both;
+    outbound=true lists every external system with address source, credential source, TLS, transport and protocol. protocol narrows both;
     finding: hardcoded | plaintext | unverified | unguarded | exposed-listener | tls-off | ipc-exposed | ssrf; min_confidence: heuristic | resolved |
     exact. Findings accepted in .cg.yaml surface.ignore are counted (show_ignored lists them). The structured reply
     carries the full result under `surface` (the `cg surface --format json` shape); SARIF is `cg surface --format sarif`.

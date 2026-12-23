@@ -91,8 +91,8 @@ def files(res, finding) -> set[str]:
 # line of those files: lines() must equal exactly the expected set per (finding, file)
 EXPECTED = {
     "py": [
-        ("tls-off", "bookshop/catalog.py", 'catalog.bookstore.example/books", verify=False', "tls"),
-        ("tls-off", "bookshop/catalog.py", "httpx.Client(verify=False)", "tls"),
+        ("tls-off", "bookshop/catalog.py", 'catalog.bookstore.example/books", verify=False', "https"),
+        ("tls-off", "bookshop/catalog.py", "httpx.Client(verify=False)", "https"),
         ("tls-off", "bookshop/catalog.py", "ctx.check_hostname = False", "tls"),
         ("tls-off", "bookshop/catalog.py", "ctx.verify_mode = ssl.CERT_NONE", "tls"),
         ("tls-off", "bookshop/catalog.py", "return ssl._create_unverified_context()", "tls"),
