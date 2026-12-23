@@ -215,11 +215,40 @@ def _packages(root: Path, dirs: list[Path], ws_pkg: dict) -> list[Package]:
     return pkgs
 
 
+def nested_crates(root: Path, depth: int = 4) -> list[Path]:
+    """Cargo.toml files under the indexed root when the root itself is not a Cargo workspace (monorepo services)."""
+    out = []
+    root = Path(root)
+    for dp, dn, fn in os.walk(root):
+        d = Path(dp)
+        rel = d.relative_to(root)
+        if len(rel.parts) > depth:
+            dn[:] = []
+            continue
+        dn[:] = sorted(x for x in dn if not x.startswith(".") and x not in SKIP_DIRS and x not in
+                       ("node_modules", "target", "dist", "build", "vendor"))
+        if d != root and (d / "Cargo.toml").is_file():
+            out.append(d)
+            dn[:] = []          # one crate root; members of a nested workspace are read from its Cargo.toml
+    return out
+
+
 def discover(root: Path) -> tuple[list[Package], str]:
     if not (root / "Cargo.toml").exists():
         tc = tauri_crates(root)
         if tc:
             return _packages(root, tc, {}), "src-tauri/Cargo.toml"
+        nested = nested_crates(root)
+        if nested:
+            fixed = []
+            for d in nested:
+                pref = _rel(root, d)
+                for p in from_toml(d):
+                    tg = [Target(t.kind, t.name, t.src if t.src.startswith(pref + "/") else f"{pref}/{t.src}",
+                                 t.crate, t.crate_types, t.required_features) for t in p.targets]
+                    fixed.append(Package(p.name, pref if not p.dir else f"{pref}/{p.dir}", f"{pref}/Cargo.toml",
+                                         p.version, p.features, tg, deps=p.deps))
+            return fixed, "nested Cargo.toml"
     if cg_env("NO_CARGO") != "1":
         md = from_metadata(root)
         if md is not None:

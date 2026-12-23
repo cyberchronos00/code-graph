@@ -118,6 +118,11 @@ cg describes the indexed code. It does not model what a process does at run time
 - Swift `@AppStorage` / `@SceneStorage` keys are literal strings. A key built from a constant or a variable is not linked with `SHARES_STORAGE`.
 - `cg lint async-state` findings stay heuristic. Precision samples live in `tests/async_precision_fixture` (invented). A cache key or echo guard that a helper builds in another function is not followed.
 
+## Protocol links
+
+- gRPC / Thrift `schema_mismatch` compares the request type names recorded from `.proto` / `.thrift` contracts. A type that lives only in generated code, or a field-level incompatibility with the same type name, is not flagged. See [Protocol links](protocols.md#rpc-contracts).
+- A `.proto` / `.thrift` file outside the indexed root is read from parent / `buf` / sibling git checkouts and `.cg.yaml` `protocols.contracts`. A remote module that is not on disk is not fetched.
+
 ## Language pages
 
 | area | page |

@@ -77,7 +77,7 @@ A side is judged only when the graph has some endpoint of that protocol on the o
 | `no_sender` | received; nothing sends it (or the producer is outside the repos) |
 | `test_sender_only` | received, sent from tests only |
 | `ambiguous` | several receivers matched equally |
-| `schema_mismatch` | both sides name a message type, and they differ (no extractor records types yet) |
+| `schema_mismatch` | both sides name a message type, and they differ. gRPC / Thrift endpoints record the request type from the `.proto` / `.thrift` contract |
 | `no_consumer` | jobs are sent to a queue, workers of that framework run, none consumes it |
 | `unguarded` | an outside-reachable receiver with no auth guard (HTTP / WS / GraphQL routes, server Socket.IO). Nest message handlers record `@UseGuards` and `APP_GUARD`; `app.useGlobalGuards()` is HTTP only. GraphQL resolvers record Nest `@UseGuards`, graphene permission decorators, strawberry `permission_classes`, Spring `@PreAuthorize` / `@Secured`, Lighthouse `@guard` / `@can` |
 | `deprecated_in_use` | a GraphQL field marked `@deprecated` (SDL) or with a code-first `deprecationReason` / `deprecation_reason` that a client still requests |
@@ -89,6 +89,7 @@ Bridge checks stay in [Web / native bridges](bridges.md): `missing_on`, `unregis
 ```yaml
 protocols:
   external: ["kafka:audit.*", "socketio:/#audit:*", "http:GET /status"]
+  contracts: ["../idl/protos", "third_party/thrift"]   # .proto / .thrift outside the indexed root
 ```
 
 ## `cg protocols`
@@ -239,10 +240,11 @@ Worker processes come from Procfile, compose, systemd, supervisor and scripts (`
 | darwin-notification | `<name>` | exact, fan-out | `CFNotificationCenterPostNotification` ↔ `AddObserver` | |
 | tcp, udp | `endpoint:tcp:<port>`, `udp:<port>` | same port; `env:KEY` is heuristic | `listen(6379)` ↔ `connect(6379)` across the languages in `cg_code_graph/sockets.py` | proof they speak; QUIC; WebRTC; port only in a config file; `env:` across `cg link` |
 | mdns, osc, coap, ssdp | service type, OSC address, CoAP path, SSDP USN | exact / glob / path | zeroconf `ServiceInfo` ↔ `ServiceBrowser`; `dispatcher.map` ↔ `send_message` | |
-| grpc | `endpoint:grpc:<pkg>.<Service>/<Method>` | contract method, case-insensitive | `.proto` `rpc` ↔ servicer class / stub call | Go; Nest `@GrpcMethod` not merged onto the contract node |
-| thrift | `endpoint:thrift:<stem>.<Service>/<method>` | same, including `extends` | `.thrift` service ↔ `Svc.Client` / `Processor` | Java sources (heuristic plugin; Thrift receivers are not linked yet) |
-| trpc | `endpoint:trpc:<dotted.path>` | exact path | `createTRPCRouter` procedure ↔ `x.post.create.useQuery` | `lazy()` routers |
-| jsonrpc | `endpoint:jsonrpc:<method>` | exact | `addMethod("x")` / `@method` ↔ `.request("x")` | MCP (its own endpoints); LSP methods |
+| grpc | `endpoint:grpc:<pkg>.<Service>/<Method>` | contract method, case-insensitive | `.proto` `rpc` ↔ servicer class / stub call, Go `Register<Svc>Server` / `New<Svc>Client`, Java `ImplBase`, Nest `@GrpcMethod` / `ClientGrpc` | a method whose generated stub is built at run time |
+| thrift | `endpoint:thrift:<stem>.<Service>/<method>` | same, including `extends` | `.thrift` service ↔ `Svc.Client` / `Processor`, Java `implements Svc.Iface` / `Svc.Client` | a client held only as an untyped value |
+| rmi | `endpoint:rmi:<pkg.Interface>/<method>` | exact | Java `interface X extends Remote` ↔ `implements X` / `Naming.lookup` | a lookup name that is not a literal interface type |
+| trpc | `endpoint:trpc:<dotted.path>` | exact path | `createTRPCRouter` procedure ↔ `x.post.create.useQuery`, including `lazy(() => import(...))` mounts | a lazy import whose path is not a literal |
+| jsonrpc | `endpoint:jsonrpc:<method>` | exact | `addMethod("x")` / `@method` / jayson `new jayson.Method` / jsonrpsee `register_*` / LSP `textDocument/...` ↔ `.request("x")` | MCP (its own endpoints) |
 | graphql | `endpoint:graphql:<Type>.<field>` | exact | SDL or graphene / strawberry / ariadne / Nest / Lighthouse / async-graphql / juniper / Spring / DGS / TypeGraphQL / Pothos ↔ Apollo `useQuery`, codegen hooks, Apollo Kotlin / iOS, graphql_flutter / Ferry | federation `_entities`; a nested selection whose parent type is unknown |
 | job | `endpoint:job:<fw>:<name>` | task name | Celery `send_task("billing.charge")` ↔ `@app.task(name=)`; also RQ, Dramatiq, Huey, arq, Bull, graphile-worker, Agenda, Bee-Queue, Laravel, Messenger, apalis, Spring JMS | worker CLIs and Kubernetes manifests outside the repo |
 | queue | `endpoint:queue:<fw>/<name>` | queue name | enqueue ↔ `celery -Q` / `queue:work` / `messenger:consume` / `huey_consumer` / `arq` / `graphile-worker` | |
@@ -277,12 +279,45 @@ Clients also include Apollo Kotlin / Apollo iOS generated operations and graphql
 `cg protocols` flags `unguarded` when a resolver records no auth guard, and `deprecated_in_use`
 when a `@deprecated` field still has a client request.
 
+## RPC contracts
+
+Every `rpc` / Thrift method becomes an endpoint whether or not code implements it. Request and
+response types are `schema:proto:<pkg>.<Message>` and `schema:thrift:<stem>.<Struct>` nodes.
+The IDL file `DEFINES` those types; the endpoint `USES_SCHEMA` them (`role`: `request` /
+`response`). Send and receive edges carry the request `schema`, so `cg protocols` can flag
+`schema_mismatch` when two linked repos declare different request types for the same method.
+
+`.proto` / `.thrift` files are read from the indexed tree, parent directories up to the git
+root (the directory itself and conventional folders such as `proto`, `protos`, `idl`),
+`buf.yaml` module paths, `.cg.yaml` `protocols.contracts`, and a sibling git checkout when
+this root has RPC sources and no local IDL.
+
+Go servers (`pb.RegisterGreeterServer`) and clients (`pb.NewGreeterClient`) attach to the Go
+plugin's `method:` / `function:` nodes ([Go](go.md)). Java grpc-java `ImplBase` overrides,
+Thrift `implements Svc.Iface` / `Svc.Client`, and RMI `extends Remote` / `Naming.lookup`
+attach to `method:` / `class:` / `file:java:` nodes ([Java](java.md)). NestJS `@GrpcMethod`
+handlers and `ClientGrpc` `getService` calls stay `message:grpc` nodes and also
+`RECEIVED_BY` / `SENDS_TO` the matching `endpoint:grpc:` contract, with `MATCHES_ENDPOINT`
+between the two.
+
+A monorepo root with no root `package.json` / `Cargo.toml` still indexes nested JS, Rust, and
+C++ services so their RPC handlers attach to the shared contract.
+
+tRPC `lazy(() => import("./x").then(m => m.fooRouter))` mounts resolve like a static import.
+A router that nothing mounts or imports is counted as `unmounted_router` and does not become
+a bare root path. Client chains such as `trpc.viewer.users.delete` and `client.viewer...`
+match the declared dotted path.
+
+JSON-RPC also covers jayson `new jayson.Method({ handler })`, jsonrpsee
+`register_async_method` / `register_subscription`, vscode-jsonrpc LSP / DAP methods
+(`textDocument/hover`, `launch`, …), and a PHP top-level `$client->request("x")` on
+`script:<file>`.
+
 ## Not covered yet
 
 - Guards on Bull processors are not copied onto the adapted `job` node, so `unguarded` is not
   checked there.
 - `schema_mismatch` needs `schema` on both sides.
 - Broker and host nodes are not attached to endpoints yet.
-- Go has a language plugin ([Go](go.md)); gRPC, sockets, and brokers are not modelled yet. Java has a heuristic plugin; RPC shapes still add no
-  edges.
+- Go sockets and brokers are not modelled yet.
 - GraphQL: a nested selection is linked only when the schema maps the parent field to an object type. Federation `_entities` / `_service` stay undeclared unless the schema lists them.

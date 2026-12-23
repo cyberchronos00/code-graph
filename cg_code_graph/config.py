@@ -67,7 +67,7 @@ SCHEMA: dict[str, set | None] = {     # top-level key -> allowed sub-keys (None:
     "plans": {"dir", "text_mention_dirs"}, "viz": {"presets"}, "generated": {"paths", "vendored", "keep", "include"},
     "platforms": {"targets", "paths", "file_suffixes", "path_conventions", "xcode_membership", "cmake_membership",
                   "processes", "compile_commands"}, "include": None, "apps": None,
-    "rust": {"targets"}, "go": {"scip"}, "protocols": {"external"}, "jobs": {"wrappers"}, "lossy": None, "surface": {"ignore"},
+    "rust": {"targets"}, "go": {"scip"}, "protocols": {"external", "contracts"}, "jobs": {"wrappers"}, "lossy": None, "surface": {"ignore"},
     "diff_impact": {"deep_paths", "siblings", "siblings_limit", "duplicates"},
     "dbs": None, "default_db": None, "settings": None, "http_wrappers": None, "stale": None,
     "entry_points": None,
@@ -339,12 +339,18 @@ def parse(data: Any, fname: str = ".cg.yaml") -> dict:
         if sec is not None and sec.get("extra_patterns") is not None:
             out[key] = {"extra_patterns": _regexes(sec["extra_patterns"], f"{fname}: {key}.extra_patterns")}
     pr = _section(data, "protocols", fname)
-    if pr is not None and pr.get("external") is not None:
-        ext = _strings(pr["external"], f"{fname}: protocols.external")
-        bad = [x for x in ext if ":" not in x]
-        if bad:
-            raise ConfigError(f"{fname}: protocols.external: {bad[0]!r} is not <protocol>:<name glob> (e.g. kafka:audit.*)")
-        out["protocols"] = {"external": ext}
+    if pr is not None:
+        proto = {}
+        if pr.get("external") is not None:
+            ext = _strings(pr["external"], f"{fname}: protocols.external")
+            bad = [x for x in ext if ":" not in x]
+            if bad:
+                raise ConfigError(f"{fname}: protocols.external: {bad[0]!r} is not <protocol>:<name glob> (e.g. kafka:audit.*)")
+            proto["external"] = ext
+        if pr.get("contracts") is not None:
+            proto["contracts"] = _strings(pr["contracts"], f"{fname}: protocols.contracts")
+        if proto:
+            out["protocols"] = proto
     jb = _section(data, "jobs", fname)
     if jb is not None and jb.get("wrappers") is not None:
         wr = jb["wrappers"]

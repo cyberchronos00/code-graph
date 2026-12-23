@@ -95,3 +95,4 @@ Kotlin projects keep the same routes, guards, and tables as before. Exposed tabl
 - Gradle `build.gradle.kts` and `settings.gradle.kts` are Kotlin sources. The Kotlin plugin already treats `.kts` as Kotlin, so a mixed tree counts those scripts as Kotlin, not Java.
 - Android XML layouts are not read. See [Kotlin](kotlin.md) for the Kotlin side of a mixed repo and the shared scip-java run.
 - Spring WebFlux functional routes (`RouterFunctions.route()`), reactive repositories beyond the forms above, Micronaut, Quarkus, Jakarta servlets, and JDBC / `JdbcTemplate` raw SQL are not extracted.
+- gRPC `ImplBase` overrides, Thrift `implements Svc.Iface` / `Svc.Client`, and Java RMI (`extends Remote`, `Naming.lookup`) attach to the heuristic `method:` / `class:` nodes. See [Protocol links](protocols.md#rpc-contracts).

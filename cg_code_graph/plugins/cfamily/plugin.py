@@ -126,7 +126,19 @@ class CFamilyPlugin(LanguagePlugin):
                                                      "setup.py", "setup.cfg", "requirements.txt", "manage.py", "Pipfile",
                                                      "pubspec.yaml"))
         if other_lang and cg_env("CFAMILY") != "1":
-            return False
+            # a monorepo root can hold another language's manifest next to a C++ service subdirectory
+            nested = False
+            for dp, dns, fns in os.walk(root):
+                rel = Path(dp).relative_to(root)
+                if len(rel.parts) > 3:
+                    dns[:] = []
+                    continue
+                dns[:] = [d for d in dns if not d.startswith(".") and d not in SKIP_DIRS]
+                if "CMakeLists.txt" in fns or "compile_commands.json" in fns:
+                    nested = True
+                    break
+            if not nested:
+                return False
         return next(source_files(root, limit=1, project=project), None) is not None
 
     # ------------------------------------------------------------------ main

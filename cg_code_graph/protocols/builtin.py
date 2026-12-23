@@ -43,6 +43,9 @@ register(Protocol("trpc", "tcp", "tRPC procedure <path> (cg_code_graph/rpc.py): 
 register(Protocol("jsonrpc", "tcp", "JSON-RPC 2.0 method by name (cg_code_graph/rpc.py): client.request('x') / payloads "
                   "{jsonrpc: '2.0', method: 'x'} -> jayson / json-rpc-2.0 / vscode-jsonrpc / jsonrpcserver / jsonrpsee handlers",
                   guards=True))
+register(Protocol("rmi", "tcp", "Java RMI method <interface>/<method> (cg_code_graph/rpc.py): Naming.lookup / "
+                  "Registry.lookup stub call -> class implementing the Remote interface",
+                  guards=True, ports=(1099,)))
 register(Protocol("bull", "tcp", "Bull / BullMQ job queue (Queue.add -> @Processor / @Process, WorkerHost.process)",
                   source=A, kinds=("job",)))
 register(Protocol("laravel-queue", "tcp", "Laravel queued job (dispatch / Bus / schedule -> Job::handle)", source=A,
