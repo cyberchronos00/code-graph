@@ -34,6 +34,7 @@ CALLS = [
     ("callers", {"symbol": "StockService::reserve"}),
     ("tests_covering", {"target": "StockService::reserve"}),
     ("tests_for", {"symbol": ["StockService::reserve"], "format": "text"}),
+    ("branches", {"symbol": "OrderStatus"}),
     ("pack", {"target": "StockService::reserve", "budget": 800}),
     ("coverage", {}),
     ("siblings", {"symbol": "StockService::reserveLocal", "limit": 6}),
@@ -152,6 +153,8 @@ def check(outs: dict):
     assert "reserveLocal" in get("siblings {'symbol': 'StockService::reserve'}")
     packed = get("pack")
     assert "# pack" in packed and "confidence:" in packed and "budget:" in packed
+    br = get("branches")
+    assert "OrderStatus" in br and "catch-all" in br
     # replies carry repo-relative paths only
     for k, v in outs.items():
         if not k.startswith("_"):

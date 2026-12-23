@@ -45,6 +45,7 @@
 | `tests SPEC` | Direct and transitive tests. `--unit-only`, `--exclude-root` (repeatable), `--through-roots`. A file or module spec covers every symbol in it. | [channels](channels-and-tests.md#tests) |
 | `affected [FILES...]` | Tests and entry points a change reaches. `--base REF` uses only the touched lines; `--quiet` prints test files. | [affected](#affected) |
 | `tests-for` | Covering tests and runner-ready commands for `--diff`, `--since SHA`, `--symbol` or `--file`. `--depth`, `--format text\|paths\|runner\|json`, `--auto-refresh`. Lists uncovered production symbols. | [tests-for](#tests-for) |
+| `branches SPEC` | Branch sites over an enum, sealed type or union: explicit cases, missing cases, catch-all (`default` / `else` / `_`). `--catch-all-only`, `--format text\|json`, `--auto-refresh`. | [branches](#branches) |
 | `diff-impact BASE [HEAD]` | Review scope of a git diff from a prebuilt graph: changed symbols, callers and callees (`--depth`, `.cg.yaml` `diff_impact.deep_paths`), tests, and client call sites (`--clients LINKED_DB`). Line 1 is the graph freshness. `--limit`, `--json`, `--no-tests`, `--phpunit` (a ready-to-run `php artisan test --filter` line; with `--no-tests` only that line), `--overlay` (re-index only the files changed since the graph; PR-new symbols get callers). `--siblings` (a `Siblings not changed` section: sibling code paths the diff did not change, from `cg siblings`; `.cg.yaml` `diff_impact.siblings: true` turns it on, `--no-siblings` off; ranked, 10 shown, `--siblings-limit N`). With `--overlay`, `Possible duplicates`: new symbols that look like existing code (`--no-duplicates`, `.cg.yaml` `diff_impact.duplicates: false`). Without `--root` the checkout you run in is diffed, even when the graph was built in another clone. | [diff-impact](diff-impact.md) |
 | `verify --issue N [--pr N]` | Check a ```` ```cg-plan ```` block (issue, else PR body) against the graph plus the PR overlay: done / missing / untested / violated / unclear per item with the tests that reach it, unplanned changes and scope creep, siblings not changed, a phpunit line. `--md` (compact "Plan check" table; `--full` for every test), `--json`, `--draft` (propose a block from the issue text; exit 2 when nothing resolves), `--strict` (untested exits 1), `--all-changes`, `--siblings-limit N`, `--no-overlay`, `--root`, `--base`. `--db` defaults to `out/graph.db`, `.codegraph/graph.db` or `graph.db`. Exit 1 on a missing or violated item or scope creep. | [verify](verify.md) |
 | `reuse "TEXT"` | Existing components, composables, functions, methods and classes that likely already do what TEXT describes, with location, doc, props/params and usage sites. `--like FILE_OR_SYMBOL` (code similar to a symbol or a draft file), `--limit` (10), `--kind`, `--json`. | [reuse](reuse.md) |
@@ -311,7 +312,7 @@ Sections, trimmed to the line budget:
 
 `cg check` is the pre-PR gate: one command that overlays the graph, lists what the diff changed and which symbols / routes / contracts it affects, and reports findings (siblings not changed, possible duplicates) as new in this PR or `[already on base]`. The same answer is the MCP tool `check`. `--db` is optional (`verify.find_db`). `--base` defaults to the auto-detected base branch; `--head` defaults to the working tree. `--scope` keeps files matching a glob (linked graphs). Default gate fails only on new findings; `--all` includes already-on-base findings; `--new-only` hides those rows. `--json` prints status, counts and findings. Exit 0 clean, 1 blocking findings, 2 missing DB or usage error.
 
-`cg check --diff` (working tree when the value is omitted, `staged`, a revision, or a range such as `main..HEAD`) and `cg check --since <sha>` run a structural diff gate instead. Findings are high-signal and scoped to the change: unupdated callers after a signature or rename, dangling references, newly dead exports, cross-layer contract drift (route / API / event / DTO), new dependency cycles, `.cg.yaml` `boundaries` / `forbidden_imports`, and modified production logic with no mapped covering test. The reply includes an `affected_tests` summary (tests, runner commands) from `cg tests-for`. `--fail-on error|warning|none` sets the exit gate (default `error`). `--format text|json|sarif` (SARIF 2.1.0). `--auto-refresh` re-indexes stale files first.
+`cg check --diff` (working tree when the value is omitted, `staged`, a revision, or a range such as `main..HEAD`) and `cg check --since <sha>` run a structural diff gate instead. Findings are high-signal and scoped to the change: unupdated callers after a signature or rename, dangling references, newly dead exports, cross-layer contract drift (route / API / event / DTO), new dependency cycles, `.cg.yaml` `boundaries` / `forbidden_imports`, modified production logic with no mapped covering test, and a newly added enum / sealed-type / union case that a `switch` / `when` / `match` site does not handle explicitly (it falls into `default` / `else` / `_`, or is missing). The reply includes an `affected_tests` summary (tests, runner commands) from `cg tests-for`. `--fail-on error|warning|none` sets the exit gate (default `error`). `--format text|json|sarif` (SARIF 2.1.0). `--auto-refresh` re-indexes stale files first.
 
 ## pack (context)
 
@@ -421,6 +422,17 @@ cg tests-for --since HEAD~1 --symbol app.util.b --format json --db out/graph.db
 ```
 
 No `--diff`, `--since`, `--symbol` or `--file` exits 2. A bad revision exits 2. Finding no tests is still exit 0. `--auto-refresh` refreshes a stale graph first.
+
+## branches
+
+`cg branches <EnumSymbol>` lists every branch site over an enum, sealed class / interface, or string / discriminated union. Supported forms: TypeScript `enum` and string / `{ kind: "…" }` unions with `switch`; Python `Enum` / `StrEnum` / `Literal` with `match` or chained `if` / `elif`; Swift `enum` + `switch`; Kotlin `enum class` / `sealed class` / `sealed interface` + `when`; Dart `enum` / `sealed class` + `switch`; Rust `enum` + `match`; Go typed `const` / `iota` + `switch`; PHP `enum` + `match` / `switch`. Java and C# enums are included when present.
+
+Each site reports file, line, enclosing symbol, explicit cases, declared cases that are missing, and `has_catch_all` (`default`, `else`, `_`, `case _`). `--catch-all-only` keeps sites that have a catch-all. `--format text|json`. `--auto-refresh` refreshes a stale graph first. A miss exits 1.
+
+```bash
+cg branches OrderStatus --db out/graph.db
+cg branches Status --catch-all-only --format json --db out/graph.db
+```
 
 ## rules
 

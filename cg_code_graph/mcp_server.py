@@ -99,6 +99,7 @@ GUIDE = (
         "direct (the test calls or requests it) and transitive (through application code). `tests_for` maps a diff, "
         "`since` SHA, symbols or files to covering tests, runner-ready commands and uncovered production symbols. "
         "`pack` returns a token-budgeted context slice for a symbol, file or diff, with coverage confidence. "
+        "`branches` lists switch / when / match sites over an enum or union, missing cases, and catch-all arms. "
         "Platforms: code under a platform condition (#[cfg(windows)], cfg!, #ifdef _WIN32, Platform.OS / Platform.select, "
         "Platform.isIOS / kIsWeb, .ios.ts / .android.ts / .native.ts files, Dart conditional imports) is tagged with "
         "the targets it is built for (`[ios, android]` after a symbol); pass platform=\"ios\" (windows, linux, macos, ios, "
@@ -1617,6 +1618,20 @@ def tests_for(diff: str | None = None, since: str | None = None, symbol: list[st
 
 
 @tool
+def branches(symbol: str, catch_all_only: bool = False, format: str = "text") -> str:
+    """Branch sites over an enum, sealed type or discriminated union. Lists every `switch` / `when` /
+    `match` / chained-equality site, the cases handled explicitly, declared cases that are missing, and
+    whether a `default` / `else` / `_` catch-all arm is present. `catch_all_only` keeps only sites with a
+    catch-all. `format` is `text` (default) or `json`."""
+    from .branches import branches as _branches, format_result
+    if not symbol:
+        return "branches: pass symbol"
+    root = STATE["root"] or _st().meta().get("root") or os.getcwd()
+    res = _branches(_st(), symbol, root=root, catch_all_only=catch_all_only)
+    return format_result(res, format or "text")
+
+
+@tool
 def pack(target: str | None = None, file: str | None = None, diff: str | None = None,
          since: str | None = None, budget: int = 4000, format: str = "markdown") -> str:
     """Token-budgeted context for one symbol, a file, or a git diff. Packs the target definition,
@@ -1760,7 +1775,8 @@ def check(base: str = "", head: str = "", scope: str = "", new_only: bool = Fals
     findings. base defaults to the auto-detected base branch; head defaults to the working tree.
     Pass diff (working tree when empty, staged, or a range such as main..HEAD) or since=<sha> to run
     the structural diff gate: unupdated callers, dangling / dead exports, contract drift, new cycles,
-    .cg.yaml boundaries, and untested production changes, plus an affected-test summary.
+    .cg.yaml boundaries, untested production changes, and new enum / union cases that fall into a
+    default / else / _ catch-all, plus an affected-test summary.
     fail_on is error (default), warning or none. format is text, json or sarif. auto_refresh
     incrementally re-indexes stale files first."""
     from . import check as C

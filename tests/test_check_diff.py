@@ -282,6 +282,37 @@ def test_text_output_lists_affected_tests(repo):
     assert "check: PASS" in p.stdout
 
 
+def test_new_enum_case_hits_catch_all(tmp_path, monkeypatch):
+    monkeypatch.setenv("CG_CACHE", str(tmp_path / "cache"))
+    files = {
+        "pyproject.toml": '[project]\nname = "en"\nversion = "0"\n',
+        ".gitignore": "out/\n",
+        "app/__init__.py": "",
+        "app/status.py": (
+            "from enum import Enum\n\n"
+            "class Status(Enum):\n"
+            "    OPEN = 1\n"
+            "    CLOSED = 2\n\n"
+            "def handle(s):\n"
+            "    match s:\n"
+            "        case Status.OPEN:\n"
+            "            return 1\n"
+            "        case Status.CLOSED:\n"
+            "            return 2\n"
+            "        case _:\n"
+            "            return 0\n"
+        ),
+    }
+    r = _repo(tmp_path, files, name="en")
+    src = (r / "app/status.py").read_text(encoding="utf-8")
+    (r / "app/status.py").write_text(src.replace("    CLOSED = 2\n", "    CLOSED = 2\n    PENDING = 3\n"),
+                                    encoding="utf-8")
+    p = _cg(r, "check", "--diff", "--fail-on", "warning", "--format", "json")
+    data = _json(p)
+    assert any(f["rule"] == "enum_catch_all" for f in data["findings"]), data["findings"]
+    assert p.returncode == 1
+
+
 def test_auto_refresh_flag_accepted(repo):
     _edit(repo, "app/util.py", "return a + b", "return a + b + 0")
     p = _cg(repo, "check", "--diff", "--auto-refresh", "--format", "json")
