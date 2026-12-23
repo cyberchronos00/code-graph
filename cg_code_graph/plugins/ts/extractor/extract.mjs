@@ -2124,7 +2124,8 @@ function evalStr(e, depth = 0, ctx = {}) {
     if (d && ts.isVariableDeclaration(d) && d.initializer && ((ts.getCombinedNodeFlags(d) & ts.NodeFlags.Let)
         || !(ts.getCombinedNodeFlags(d) & (ts.NodeFlags.Let | ts.NodeFlags.Const)))) {
       const v = evalStr(d.initializer, depth + 1, ctx)
-      if (v.vals.length === 1 && !/[\u0001{]/.test(v.vals[0] || '')) return R(v.vals, 'resolved')
+      if (v.vals.length === 1 && /^\u0001[^\u0002]*\u0002$/.test(v.vals[0])) return R(v.vals, 'resolved')
+      if (!(ts.getCombinedNodeFlags(d) & ts.NodeFlags.Let) && v.vals.length === 1 && !/[\u0001{]/.test(v.vals[0] || '')) return R(v.vals, 'resolved')
     }
     const lu = literalUnion(e); if (lu) return R(lu, 'resolved')
     return R([PH(e.text)])
