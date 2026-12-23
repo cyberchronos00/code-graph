@@ -39,7 +39,7 @@ def edges(st, kind):
     ("amqps://mq.example/vhost", "amqp", "mq.example", 5671, "vhost", True),
     ("smtps://mail.example", "smtp", "mail.example", 465, None, True),
     ("ldaps://dir.example", "ldap", "dir.example", 636, None, True),
-    ("sftp://files.example/in", "ssh", "files.example", 22, "in", True),
+    ("sftp://files.example/in", "sftp", "files.example", 22, "in", True),
     ("s3://my-bucket/prefix", "s3", "my-bucket", None, "prefix", True),
     ("jdbc:postgresql://pg.example:5433/core", "postgres", "pg.example", 5433, "core", None),
     ("https://api.github.com/zen", "https", "api.github.com", 443, "zen", True),
@@ -410,7 +410,7 @@ def test_node_client_constructors_and_env_wrappers(tmp_path):
     assert e["external:smtp:mail.example.org:465"]["tls"] is True
     assert ("function:src/db.ts#mongo", "external:mongodb:env:MONGO_URL") in ct
     assert e["external:postgres:db.example.org:5433"]["credential_source"] == "literal"
-    assert ("function:src/db.ts#upload", "external:ssh:env:SFTP_HOST") in ct
+    assert ("function:src/db.ts#upload", "external:sftp:env:SFTP_HOST") in ct
     assert not any("localhost" in k or "sqlite" in k for k in e)
     assert ("external:smtp:env:SMTP_HOST", "env:SMTP_PASSWORD") in edges(st, "CREDENTIAL_FROM")
     env = edges(st, "READS_ENV")

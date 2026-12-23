@@ -1,0 +1,10 @@
+{
+  "name": "remote43-ts",
+  "private": true,
+  "dependencies": {
+    "ssh2": "1",
+    "ssh2-sftp-client": "9",
+    "basic-ftp": "5",
+    "@novnc/novnc": "1"
+  }
+}

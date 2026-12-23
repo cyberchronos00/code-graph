@@ -24,7 +24,7 @@ Secret values (passwords, tokens, DSN passwords) are never read into the graph: 
 Third-party HTTP origins (`http` nodes with origin_kind = other) become real `external:http(s):<host>:<port>`
 nodes (`http` → port 80, `https` → 443, or the explicit port) with CONNECTS_TO from the calling function
 (`via` http). Template hosts and loopback addresses stay unattached; `cg external` reads those nodes
-(no query-time adapter).
+(no query-time adapter). Remote access and file transfer (#43) add `external:ssh|sftp|scp|ftp|ftps|tftp|smb|telnet|rdp|vnc`.
 """
 from __future__ import annotations
 
@@ -41,7 +41,8 @@ SCHEMES = {
     "mysql": "mysql", "mariadb": "mysql", "mysql2": "mysql", "sqlsrv": "mssql", "mssql": "mssql", "sqlserver": "mssql",
     "oracle": "oracle", "mongodb": "mongodb", "mongodb+srv": "mongodb", "redis": "redis", "rediss": "redis",
     "valkey": "redis", "amqp": "amqp", "amqps": "amqp", "smtp": "smtp", "smtps": "smtp", "submission": "smtp",
-    "ldap": "ldap", "ldaps": "ldap", "sftp": "ssh", "ssh": "ssh", "scp": "ssh", "ftp": "ftp", "ftps": "ftp",
+    "ldap": "ldap", "ldaps": "ldap", "sftp": "sftp", "ssh": "ssh", "scp": "scp", "ftp": "ftp", "ftps": "ftps",
+    "tftp": "tftp", "smb": "smb", "cifs": "smb", "telnet": "telnet", "rdp": "rdp", "vnc": "vnc",
     "s3": "s3", "memcached": "memcached", "memcache": "memcached", "elasticsearch": "elasticsearch",
     "nats": "nats", "kafka": "kafka", "mqtt": "mqtt", "mqtts": "mqtt", "imap": "imap", "imaps": "imap",
     "pop3": "pop3", "pop3s": "pop3", "clickhouse": "clickhouse", "cassandra": "cassandra",
@@ -49,9 +50,10 @@ SCHEMES = {
 }
 TLS_SCHEMES = {"rediss", "amqps", "smtps", "ldaps", "ftps", "mqtts", "imaps", "pop3s", "https", "mongodb+srv", "sftp", "ssh",
                "scp", "s3"}
-PLAIN_SCHEMES = {"redis", "amqp", "smtp", "ldap", "ftp", "mqtt", "imap", "pop3", "http"}
+PLAIN_SCHEMES = {"redis", "amqp", "smtp", "ldap", "ftp", "tftp", "telnet", "mqtt", "imap", "pop3", "http"}
 PORTS = {"postgres": 5432, "mysql": 3306, "mssql": 1433, "oracle": 1521, "mongodb": 27017, "redis": 6379, "amqp": 5672,
-         "smtp": 587, "ldap": 389, "ssh": 22, "ftp": 21, "memcached": 11211, "elasticsearch": 9200, "nats": 4222,
+         "smtp": 587, "ldap": 389, "ssh": 22, "sftp": 22, "scp": 22, "ftp": 21, "ftps": 990, "tftp": 69, "smb": 445,
+         "telnet": 23, "rdp": 3389, "vnc": 5900, "memcached": 11211, "elasticsearch": 9200, "nats": 4222,
          "kafka": 9092, "mqtt": 1883, "imap": 143, "pop3": 110, "clickhouse": 9000, "cassandra": 9042, "https": 443, "http": 80}
 SCHEME_PORTS = {"amqps": 5671, "smtps": 465, "ldaps": 636, "ftps": 990, "mqtts": 8883, "imaps": 993, "pop3s": 995}
 TLS_PORTS = {"smtp": {465}, "ldap": {636}, "imap": {993}, "pop3": {995}, "redis": set(), "amqp": {5671}, "mqtt": {8883},
@@ -64,7 +66,9 @@ PREFIXES = [("DATABASE", None), ("DB", None), ("POSTGRES", "postgres"), ("POSTGR
             ("MAIL", "smtp"), ("SMTP", "smtp"), ("EMAIL", "smtp"), ("MONGO", "mongodb"), ("MONGODB", "mongodb"),
             ("RABBITMQ", "amqp"), ("RABBIT", "amqp"), ("AMQP", "amqp"), ("BROKER", None), ("ELASTICSEARCH", "elasticsearch"),
             ("OPENSEARCH", "elasticsearch"), ("ELASTIC", "elasticsearch"), ("MEMCACHED", "memcached"), ("LDAP", "ldap"),
-            ("SFTP", "ssh"), ("SSH", "ssh"), ("FTP", "ftp"), ("S3", "s3"), ("MINIO", "s3"), ("NATS", "nats"),
+            ("SFTP", "sftp"), ("SSH", "ssh"), ("SCP", "scp"), ("FTP", "ftp"), ("FTPS", "ftps"),
+            ("TFTP", "tftp"), ("SMB", "smb"), ("CIFS", "smb"), ("TELNET", "telnet"),
+            ("RDP", "rdp"), ("VNC", "vnc"), ("S3", "s3"), ("MINIO", "s3"), ("NATS", "nats"),
             ("KAFKA", "kafka"), ("MQTT", "mqtt"), ("IMAP", "imap"), ("CLICKHOUSE", "clickhouse")]
 ADDRESS = ("URL", "URI", "DSN", "HOST", "HOSTNAME", "SERVER", "ENDPOINT", "ADDR", "ADDRESS", "BROKERS")
 SECRET = ("PASSWORD", "PASS", "PASSWD", "SECRET", "TOKEN", "SECRET_KEY", "SECRET_ACCESS_KEY", "KEY", "AUTH")
@@ -1239,6 +1243,8 @@ def attach(builder, root: Path) -> dict:
     attach_sdk(builder, root, node, cred, st)
     from .laravel_clients import attach_laravel_clients
     attach_laravel_clients(builder, root, st)
+    from .remote_access import attach_remote
+    attach_remote(builder, root, node, cred, st)
 
     # Brokers declared only in compose: a node with no CONNECTS_TO (#158). Skip a service a client fact
     # already turned into the same protocol + host / deployment name.
@@ -1583,6 +1589,16 @@ def render_external(res: dict, max_items: int = 60) -> str:
             bits.append("tls" if a["tls"] else "plaintext")
         if a.get("tls_verify") is False:
             bits.append("tls verify off")
+        if a.get("host_key_check"):
+            bits.append(f"host key {a['host_key_check']}")
+        if a.get("inventory_only"):
+            bits.append("inventory only")
+        if a.get("heuristic"):
+            bits.append("heuristic")
+        if a.get("key_from_repo"):
+            bits.append("key from repo")
+        if a.get("smbv1"):
+            bits.append("SMBv1")
         if a.get("resource"):
             bits.append(f"resource {a['resource']}")
         if a.get("key_prefixes"):
@@ -1966,9 +1982,9 @@ def attach_redis_es_resources(builder, root: Path, st: dict) -> None:
 #   a docker-compose service name recorded on the node (attrs.deployment_name), or a
 #   single-label hostname with no dot (typical compose / cluster DNS: `db`, `redis`)
 CHECK_LOOPBACK = {"localhost", "127.0.0.1", "::1", "[::1]", "ip6-localhost"}
-PLAINTEXT_PROTOCOLS = {"http", "ftp", "ldap", "smtp", "redis", "amqp", "ws", "mysql", "postgres",
+PLAINTEXT_PROTOCOLS = {"http", "ftp", "tftp", "telnet", "ldap", "smtp", "redis", "amqp", "ws", "mysql", "postgres",
                        "mongodb", "memcached", "mqtt", "imap", "pop3", "nats", "kafka"}
-TLS_OK_PROTOCOLS = {"https", "ssh", "s3", "gcs", "azure-blob", "saas", "aws", "gcp", "azure",
+TLS_OK_PROTOCOLS = {"https", "ssh", "sftp", "scp", "ftps", "s3", "gcs", "azure-blob", "saas", "aws", "gcp", "azure",
                     "k8s", "llm"}
 
 

@@ -815,7 +815,9 @@ export function collectFrameworkFacts(X) {
     'kafkajs': ['kafka', ['Kafka']], 'sequelize': ['sql', ['Sequelize']], 'sequelize-typescript': ['sql', ['Sequelize']],
     'knex': ['sql', ['default', 'knex']], 'ldapjs': ['ldap', ['createClient']], '@aws-sdk/client-s3': ['s3', ['S3Client']],
     '@elastic/elasticsearch': ['elasticsearch', ['Client']], 'memjs': ['memcached', ['Client.create']],
-    'ssh2': ['ssh', ['Client#connect']], 'ssh2-sftp-client': ['ssh', ['default#connect']], 'basic-ftp': ['ftp', ['Client#access']],
+    'ssh2': ['ssh', ['Client#connect']], 'ssh2-sftp-client': ['sftp', ['default#connect']], 'basic-ftp': ['ftp', ['Client#access']],
+    'node-ssh': ['ssh', ['NodeSSH#connect', 'default#connect']], '@marsaud/smb2': ['smb', ['default', 'SMB2']],
+    'telnet-client': ['telnet', ['Telnet#connect', 'default#connect']],
   }
   const MOD_RE = new RegExp(`['"](${Object.keys(CLIENT_MODS).map(k => k.replace(/[/.@-]/g, '\\$&')).join('|')})['"]`)
   const DIALECTS = { postgres: 'postgres', postgresql: 'postgres', pg: 'postgres', mysql: 'mysql', mysql2: 'mysql', mariadb: 'mysql', mssql: 'mssql', tedious: 'mssql', oracledb: 'oracle', sqlite: null, sqlite3: null, 'better-sqlite3': null }

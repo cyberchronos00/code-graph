@@ -9,6 +9,7 @@ commands, output and the graph schema; such changes are listed under **Changed**
 ## [Unreleased]
 
 ### Added
+- External connections (#43): remote access and file transfer as `external:ssh|sftp|scp|ftp|ftps|tftp|smb|telnet|rdp|vnc:<target>`. This affects `CONNECTS_TO` `op` (`exec`, `upload`, `download`, `list`, `mount`), `host_key_check`, `auth` (`password` / `key` / `agent`), plaintext flags, literal passwords, and private keys read from the repo. RDP / VNC are inventory only. `cg external --protocol ssh|sftp|…` and MCP `external_systems` list them; `impact` on an external node reaches the jobs that transfer files. See [external](docs/external.md).
 - External connections (#42): third-party HTTP hosts from TypeScript, Dart, Kotlin, Swift, Python (`requests` / `httpx` / `aiohttp` / `urlopen`), PHP and Rust (`reqwest`) group under `external:https:<host>:<port>` / `external:http:<host>:<port>`. This affects `CONNECTS_TO` `op`, Authorization / API-key `CREDENTIAL_FROM`, and own-API `env` bases left for `cg link`. Cloud and SaaS SDKs in Rust, Kotlin, Swift and Dart (`aws-sdk-*`, Soto, Firebase, `async-openai`) reuse the `external:s3` / `aws` / `gcs` / `gcp` / `llm` shapes, including env resources and ambient vs explicit credentials. `cg external --host` and MCP `external_systems(..., host=)` filter by host. Outbound URLs built from request input, hardcoded keys, and plain `http://` stay structured metadata for `cg surface`. See [external](docs/external.md).
 
 ## [0.48.0] - 2026-12-24
