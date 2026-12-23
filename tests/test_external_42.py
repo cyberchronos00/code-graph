@@ -101,8 +101,12 @@ def test_http_hosts_ts(tmp_path):
     creds = _creds(st)
     assert (STRIPE, "env:STRIPE_SECRET_KEY") in creds
     from cg_code_graph import mcp_server
+    prev = mcp_server._st
     mcp_server._st = lambda: st  # noqa: ARG005
-    out = str(mcp_server.external_systems(protocol="https", host="api.stripe.com"))
+    try:
+        out = str(mcp_server.external_systems(protocol="https", host="api.stripe.com"))
+    finally:
+        mcp_server._st = prev
     assert STRIPE in out and PLAIN not in out
     callers = {c["name"] for c in impact(st, STRIPE)["callers"]}
     assert "pingStripe" in callers

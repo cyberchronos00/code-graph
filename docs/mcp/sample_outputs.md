@@ -21,7 +21,7 @@ Server: `code-graph`, DB: combined graph of `examples/bookstore-api` + `examples
 - `channels`: Use for broadcast / realtime channels and who subscribes. protocol_links covers every protocol.
 - `bridges`: Use for web <-> native bridge calls (Capacitor, WebView, React Native modules).
 - `protocol_links`: Use for every protocol endpoint in one view (HTTP, websocket, GraphQL, gRPC, queues) and which side lacks a partner.
-- `external_systems`: Use for the outside systems the code connects to (databases, caches, brokers, mail).
+- `external_systems`: Use for the outside systems the code connects to (databases, caches, brokers, mail, DNS, SNMP, syslog, StatsD, OTLP).
 - `attack_surface`: Use for security review: findings plus inbound / outbound surface.
 - `llm_tools`: Use for LLM tools / MCP primitives the code offers to a model.
 - `tests_covering`: Use for which tests exercise a symbol, route or table (direct and transitive). affected starts from changed files instead.

@@ -83,10 +83,26 @@ def _block(src: str, at: int) -> tuple[int, int]:
     return i, len(src)
 
 
+def _safe_exists(p: Path) -> bool:
+    """Path.exists() that treats an unreadable path (PermissionError and other OSError) as absent."""
+    try:
+        return p.exists()
+    except OSError:
+        return False
+
+
+def _safe_is_dir(p: Path) -> bool:
+    """Path.is_dir() that treats an unreadable path (PermissionError and other OSError) as not a directory."""
+    try:
+        return p.is_dir()
+    except OSError:
+        return False
+
+
 def _git_root(start: Path) -> Path | None:
     p = start.resolve()
     for cand in (p, *p.parents):
-        if (cand / ".git").exists():
+        if _safe_exists(cand / ".git"):
             return cand
     return None
 
@@ -100,7 +116,7 @@ def _safe_read(path: Path) -> str | None:
 
 def _walk_ext(root: Path, ext: str, limit: int = 2000) -> list[Path]:
     out: list[Path] = []
-    if not root.is_dir():
+    if not _safe_is_dir(root):
         return out
     for dp, dns, fns in os.walk(root):
         dns[:] = sorted(d for d in dns if d not in SKIP_PARTS and not d.startswith("."))
@@ -124,16 +140,16 @@ def _buf_dirs(base: Path) -> list[Path]:
     out = []
     for name in ("buf.yaml", "buf.gen.yaml", "buf.yml"):
         p = base / name
-        t = _safe_read(p) if p.is_file() else None
+        t = _safe_read(p) if _safe_exists(p) and p.is_file() else None
         if not t:
             continue
         for m in re.finditer(r"(?m)^\s*(?:-\s*)?(?:path|directory|out)\s*:\s*['\"]?([^\s'\"]+)", t):
             d = (base / m.group(1)).resolve()
-            if d.exists():
-                out.append(d if d.is_dir() else d.parent)
+            if _safe_exists(d):
+                out.append(d if _safe_is_dir(d) else d.parent)
         for m in re.finditer(r"(?m)^\s*-\s+([A-Za-z0-9_./-]+)\s*$", t):
             d = (base / m.group(1)).resolve()
-            if d.is_dir():
+            if _safe_is_dir(d):
                 out.append(d)
     return out
 
@@ -155,7 +171,7 @@ def discover_contracts(root: Path, ext: str, project=None) -> list[tuple[str, Pa
     seen: dict[Path, str] = {}
 
     def add_tree(base: Path):
-        if base.is_file() and base.suffix == ext:
+        if base.suffix == ext and _safe_exists(base) and base.is_file():
             seen.setdefault(base.resolve(), _rel_label(root, base))
             return
         for p in _walk_ext(base, ext):
@@ -173,7 +189,7 @@ def discover_contracts(root: Path, ext: str, project=None) -> list[tuple[str, Pa
                 seen.setdefault(p.resolve(), _rel_label(root, p))
             for name in ("proto", "protos", "idl", "thrift", "api", "contracts", "proto3"):
                 d = cur / name
-                if d.is_dir():
+                if _safe_is_dir(d):
                     add_tree(d)
             if cur == git or cur.parent == cur:
                 break
@@ -182,20 +198,25 @@ def discover_contracts(root: Path, ext: str, project=None) -> list[tuple[str, Pa
         add_tree(d)
     if project is not None:
         for p in _configured_contracts(project):
-            if p.exists():
+            if _safe_exists(p):
                 add_tree(p.resolve())
     # sibling checkouts: only when this root (and its git parents / buf / config) still have no IDL
     if not seen and not local:
         parent = (git.parent if git else root.parent)
-        if parent.is_dir():
+        if _safe_is_dir(parent):
             try:
                 kids = sorted(parent.iterdir())
             except OSError:
                 kids = []
             for kid in kids:
-                if kid.resolve() in {root, git} or not kid.is_dir() or kid.name.startswith("."):
+                if kid.name.startswith("."):
                     continue
-                if kid.name in SKIP_PARTS or not (kid / ".git").exists():
+                try:
+                    if kid.resolve() in {root, git} or not kid.is_dir():
+                        continue
+                except OSError:
+                    continue
+                if kid.name in SKIP_PARTS or not _safe_exists(kid / ".git"):
                     continue
                 add_tree(kid)
     return sorted(((lab, path) for path, lab in seen.items()), key=lambda x: x[0])

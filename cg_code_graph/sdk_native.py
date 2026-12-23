@@ -272,7 +272,8 @@ def collect_file(rel: str, text: str) -> list:
 
 def collect(root) -> list:
     facts = []
-    skip = {"vendor", "target", "build", "dist", ".dart_tool", ".gradle", "Pods", ".build", "node_modules"}
+    from . import presets
+    skip = presets.skip_dirs("common", "scan_skip_dirs")
     for dp, dns, fns in os.walk(root):
         dns[:] = [d for d in dns if d not in skip and not d.startswith(".")]
         for fn in fns:
