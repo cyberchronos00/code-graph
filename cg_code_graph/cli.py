@@ -374,6 +374,9 @@ def _main(argv=None):
     p.add_argument("root", nargs="?", help="project root: also check project conditions and list only its languages")
     p.add_argument("--scip", action="append", metavar="FILE",
                    help="check a SCIP index: documents, occurrences with a usable position, definitions (repeatable)")
+    p.add_argument("--ci", action="store_true",
+                   help="CI / cloud-agent image profile: exact vs heuristic vs unavailable, whether heuristic is the "
+                        "supported fallback, and the bootstrap command for exact mode")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("clean", help="remove cache entries: one project's (ROOT), stale ones (--stale) or all (--all); "
                                      "--db also deletes a graph DB")
@@ -388,9 +391,10 @@ def _main(argv=None):
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("setup", help="install the Node / PHP / Dart extractor dependencies (into the user cache; "
                                      "otherwise done on the first index). `java` prints the JDK 17+ / scip-java hint; "
-                                     "`go` installs scip-go")
+                                     "`go` installs scip-go; `ci` prints the CI / cloud-agent Linux bootstrap recipe")
     p.add_argument("languages", nargs="*", metavar="LANG",
-                   help="typescript, php, dart, java, go (default: typescript, php, dart whose toolchain is installed)")
+                   help="typescript, php, dart, java, go, ci (default: typescript, php, dart whose toolchain is installed). "
+                        "`ci` may be followed by languages to limit the recipe")
     p.add_argument("--quiet", action="store_true")
     p.add_argument("--prune", action="store_true",
                    help="remove extractor installs this version does not use (left by updates that changed a lock "
@@ -864,9 +868,14 @@ def _main(argv=None):
         # a mostly-unindexed project is an error, so `rc == 0 && nodes > 0` checks do not accept it (#239)
         return 3 if inc and inc.get("fatal") and not a.allow_incomplete else None
     if a.cmd == "doctor":
-        from .doctor import render, report
-        r = report(a.root, scip=a.scip)
-        print(json.dumps(r, indent=2) if a.json else render(r))
+        from .doctor import render, render_ci, report
+        r = report(a.root, scip=a.scip, ci=a.ci)
+        if a.json:
+            print(json.dumps(r, indent=2))
+        elif a.ci:
+            print(render_ci(r))
+        else:
+            print(render(r))
         broken = bool((r.get("modules") or {}).get("failed"))
         return 1 if broken or any(x.get("warning") for x in r.get("scip") or ()) else 0
     if a.cmd == "clean":
@@ -913,12 +922,18 @@ def _main(argv=None):
               f"{_cache.human(sum(sz for _, sz in gone))}; kept {', '.join(_ex.cache_dir(x).name for x in _ex.SPECS)}")
         return 0
     if a.cmd == "setup":
-        from .doctor import setup
-        bad = [x for x in a.languages if x not in ("typescript", "php", "dart", "java", "go")]
+        from .doctor import setup, setup_ci
+        langs = list(a.languages or [])
+        if langs and langs[0] == "ci":
+            return setup_ci(langs[1:] or None, quiet=a.quiet)
+        bad = [x for x in langs if x not in ("typescript", "php", "dart", "java", "go", "ci")]
         if bad:
-            print(f"cg setup: unknown language {bad[0]!r} (typescript, php, dart, java, go)", file=sys.stderr)
+            print(f"cg setup: unknown language {bad[0]!r} (typescript, php, dart, java, go, ci)", file=sys.stderr)
             return 2
-        return setup(a.languages or None, quiet=a.quiet)
+        if "ci" in langs:
+            print("cg setup: put `ci` first (`cg setup ci` or `cg setup ci swift php`)", file=sys.stderr)
+            return 2
+        return setup(langs or None, quiet=a.quiet)
     if a.cmd == "coverage":
         from .core.store import GraphStore as _GS
         from .coverage import for_graph, render, render_summary
@@ -1219,6 +1234,10 @@ def _main(argv=None):
             print(Q.render_search_compact(res, more=more, more_note=note))
         else:
             print(Q.render_search(res))
+        if not a.json:
+            ids = [n["id"] for n in res.get("nodes") or [] if n.get("id")]
+            from .coverage import completeness_for
+            _note(completeness_for(st, ids) if ids else completeness_for(st, whole=True), False)
         return
     if a.cmd == "reaches":
         for spec in a.specs:
@@ -1385,6 +1404,9 @@ def _main(argv=None):
     elif a.cmd == "stats":
         doc = stats_doc(st)
         print(json.dumps(doc, indent=1, default=str) if a.json else render_stats(st, doc))
+        if not a.json:
+            from .coverage import completeness_for
+            _note(completeness_for(st, whole=True), False)
 
 def _unknown_route(st, spec: str, as_json: bool) -> bool:
     miss = Q.route_failure(st, spec)
@@ -1487,9 +1509,12 @@ def render_stats(st, doc: dict) -> str:
     langs = ", ".join(det.get("languages") or {}) or ", ".join((s.get("presets") or {}).get("languages") or []) or "none"
     fws = ", ".join(sorted((s.get("presets") or {}).get("frameworks") or det.get("frameworks") or {})) or "none"
     out.append(f"languages: {langs} | frameworks: {fws} | nodes {doc['nodes']} | edges {doc['edges']}")
-    from .coverage import for_graph, summary_line
+    from .coverage import for_graph, heuristic_fallback_line, summary_line
     for repo, cov in for_graph(st).items():
         out.append(summary_line(cov, repo or None))
+        line = heuristic_fallback_line(cov)
+        if line:
+            out.append(line)
     out.append("nodes by kind:")
     out += [f"  {k:16} {c}" for k, c in doc["nodes_by_kind"].items()]
     out.append("edges by kind / confidence:")
@@ -1570,6 +1595,10 @@ def brief_cmd(a) -> int:
         print(f"cg brief: {ex}", file=sys.stderr)
         return 2
     print(B.to_json(res) if a.json else B.render(res))
+    if not a.json:
+        ids = [s["id"] for s in res.get("starting_points") or [] if s.get("id")]
+        from .coverage import completeness_for
+        _note(completeness_for(st, ids) if ids else completeness_for(st, whole=True), False)
     return 0
 
 

@@ -6,7 +6,8 @@ command that installs what is missing. Every module of the package is imported a
 language plugin, so a module that does not import on this Python (syntax or an API newer than the running
 interpreter) breaks indexing for every language; doctor names it and exits non-zero. With a project root it also checks project-level conditions (a
 compile_commands.json for C / C++, a Gradle / Maven build for Kotlin, `.cg.yaml` rust.targets) and lists only the
-languages the project has."""
+languages the project has. `--ci` is the CI / cloud-agent image profile: exact vs heuristic vs unavailable, whether
+heuristic is the supported fallback, and the bootstrap command for exact mode."""
 from __future__ import annotations
 
 import importlib.util
@@ -430,7 +431,7 @@ def project_checks(root: Path, present: set) -> list[dict]:
     return out
 
 
-def report(root: str | Path | None = None, scip: list | None = None) -> dict:
+def report(root: str | Path | None = None, scip: list | None = None, ci: bool = False) -> dict:
     rootp = Path(root).resolve() if root else None
     cfg, cfg_error, present = {}, None, None
     if rootp is not None:
@@ -449,7 +450,7 @@ def report(root: str | Path | None = None, scip: list | None = None) -> dict:
     if present is not None:
         langs = [x for x in langs if x["language"] in present]
     pkg = Path(__file__).resolve().parent
-    return {
+    out = {
         "cg": __version__, "python": platform.python_version(), "python_executable": sys.executable,
         "package": str(pkg), "checkout": (pkg.parent / ".git").exists(),
         "os": f"{platform.system()} {platform.machine()}",
@@ -468,6 +469,9 @@ def report(root: str | Path | None = None, scip: list | None = None) -> dict:
         "latest": _latest(),
         **({"scip": [scip_health(x) for x in scip]} if scip else {}),
     }
+    if ci:
+        out["ci"] = ci_profile(out)
+    return out
 
 
 def _latest() -> dict:
@@ -580,6 +584,141 @@ def _mcp(rootp: Path | None) -> list:
     """Where cg is registered. Reads host configs and never writes."""
     from .mcp_install import registrations
     return registrations(rootp if rootp is not None else Path.cwd())
+
+
+# CI / cloud-agent Linux images: heuristic is the supported fallback when the exact indexer is absent.
+# PHP / TypeScript / Dart have no heuristic layer: missing toolchains leave the language unavailable.
+CI_FALLBACK = {
+    "python": None,
+    "typescript": None,
+    "php": None,
+    "dart": None,
+    "rust": "heuristic",
+    "c_cpp": "heuristic",
+    "kotlin": "heuristic",
+    "java": "heuristic",
+    "swift": "heuristic",
+    "go": "heuristic",
+}
+CI_BOOTSTRAP = {
+    "python": None,
+    "typescript": "install Node.js 20+ or Bun in the user directory (or set CG_NODE), then `cg setup typescript`",
+    "php": "install PHP 8.2+ and Composer into the user directory (or apt on Ubuntu/Debian), then `cg setup php`",
+    "dart": "install the Dart SDK 3.x into the user directory (`dart` on PATH or $DART), then `cg setup dart`",
+    "rust": "rustup component add rust-analyzer  (or install.sh --with rust; user-directory rustup, no sudo)",
+    "c_cpp": "install.sh --with c  (scip-clang into ~/.local/bin), then a compile_commands.json (docs/native.md)",
+    "kotlin": "install.sh --with kotlin  (JDK 17+ and scip-java into ~/tools or ~/.local/bin), then CG_KOTLIN_SCIP=1",
+    "java": "install.sh --with java  (same scip-java path as Kotlin), then CG_JAVA_SCIP=1",
+    "swift": "install a Swift toolchain with swiftly into the user directory (https://www.swift.org/install/linux/), "
+             "put swift on PATH, then CG_SWIFT_INDEX=1 (SwiftPM) or CG_SWIFT_INDEX_STORE. install.sh --with swift prints the steps",
+    "go": "cg setup go  (or install.sh --with go; scip-go into ~/.local/bin)",
+}
+
+
+def ci_class(mode: str) -> str:
+    """exact / heuristic / unavailable for the CI profile. `broken` and `scip` fold into those three."""
+    if mode in ("exact", "scip"):
+        return "exact"
+    if mode == "heuristic":
+        return "heuristic"
+    return "unavailable"
+
+
+def ci_profile(r: dict) -> dict:
+    """`cg doctor --ci`: classify each language for a CI / cloud-agent Linux image."""
+    rows = []
+    buckets = {"exact": [], "heuristic": [], "unavailable": []}
+    for x in r.get("languages") or ():
+        lang = x["language"]
+        klass = ci_class(x.get("mode") or "")
+        fallback = CI_FALLBACK.get(lang)
+        supported = bool(fallback) and klass == fallback
+        bootstrap = None if klass == "exact" else (x.get("fix") or CI_BOOTSTRAP.get(lang))
+        row = {
+            "language": lang,
+            "mode": x.get("mode"),
+            "class": klass,
+            "why": x.get("why"),
+            "fallback": fallback,
+            "supported_fallback": supported,
+            **({"bootstrap": bootstrap} if bootstrap else {}),
+        }
+        rows.append(row)
+        buckets[klass].append(lang)
+    supported = [x["language"] for x in rows if x["supported_fallback"]]
+    need = [x["language"] for x in rows if x["class"] != "exact"]
+    summary = (
+        f"exact: {', '.join(buckets['exact']) or 'none'}; "
+        f"heuristic: {', '.join(buckets['heuristic']) or 'none'}; "
+        f"unavailable: {', '.join(buckets['unavailable']) or 'none'}"
+    )
+    return {
+        "profile": "ci",
+        "image": "CI / cloud-agent Linux",
+        "languages": rows,
+        "exact": buckets["exact"],
+        "heuristic": buckets["heuristic"],
+        "unavailable": buckets["unavailable"],
+        "supported_fallback": supported,
+        "bootstrap_needed": need,
+        "summary": summary,
+        "recipe": "cg setup ci",
+        "docs": "docs/cloud-agents.md#exact-toolchains-on-a-linux-image",
+    }
+
+
+def render_ci(r: dict) -> str:
+    """Short CI / cloud-agent image summary (`cg doctor --ci`)."""
+    ci = r.get("ci") or ci_profile(r)
+    out = [f"cg {r['cg']}  CI / cloud-agent image profile ({r.get('os') or 'this machine'})",
+           ci["summary"]]
+    if ci.get("supported_fallback"):
+        out.append("heuristic is the supported fallback on this image for: " + ", ".join(ci["supported_fallback"]))
+    else:
+        out.append("heuristic is the supported fallback on this image for: none of the listed languages")
+    unavail = [x["language"] for x in ci["languages"] if x["class"] == "unavailable"]
+    if unavail:
+        out.append("unavailable (not indexed until the toolchain is installed): " + ", ".join(unavail))
+    out.append("languages:")
+    if not ci["languages"]:
+        out.append("  (no source files of a supported language found)")
+    for x in ci["languages"]:
+        flag = ""
+        if x["class"] == "heuristic" and x.get("supported_fallback"):
+            flag = "  (supported fallback)"
+        elif x["class"] == "unavailable":
+            flag = "  (not a heuristic fallback)" if x.get("fallback") is None else ""
+        out.append(f"  {x['language']:<11} {x['class']:<12} {x.get('why') or ''}{flag}")
+        if x.get("bootstrap"):
+            out.append(f"  {'':<11} {'':<12} bootstrap: {x['bootstrap']}")
+    out.append(f"recipe: {ci['recipe']}  ({ci['docs']})")
+    return "\n".join(out)
+
+
+def setup_ci(want: list[str] | None = None, quiet: bool = False) -> int:
+    """`cg setup ci [LANG...]`: print the CI / cloud-agent bootstrap recipe. Does not download toolchains
+    (install.sh --with and the printed user-directory commands do that). Extractor setup stays `cg setup php` etc."""
+    r = report()
+    if want:
+        unknown = [x for x in want if x not in CI_FALLBACK]
+        if unknown:
+            print(f"cg setup ci: unknown language {unknown[0]!r} ({', '.join(CI_FALLBACK)})", file=sys.stderr)
+            return 2
+        r = {**r, "languages": [x for x in r["languages"] if x["language"] in want]}
+    r = {**r, "ci": ci_profile(r)}
+    print(render_ci(r))
+    if not quiet:
+        print("user-directory bootstrap on Ubuntu/Debian (no sudo for the toolchains themselves):")
+        print("  PHP:     PHP 8.2+ and Composer on PATH, then `cg setup php`")
+        print("  Swift:   swiftly (https://www.swift.org/install/linux/), then CG_SWIFT_INDEX=1 or CG_SWIFT_INDEX_STORE")
+        print("  Kotlin / Java: install.sh --with kotlin  (or --with java), then CG_KOTLIN_SCIP=1 / CG_JAVA_SCIP=1")
+        print("  Rust:    rustup component add rust-analyzer  (or install.sh --with rust)")
+        print("  Go:      cg setup go  (or install.sh --with go)")
+        print("  C / C++: install.sh --with c, plus compile_commands.json")
+        print("Heuristic Swift / Kotlin / Java / Rust / C / Go is the supported fallback when those toolchains are absent.")
+        print("PHP, TypeScript and Dart have no heuristic layer: install the runtime, then `cg setup`.")
+        print("Details: docs/cloud-agents.md#exact-toolchains-on-a-linux-image")
+    return 0
 
 
 def setup(langs: list[str] | None = None, quiet: bool = False) -> int:
