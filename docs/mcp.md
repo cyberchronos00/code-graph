@@ -57,6 +57,7 @@ A registry entry may set `tools` (written by `cg install --migrate` from that ho
 | `how` | which tool answers a plain question, with its arguments (top 1-3) and the CLI command: `how(question="who writes orders.status?")` |
 | `diff_impact` | what a diff of the server's checkout affects: changed symbols, callers, callees, tests, siblings not changed, possible duplicates (`base`, `head`, `siblings`, `siblings_limit`, `overlay`, `duplicates`) |
 | `brief` | start here for an unfamiliar task or issue, before grep: budgeted starting points, connections, reuse, tests and snippets (`files`, `symbols`, `max_lines`, `include_snippets`) |
+| `onboard` | start here on an unfamiliar repository: compact architectural map (stack, modules, entrypoints, hubs, tests) inside `budget` tokens (default 1200; `format` `markdown` or `json`) |
 | `pack` | token-budgeted context for a `target` symbol, `file` or `diff` / `since`: definition, 1-hop signatures, covering tests, omission counts and coverage confidence (`budget`, default 4000; `format` `markdown` or `json`) |
 | `check` | end of task, before opening a PR: pass/fail gate of what the diff changed, what it affects, new findings versus already on base (`base`, `head`, `scope`, `new_only`, `all`, `json`). `diff` / `since` run the structural diff gate (`fail_on`, `format` `text`\|`json`\|`sarif`, `auto_refresh`), including new enum / union cases that hit a catch-all |
 | `explore` | start here for a broad question: matching symbols' source, entry points, call paths and blast radius, within a token budget |
@@ -99,7 +100,7 @@ A registry entry may set `tools` (written by `cg install --migrate` from that ho
 | `status` | whether the graph matches the working tree: indexed git HEAD, dirty files, freshness |
 | `graphs` | registered graphs: name, roots, languages, indexed commit, freshness |
 
-Argument lists match the CLI (`cg <cmd> -h`). `reaches`, `impact`, `downstream`, `path`, `routes` and `search` take `platform` (`windows`, `linux`, `macos`, `ios`, `android`, `web`, `jvm`). Rust and C / C++ specs: [Rust, C and C++ query specs](native.md#query-specs). On a combined graph, `repo:Class.method` selects one repo ([workspace linking](cli.md#workspace)). `index` with no arguments re-indexes every linked repo (two or more) and rebuilds the one combined link; `repo` or `root` narrows it. A root that matches nothing, an unknown repo, or a result with 0 nodes is refused and the current graph stays. `brief` is the edit-ready pack for a task ([CLI reference](cli.md#brief)). `pack` is the token-budgeted slice for a known symbol, file or diff ([CLI reference](cli.md#pack-context)). `check` is the pre-PR pass/fail gate ([CLI reference](cli.md#check)). `explore` ends with the fine-grained calls to make next ([CLI reference](cli.md#explore)).
+Argument lists match the CLI (`cg <cmd> -h`). `reaches`, `impact`, `downstream`, `path`, `routes` and `search` take `platform` (`windows`, `linux`, `macos`, `ios`, `android`, `web`, `jvm`). Rust and C / C++ specs: [Rust, C and C++ query specs](native.md#query-specs). On a combined graph, `repo:Class.method` selects one repo ([workspace linking](cli.md#workspace)). `index` with no arguments re-indexes every linked repo (two or more) and rebuilds the one combined link; `repo` or `root` narrows it. A root that matches nothing, an unknown repo, or a result with 0 nodes is refused and the current graph stays. `brief` is the edit-ready pack for a task ([CLI reference](cli.md#brief)). `onboard` is the compact repo map for an unfamiliar checkout ([CLI reference](cli.md#onboard)). `pack` is the token-budgeted slice for a known symbol, file or diff ([CLI reference](cli.md#pack-context)). `check` is the pre-PR pass/fail gate ([CLI reference](cli.md#check)). `explore` ends with the fine-grained calls to make next ([CLI reference](cli.md#explore)).
 
 Paths in replies are repo-relative. An empty result says why and suggests the next call.
 
@@ -209,7 +210,7 @@ Agent rules: project-scope `cg install` also writes a short "use cg first" rule 
 
 `CG_MCP_TOOLS` and `cg-mcp --tools` choose which tools are listed. Unset or empty means all of them. Items are separated by commas or spaces:
 
-- `core` is `brief`, `check`, `explore`, `pack`, `search`, `node`, `snippet`, `impact`, `reaches`, `callers`, `routes`, `downstream`, `path`, `coverage`, `index`, `graphs`, `how`
+- `core` is `brief`, `onboard`, `check`, `explore`, `pack`, `search`, `node`, `snippet`, `impact`, `reaches`, `callers`, `routes`, `downstream`, `path`, `coverage`, `index`, `graphs`, `how`, `status`
 - a name or an `fnmatch` glob (`plan_*`) adds tools
 - a leading `-` removes them (`all,-plan_*`)
 

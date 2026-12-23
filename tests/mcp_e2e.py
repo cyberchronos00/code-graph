@@ -35,6 +35,7 @@ CALLS = [
     ("tests_covering", {"target": "StockService::reserve"}),
     ("tests_for", {"symbol": ["StockService::reserve"], "format": "text"}),
     ("branches", {"symbol": "OrderStatus"}),
+    ("onboard", {"budget": 1200}),
     ("pack", {"target": "StockService::reserve", "budget": 800}),
     ("coverage", {}),
     ("siblings", {"symbol": "StockService::reserveLocal", "limit": 6}),
@@ -151,6 +152,8 @@ def check(outs: dict):
     assert "NO AUTH" in rw and "auth:api" in rw and "DELETE" in rw, rw
     assert "auth:api" in get("search {'name': 'auth'}")
     assert "reserveLocal" in get("siblings {'symbol': 'StockService::reserve'}")
+    oriented = get("onboard")
+    assert "# onboard" in oriented and "## modules" in oriented and "budget:" in oriented
     packed = get("pack")
     assert "# pack" in packed and "confidence:" in packed and "budget:" in packed
     br = get("branches")
