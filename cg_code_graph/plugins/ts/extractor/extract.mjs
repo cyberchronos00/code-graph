@@ -847,6 +847,15 @@ const SKIP_ROOT = /(\.test|\.spec)\.(ts|tsx|js|jsx|mts)$/
 let configFiles = parsed.fileNames
 // files outside the config's include list but inside the source dirs (JS projects, partial includes)
 if (noConfig || cfg.walk_src || pkgSrc) configFiles = [...new Set([...configFiles, ...allFiles.filter(f => SRC_EXT.test(f) && !f.endsWith('.d.ts'))])]
+// local module folders (#110) and Cordova www/: even when the tsconfig include list leaves them out
+{
+  const localMod = /(?:^|\/)(?:modules\/[^/]+|libraries\/(?:@[^/]+\/)?[^/]+|packages\/(?:@[^/]+\/)?[^/]+|www)(?:\/|$)/
+  const extra = allFiles.filter(f => SRC_EXT.test(f) && !f.endsWith('.d.ts') && localMod.test(rel(f)))
+  if (extra.length) {
+    if (extra.some(f => /\.(c|m)?jsx?$/.test(f))) options.allowJs = true
+    configFiles = [...new Set([...configFiles, ...extra])]
+  }
+}
 if (srcFiles.size) configFiles = [...new Set([...configFiles, ...srcFiles])]
 if (extraJs.size) {
   options.allowJs = true
@@ -2086,9 +2095,10 @@ function evalStr(e, depth = 0, ctx = {}) {
       if (v.vals.length === 1 && /^\u0001[^\u0002]*\u0002$/.test(v.vals[0])) return R([PH(e.text)], v.conf)
       return R(v.vals, v.conf === 'exact' && !(d.getSourceFile() !== e.getSourceFile()) ? 'exact' : 'resolved')
     }
-    if (d && ts.isVariableDeclaration(d) && d.initializer && (ts.getCombinedNodeFlags(d) & ts.NodeFlags.Let)) {
+    if (d && ts.isVariableDeclaration(d) && d.initializer && ((ts.getCombinedNodeFlags(d) & ts.NodeFlags.Let)
+        || !(ts.getCombinedNodeFlags(d) & (ts.NodeFlags.Let | ts.NodeFlags.Const)))) {
       const v = evalStr(d.initializer, depth + 1, ctx)
-      if (v.vals.length === 1 && /^\u0001[^\u0002]*\u0002$/.test(v.vals[0])) return R(v.vals, 'resolved')
+      if (v.vals.length === 1 && !/[\u0001{]/.test(v.vals[0] || '')) return R(v.vals, 'resolved')
     }
     const lu = literalUnion(e); if (lu) return R(lu, 'resolved')
     return R([PH(e.text)])
@@ -3023,6 +3033,33 @@ function rnEmitterOf(e, depth) {
 // JS side of native -> app events: Capacitor Plugin.addListener('evt', cb), RN emitter.addListener('evt', cb)
 // events the JS side emits itself (DeviceEventEmitter.emit('evt') as an in-app event bus): not a native bridge
 const jsEmitted = new Set()
+function listenerEventNames(node) {
+  const a = node.arguments && unwrap(node.arguments[0])
+  if (!a) return []
+  if (ts.isStringLiteralLike(a)) return [a.text]
+  const v = strVals(a).filter(x => x && !/[\u0001{]/.test(x))
+  if (v.length) return v
+  // `switch (event) { case CallsNativeEvents.X: emitter.addListener(event, cb) }`
+  if (ts.isIdentifier(a)) {
+    const names = []
+    let p = node.parent
+    while (p && !ts.isSourceFile(p)) {
+      if (ts.isCaseClause(p) && p.parent && ts.isCaseBlock(p.parent) && p.parent.parent && ts.isSwitchStatement(p.parent.parent)) {
+        const sw = p.parent.parent
+        if (ts.isIdentifier(unwrap(sw.expression)) && unwrap(sw.expression).text === a.text) {
+          for (const c of p.parent.clauses) {
+            if (!ts.isCaseClause(c) || !c.expression) continue
+            const cv = ts.isStringLiteralLike(c.expression) ? [c.expression.text] : strVals(c.expression)
+            for (const x of cv) if (x && !/[\u0001{]/.test(x) && !names.includes(x)) names.push(x)
+          }
+          return names
+        }
+      }
+      p = p.parent
+    }
+  }
+  return []
+}
 function listenerFacts(node, callee, cur, r, line, testSf) {
   if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'emit') {
     const evt = strArg(node)
@@ -3032,19 +3069,22 @@ function listenerFacts(node, callee, cur, r, line, testSf) {
   if (testSf || !ts.isPropertyAccessExpression(callee) || !['addListener', 'addEventListener'].includes(callee.name.text)) return
   const h = handlerNode(node.arguments[1]) || (cur && !cur.startsWith('module:') ? { id: cur, conf: 'heuristic' } : null)
   const bm = bridgeModuleOf(callee.expression, 0)
-  const evt = strArg(node)
+  const evts = listenerEventNames(node)
+  const evt = evts.length === 1 ? evts[0] : null
   if (bm && bm.protocol === 'capacitor') {
-    if (!evt) { bridgeDynamic.push({ file: r, line, protocol: 'capacitor-event', what: `${bm.module}.addListener(<dynamic>)` }); return }
-    if (h) bridgeReceivers.push({ protocol: 'capacitor-event', module: bm.module, method: evt, handler: h.id, file: r, line, conf: bm.conf === 'exact' ? h.conf : bm.conf,
+    if (!evts.length) { bridgeDynamic.push({ file: r, line, protocol: 'capacitor-event', what: `${bm.module}.addListener(<dynamic>)` }); return }
+    if (h) for (const e of evts) bridgeReceivers.push({ protocol: 'capacitor-event', module: bm.module, method: e, handler: h.id, file: r, line, conf: bm.conf === 'exact' ? h.conf : bm.conf,
       via: `${bm.module}.addListener`, external: bm.external })
     return
   }
   const em = rnEmitterOf(callee.expression, 0)
   if (!em) return
-  if (!evt) { bridgeDynamic.push({ file: r, line, protocol: 'react-native-event', what: `${em.via}.addListener(<dynamic>)` }); return }
-  if (!em.module && RN_CORE_EVENTS.has(evt)) return
-  if (h) bridgeReceivers.push({ protocol: 'react-native-event', module: evt, method: null, handler: h.id, file: r, line, conf: em.conf === 'exact' ? h.conf : em.conf,
-    via: `${em.via}.addListener`, emitter_module: em.module || undefined })
+  if (!evts.length) { bridgeDynamic.push({ file: r, line, protocol: 'react-native-event', what: `${em.via}.addListener(<dynamic>)` }); return }
+  if (h) for (const e of evts) {
+    if (!em.module && RN_CORE_EVENTS.has(e)) continue
+    bridgeReceivers.push({ protocol: 'react-native-event', module: e, method: null, handler: h.id, file: r, line, conf: em.conf === 'exact' ? h.conf : em.conf,
+      via: `${em.via}.addListener`, emitter_module: em.module || undefined })
+  }
 }
 // Cordova: cordova.exec(ok, fail, 'Service', 'action', args) / exec(...) from 'cordova/exec'
 function cordovaFacts(node, callee, cur, r, line, testSf) {
@@ -3066,6 +3106,33 @@ function cordovaFacts(node, callee, cur, r, line, testSf) {
   const svc = sv(node.arguments[2]), act = sv(node.arguments[3])
   if (!svc || !act) { bridgeDynamic.push({ file: r, line, protocol: 'cordova', what: `cordova.exec(${svc || '<dynamic>'}, ${act || '<dynamic>'})` }); return }
   bridges.push({ src: cur, file: r, line, protocol: 'cordova', module: svc, method: act, conf: 'resolved', via: ['cordova.exec'], test: testSf || undefined })
+}
+const VIEW_CTORS = new Set(['requireNativeComponent', 'codegenNativeComponent', 'requireNativeViewManager'])
+const nativeViews = new Map()   // local binding -> component name
+function nativeViewFacts(node, callee, cur, r, line, testSf) {
+  if (testSf) return
+  let name = null, via = null
+  if (ts.isIdentifier(callee) && VIEW_CTORS.has(callee.text)) {
+    name = strArg(node); via = callee.text
+  } else if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'View') {
+    name = strArg(node); via = 'Expo View'
+  }
+  if (!name) return
+  bridges.push({ src: cur, file: r, line, protocol: 'react-native-view', module: name, method: null, conf: 'exact', via: [via], test: testSf || undefined })
+  if (node.parent && ts.isVariableDeclaration(node.parent) && ts.isIdentifier(node.parent.name))
+    nativeViews.set(node.parent.name.text, name)
+}
+function nativeViewJsx(node, cur, r, line, testSf) {
+  if (testSf || !(ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))) return
+  const tag = node.tagName
+  if (!ts.isIdentifier(tag)) return
+  const name = nativeViews.get(tag.text)
+  if (!name) return
+  bridges.push({ src: cur, file: r, line, protocol: 'react-native-view', module: name, method: null, conf: 'resolved', via: ['jsx'], test: testSf || undefined })
+  for (const a of node.attributes.properties) {
+    if (ts.isJsxAttribute(a) && a.name && ts.isIdentifier(a.name) && !['style', 'children', 'key', 'ref'].includes(a.name.text))
+      bridges.push({ src: cur, file: r, line, protocol: 'react-native-view', module: name, method: a.name.text, conf: 'resolved', via: ['jsx prop'], test: testSf || undefined })
+  }
 }
 const CAP_BUILTIN = new Set(['addListener', 'removeAllListeners', 'removeListener', 'notifyListeners'])   // listener plumbing of the bridge
 const CAP_CORE_EXPORTS = new Set(['Capacitor', 'registerPlugin', 'Plugins', 'WebPlugin', 'CapacitorHttp', 'CapacitorCookies', 'WebView', 'SplashScreen'])
@@ -3332,6 +3399,8 @@ for (const sf of sourceFiles) {
       }
     }
     if (ts.isCallExpression(node) || ts.isNewExpression(node)) handleCall(node, cur, sf, r, fnStack[fnStack.length - 1])
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))
+      nativeViewJsx(node, cur, r, lineOf(node, sf), testFiles.has(real))
     // literal fallbacks: `a ?? b ?? 'X'` / `a || 'X'` (outermost operator only)
     if (ts.isBinaryExpression(node) && FALLBACK_OPS.has(node.operatorToken.kind)
         && !(ts.isBinaryExpression(node.parent) && node.parent.left === node && node.parent.operatorToken.kind === node.operatorToken.kind)) {
@@ -4327,7 +4396,7 @@ function handleCall(node, cur, sf, r, encFn) {
   }
   // Electron IPC / context bridge / Tauri commands -> endpoint:<protocol>:<name> (cg_code_graph/bridges.py)
   if (ts.isCallExpression(node)) ipcFacts(node, callee, cur, r, line)
-  if (ts.isCallExpression(node)) { listenerFacts(node, callee, cur, r, line, testSf); cordovaFacts(node, callee, cur, r, line, testSf) }
+  if (ts.isCallExpression(node)) { listenerFacts(node, callee, cur, r, line, testSf); cordovaFacts(node, callee, cur, r, line, testSf); nativeViewFacts(node, callee, cur, r, line, testSf) }
   // web / native bridge sends: Capacitor.nativePromise('Plugin', 'method', ...) / nativeCallback (the low-level bridge)
   if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(callee) && ['nativePromise', 'nativeCallback'].includes(callee.name.text)
       && node.arguments.length >= 2 && /(^|\.)(Capacitor|cap)$/.test(unwrap(callee.expression).getText())) {

@@ -24,6 +24,7 @@ SUPPORTED = {
     "kotlin": (".kt", ".kts"),
     "java": (".java",),
     "swift": (".swift",),
+    "objc": (".m", ".mm"),
     "go": (".go",),
 }
 # source types without a native plugin. A generic "looks like source" rule:
@@ -31,7 +32,7 @@ SUPPORTED = {
 # Data, markup, config and asset extensions are not listed, so they never count as unsupported source.
 UNSUPPORTED = {
     ".rb": "ruby", ".cs": "csharp",
-    ".scala": "scala", ".ex": "elixir", ".exs": "elixir", ".m": "objective-c", ".mm": "objective-c", ".lua": "lua",
+    ".scala": "scala", ".ex": "elixir", ".exs": "elixir", ".lua": "lua",
     ".pl": "perl", ".pm": "perl", ".clj": "clojure", ".erl": "erlang", ".hrl": "erlang", ".hs": "haskell", ".fs": "fsharp",
     ".fsx": "fsharp", ".groovy": "groovy", ".r": "r", ".jl": "julia", ".zig": "zig", ".sol": "solidity",
     ".qml": "qml", ".sh": "sh", ".bash": "sh", ".zsh": "sh", ".ksh": "sh", ".fish": "fish", ".ps1": "powershell",
@@ -55,7 +56,7 @@ BUCKET_TEXT = {"parse_failed": "parse failed", "skipped_oversize": "over size li
 BUCKET_SHORT = {"parse_failed": "parse failed", "skipped_oversize": "over size limit", "unmapped": "unmapped",
                 "excluded": "excluded"}
 LANG_LABEL = {"php": "PHP", "typescript": "TypeScript / JavaScript", "python": "Python", "dart": "Dart", "rust": "Rust",
-              "c_cpp": "C / C++", "kotlin": "Kotlin", "java": "Java", "swift": "Swift", "go": "Go"}
+              "c_cpp": "C / C++", "kotlin": "Kotlin", "java": "Java", "swift": "Swift", "objc": "Objective-C", "go": "Go"}
 MAX_PATHS = 500      # file paths stored per bucket in the index (counts are always exact)
 SHOW_PATHS = 5       # shown per bucket by default (`cg coverage --all-files` / coverage(all_files=true) for all)
 HINTS = {
@@ -81,6 +82,7 @@ HINTS = {
             "For compiler-resolved references set CG_JAVA_SCIP=1 (or CG_KOTLIN_SCIP=1; one scip-java run serves both) "
             "or pass `--scip index.scip`. install.sh --with java installs scip-java (JDK 17, 21 or 25). "
             "docs/java.md#exact-mode",
+    "objc": "heuristic mode (regex method / call layer over .m / .mm; no compiler index){layer}",
 }
 # tree-sitter modules of the syntax layer per language: the hint names the ones missing (none: no install hint, #75)
 LAYER_MODULES = {"rust": ("tree_sitter", "tree_sitter_rust"), "c_cpp": ("tree_sitter", "tree_sitter_c", "tree_sitter_cpp"),
@@ -184,9 +186,9 @@ def scan_tree(root: str | Path, rules=None, classifier=None) -> Scan:
                 sc.counts[ext] += 1
                 if ext in _SUPPORTED_EXTS:
                     sc.paths.setdefault(ext, []).append(rel_dir + fn)
-                # .java is a language plugin and still a bridge receiver source (Android
-                # @CapacitorPlugin / @ReactMethod). .m / .mm stay bridge-only until they have one.
-                if ext == ".java" or (ext in (".m", ".mm") and ext not in _SUPPORTED_EXTS):
+                # .java / .m / .mm are language plugins and still bridge receiver sources
+                # (Android @CapacitorPlugin / @ReactMethod, ObjC RCT_EXPORT_METHOD).
+                if ext in (".java", ".m", ".mm"):
                     sc.bridge_paths.append(rel_dir + fn)
             elif not fn.startswith(".") and is_real_file(p):
                 lang = _shebang(p)

@@ -40,7 +40,7 @@ PIP_NAMES = {"tree_sitter": "tree-sitter", "tree_sitter_rust": "tree-sitter-rust
 PLUGIN_PACKAGES = {"python": ("python", "pyweb", "django"), "typescript": ("ts", "tsweb", "nuxt", "nest", "nextjs", "express"),
                    "php": ("php", "laravel"), "dart": ("dart", "flutter"), "rust": ("rust", "native", "scip"),
                    "c_cpp": ("cfamily", "native", "scip"), "kotlin": ("kotlin", "scip"), "java": ("java",),
-                   "swift": ("swift",), "go": ("go", "goweb", "native", "scip")}
+                   "swift": ("swift",), "objc": ("objc",), "go": ("go", "goweb", "native", "scip")}
 
 
 def _script_dirs() -> list[str]:
@@ -296,6 +296,7 @@ def _languages(tools: dict, root: Path | None, cfg: dict) -> list[dict]:
             "set CG_JAVA_SCIP=1 (or CG_KOTLIN_SCIP=1; one run serves both) or pass --scip index.scip")
     else:
         add("java", "exact", "scip-java on the Gradle / Maven build" + jdk_note)
+    add("objc", "heuristic", "regex method / call layer over .m / .mm (no compiler index)")
     # Swift
     if not ts_ok or not _module("tree_sitter_swift"):
         add("swift", "unavailable", "tree-sitter grammar missing", _pip("tree_sitter", "tree_sitter_swift"))

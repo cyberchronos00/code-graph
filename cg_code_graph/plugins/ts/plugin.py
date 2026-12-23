@@ -158,6 +158,37 @@ def package_tsconfigs(root: Path, need_package_json: bool = True) -> list[str]:
     return [str((d / "tsconfig.json").relative_to(root)) for d in out][:200]
 
 
+def local_module_dirs(root: Path) -> list[str]:
+    """Local native-module JS: Expo `modules/*/src`, `libraries/@*/*/src`, and in-repo `@scope/*` packages (#110)."""
+    out: list[str] = []
+    pats = ("modules/*", "modules/*/src", "libraries/*/*", "libraries/*/*/src", "libraries/@*/*",
+            "libraries/@*/*/src", "packages/*", "packages/*/src", "packages/@*/*", "packages/@*/*/src")
+    for pat in pats:
+        for d in sorted(root.glob(pat)):
+            if not d.is_dir() or any(p in PKG_SKIP or p.startswith(".") for p in d.relative_to(root).parts):
+                continue
+            r = str(d.relative_to(root))
+            if r not in out:
+                out.append(r)
+    # a workspace package whose package.json name is `@scope/name`, outside node_modules
+    for pkg in sorted(root.glob("**/package.json"))[:80]:
+        rel = pkg.relative_to(root)
+        if any(p in PKG_SKIP or p == "node_modules" or p.startswith(".") for p in rel.parts[:-1]):
+            continue
+        try:
+            name = json.loads(pkg.read_text(encoding="utf-8")).get("name") or ""
+        except (OSError, ValueError):
+            continue
+        if not str(name).startswith("@"):
+            continue
+        src = pkg.parent / "src"
+        d = src if src.is_dir() else pkg.parent
+        r = str(d.relative_to(root))
+        if r not in out and r != ".":
+            out.append(r)
+    return out[:80]
+
+
 def cordova_www_dirs(root: Path) -> list[str]:
     """Cordova plugin JS: www/ next to a plugin.xml (the repo root or a plugin folder up to two levels down) and a
     Cordova app's www/ next to its config.xml (#61)."""
@@ -381,7 +412,7 @@ class TypeScriptPlugin(LanguagePlugin):
         # tsconfig's own files when none of these hold any
         ctx.extractor_cfg = {"root": str(project.root), "tsconfig": "tsconfig.json", "kinds": [],
                              "src_dirs": ["src", "app"] + [d for d in LARAVEL_ASSET_DIRS if (project.root / d).is_dir()]
-                             + cordova_www_dirs(project.root)}
+                             + cordova_www_dirs(project.root) + local_module_dirs(project.root)}
         from .react_router import extractor_cfg as rr_extractor_cfg
         if (rr := rr_extractor_cfg(project.root)):
             ctx.extractor_cfg["react_router"] = rr

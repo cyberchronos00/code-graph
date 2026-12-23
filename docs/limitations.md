@@ -143,4 +143,5 @@ cg describes the indexed code. It does not model what a process does at run time
 | Platforms and variants | [Platforms](platforms.md) |
 | Channels and tests | [Channels and tests](channels-and-tests.md) |
 | Protocols | [Protocol links](protocols.md) |
-| Bridges | [Web / native bridges](bridges.md) |
+| Bridges | [Web / native bridges](bridges.md). Objective-C is a heuristic regex layer ([Objective-C](objc.md)); a native `invokeMethod` still needs a resolvable channel name. |
+| Objective-C | [Objective-C](objc.md) |

@@ -15,6 +15,7 @@ from .program import Ctx, DartProgram, DClass, DFunc, DVar, ctor_type
 
 METHOD_CHANNELS = {"MethodChannel", "OptionalMethodChannel"}
 EVENT_CHANNELS = {"EventChannel"}
+MESSAGE_CHANNELS = {"BasicMessageChannel"}
 INVOKE = {"invokeMethod", "invokeMapMethod", "invokeListMethod"}
 
 
@@ -29,6 +30,8 @@ def _creation(prog: DartProgram, r, ctx: Ctx, depth: int = 0):
             return "method", r, ctx
         if base in EVENT_CHANNELS:
             return "event", r, ctx
+        if base in MESSAGE_CHANNELS:
+            return "message", r, ctx
         return None
     k = r.get("k")
     if k in ("nn", "await", "as") and isinstance(r.get("e"), dict):
@@ -46,6 +49,9 @@ def _creation(prog: DartProgram, r, ctx: Ctx, depth: int = 0):
                 return _creation(prog, d["init"], ctx, depth + 1)
             if kind == "param" and d.get("this") and ctx.cls and r["v"] in ctx.cls.fields:
                 var = ctx.cls.fields[r["v"]]
+            elif kind == "param":
+                # constructor / method parameter: look at call sites that pass a channel
+                return _channel_from_param(prog, ctx, r["v"], depth)
             else:
                 return None
         elif ctx.cls:
@@ -86,6 +92,66 @@ def _creation(prog: DartProgram, r, ctx: Ctx, depth: int = 0):
                     cr = _creation(prog, x.get("rhs"), prog.ctx_of(m), depth + 1)
                     if cr:
                         return cr
+        # `Holder(this.channel)` / field typed as a channel and filled by the constructor
+        for ct in var.cls.ctors.values():
+            for p in ct.params:
+                if p.get("this") and p.get("name") == var.name:
+                    cr = _channel_from_param(prog, prog.ctx_of(ct), var.name, depth + 1)
+                    if cr:
+                        return cr
+    return None
+
+
+def _channel_from_param(prog: DartProgram, ctx: Ctx, name: str, depth: int):
+    """A MethodChannel / EventChannel / BasicMessageChannel passed into this function or constructor:
+    resolve from a call site or a field initialised from that parameter, including another file."""
+    if depth > 6 or ctx.fn is None:
+        return None
+    fn = ctx.fn
+    # field initialised from the constructor parameter: `ChannelHolder(this.channel)` / `_channel = channel`
+    if ctx.cls is not None:
+        for fld in ctx.cls.fields.values():
+            if fld.init and isinstance(fld.init, dict) and fld.init.get("k") == "id" and fld.init.get("v") == name:
+                cr = _creation(prog, fld.init, Ctx(prog, fld.lib, None, fld.cls), depth + 1)
+                if cr:
+                    return cr
+        for m in list(ctx.cls.ctors.values()) + list(ctx.cls.methods.values()):
+            for x in m.facts:
+                lhs = x.get("lhs") or {}
+                rhs = x.get("rhs") or {}
+                if x.get("ft") == "assign" and isinstance(rhs, dict) and rhs.get("k") == "id" and rhs.get("v") == name:
+                    fld_name = lhs.get("v") if lhs.get("k") == "id" else lhs.get("n")
+                    if fld_name and fld_name in ctx.cls.fields:
+                        # treat as the field; look at other assignments of a constructed channel
+                        var = ctx.cls.fields[fld_name]
+                        if var.init is not None:
+                            cr = _creation(prog, var.init, Ctx(prog, var.lib, None, var.cls), depth + 1)
+                            if cr:
+                                return cr
+    # call sites of this function that pass a channel expression
+    idx = next((i for i, p in enumerate(fn.params) if p.get("name") == name or p.get("n") == name), None)
+    if idx is None:
+        return None
+    targets = {fn.name}
+    if fn.kind == "ctor" and fn.cls is not None:
+        targets.add(fn.cls.name)
+        if fn.name != "new":
+            targets.add(f"{fn.cls.name}.{fn.name}")
+    for other in prog.all_funcs():
+        octx = None
+        for f in other.facts:
+            if f.get("ft") not in ("call", "new"):
+                continue
+            callee = f.get("n") or (f.get("type") if f.get("ft") == "new" else None)
+            if callee not in targets:
+                continue
+            args = f.get("a") or []
+            if idx >= len(args):
+                continue
+            octx = octx or prog.ctx_of(other)
+            cr = _creation(prog, args[idx], octx, depth + 1)
+            if cr:
+                return cr
     return None
 
 
@@ -107,14 +173,15 @@ def _channel_name(ev, creation, ctx) -> tuple[str | None, str]:
     return t.text, (EXACT if t.conf == EXACT else RESOLVED)
 
 
-_CH = {"method": "MethodChannel", "event": "EventChannel"}
+_CH = {"method": "MethodChannel", "event": "EventChannel", "message": "BasicMessageChannel"}
 
 
 def _dynamic(builder, fn, f, kind, what) -> None:
     """A channel call whose channel or method name does not evaluate to a string -> the bridges `unresolved` list
     (`cg bridges --unmatched`), like a dynamic React Native / Capacitor / Cordova name."""
+    proto = {"method": "flutter", "event": "flutter-event", "message": "flutter-message"}.get(kind, "flutter")
     builder.__dict__.setdefault("bridge_dynamic", []).append(
-        {"file": fn.file, "line": f.get("l"), "protocol": "flutter" if kind == "method" else "flutter-event", "what": what})
+        {"file": fn.file, "line": f.get("l"), "protocol": proto, "what": what})
 
 
 def emit(prog: DartProgram, ev, builder) -> dict:
@@ -128,7 +195,8 @@ def emit(prog: DartProgram, ev, builder) -> dict:
                 ctx = ctx or prog.ctx_of(fn)
                 n["dart_handlers"] = n.get("dart_handlers", 0) + _dart_handler(prog, ev, builder, fn, f, ctx, texts)
                 continue
-            if f.get("ft") != "call" or f.get("n") not in INVOKE | {"receiveBroadcastStream"} or not f.get("t"):
+            if f.get("ft") != "call" or f.get("n") not in INVOKE | {"receiveBroadcastStream", "send", "setMessageHandler"} \
+                    or not f.get("t"):
                 continue
             ctx = ctx or prog.ctx_of(fn)
             cr = _creation(prog, f["t"], ctx)
@@ -153,15 +221,23 @@ def emit(prog: DartProgram, ev, builder) -> dict:
             elif kind == "event" and f["n"] == "receiveBroadcastStream":
                 protocol_send(builder, "flutter-event", name, None, fn.id, fn.file, f.get("l"), conf, via=f["n"])
                 n["flutter-event"] += 1
+            elif kind == "message" and f["n"] == "send":
+                protocol_send(builder, "flutter-message", name, None, fn.id, fn.file, f.get("l"), conf, via="send")
+                n["flutter-message"] = n.get("flutter-message", 0) + 1
+            elif kind == "message" and f["n"] == "setMessageHandler":
+                from ...bridges import protocol_receive
+                protocol_receive(builder, "flutter-message", name, None, fn.id, fn.file, f.get("l"), conf,
+                                 via="setMessageHandler", side="dart")
+                n["flutter-message"] = n.get("flutter-message", 0) + 1
     return n
 
 
 # ------------------------------------------------------------------ Pigeon (generated BasicMessageChannels)
-PIGEON_ANN = {"HostApi": "host", "FlutterApi": "flutter"}
+PIGEON_ANN = {"HostApi": "host", "FlutterApi": "flutter", "EventChannelApi": "event"}
 
 
 def pigeon_apis(prog: DartProgram) -> dict:
-    """`@HostApi()` / `@FlutterApi()` abstract classes of the Pigeon definition files (`import
+    """`@HostApi()` / `@FlutterApi()` / `@EventChannelApi()` abstract classes of the Pigeon definition files (`import
     'package:pigeon/pigeon.dart'`): name -> {kind, methods, file, line, id}. The generated code (`*.g.dart`, `.g.kt`,
     `.g.swift`) is often not checked in; the definitions name the API and its methods either way."""
     out = {}
@@ -181,7 +257,7 @@ def emit_pigeon(prog: DartProgram, builder, apis: dict) -> dict:
     (the native side calls it)."""
     from ...bridges import protocol_receive, protocol_send
     n = {"sends": 0, "dart_receivers": 0}
-    host = {k: v for k, v in apis.items() if v["kind"] == "host"}
+    host = {k: v for k, v in apis.items() if v["kind"] in ("host", "event")}
     defs = {v["file"] for v in apis.values()}
     if host:
         names = {m for v in host.values() for m in v["methods"]}
@@ -206,8 +282,9 @@ def emit_pigeon(prog: DartProgram, builder, apis: dict) -> dict:
                 elif tt and tt[0] == "inst" and tt[1] is not None and tt[1].name in host:
                     api = tt[1].name          # the definition class, or a checked-in generated class of that name
                 if api in host and f["n"] in host[api]["methods"]:
+                    via = "Pigeon EventChannelApi" if host[api]["kind"] == "event" else "Pigeon HostApi"
                     protocol_send(builder, "pigeon", api, f["n"], fn.id, fn.file, f.get("l"), RESOLVED,
-                                  via="Pigeon HostApi", direction="to_native")
+                                  via=via, direction="to_native")
                     n["sends"] += 1
     flutter = {k: v for k, v in apis.items() if v["kind"] == "flutter"}
     if flutter:

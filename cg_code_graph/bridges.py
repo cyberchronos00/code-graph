@@ -7,8 +7,9 @@ It is modelled with the protocol endpoint model of #31 (epic #29), so the bridge
     JS / Dart call site  -SENDS_TO->  endpoint:<protocol>:<namespace>#<method>  -RECEIVED_BY->  native method
 
   protocol      capacitor | react-native (NativeModules, TurboModules, Expo Modules: attrs.api = expo-modules)
+                | react-native-view (requireNativeComponent / codegenNativeComponent / Expo View)
                 | flutter (MethodChannel) | flutter-event (EventChannel, no method part: endpoint:flutter-event:<channel>)
-                | pigeon (@HostApi / @FlutterApi classes of the Pigeon definition files)
+                | flutter-message (BasicMessageChannel) | pigeon (@HostApi / @FlutterApi / @EventChannelApi)
   namespace     Capacitor plugin name, React Native module name, Flutter channel name, Pigeon API class
   direction     to_native (app code sends, native receives) or to_app: a native `invokeMethod` received by a Dart
                 `setMethodCallHandler`, a native @FlutterApi call received by the Dart class implementing it
@@ -17,8 +18,9 @@ It is modelled with the protocol endpoint model of #31 (epic #29), so the bridge
                 drops the Android receivers and `impact` / `reaches` cross the bridge in both directions
 
 The send side comes from the language plugins (TypeScript extractor facts, cg_code_graph/plugins/dart/bridges.py); the
-receive side is a source-text pass over the native files run here, after the language plugins (Java and ObjC have no
-language plugin: their receivers become stub method nodes with attrs.bridge_stub). `finalize` then records per
+receive side is a source-text pass over the native files run here, after the language plugins (Java and ObjC
+receivers attach to those plugins' method nodes; a method the plugin did not index is still a stub with
+attrs.bridge_stub). `finalize` then records per
 endpoint which platforms receive it and the checks: missing_on (sent, received on some mobile targets of the project
 but not on these), no_receiver (the namespace is implemented in this repo, the method is not), no_sender, external
 (nothing in this repo implements the namespace: an npm / pub plugin package).
@@ -61,8 +63,11 @@ PROTOCOLS = {
     "capacitor": "Capacitor plugin method (registerPlugin / Plugins.X -> @CapacitorPlugin / CAPPlugin)",
     "react-native": "React Native native module method (NativeModules / TurboModuleRegistry / requireNativeModule -> "
                     "@ReactMethod / RCT_EXPORT_METHOD / Expo Function)",
+    "react-native-view": "React Native native UI component (requireNativeComponent / codegenNativeComponent / Expo "
+                         "View -> ViewManager / RCT_EXPORT_VIEW_PROPERTY / Expo Prop)",
     "flutter": "Flutter MethodChannel method (invokeMethod -> setMethodCallHandler)",
     "flutter-event": "Flutter EventChannel stream (receiveBroadcastStream -> setStreamHandler)",
+    "flutter-message": "Flutter BasicMessageChannel (send / setMessageHandler)",
     "pigeon": "Pigeon API method (@HostApi: Dart call -> Kotlin / Swift / Java implementation of the generated "
               "interface; @FlutterApi: native call -> Dart class extending the generated API)",
     "electron-ipc": "Electron IPC channel (ipcRenderer.invoke / send -> ipcMain.handle / on / webContents.ipc; "
@@ -79,9 +84,10 @@ PROTOCOLS = {
     "capacitor-event": "Capacitor plugin event (native notifyListeners('evt') -> Plugin.addListener('evt') in JS)",
     "cordova": "Cordova plugin action (cordova.exec(ok, fail, 'Service', 'action') -> CordovaPlugin.execute / CDVPlugin "
                "method; services from plugin.xml / config.xml <feature>)",
+    "cordova-event": "Cordova plugin callback kept alive (PluginResult.setKeepCallback -> the JS exec success callback)",
 }
 # native -> app events: the JS listener is the receiver; no_sender only where the repo sends some event natively
-EVENT_PROTOCOLS = ("react-native-event", "capacitor-event")
+EVENT_PROTOCOLS = ("react-native-event", "capacitor-event", "cordova-event")
 # protocols between processes of one app (no per-platform receivers)
 PROCESS_PROTOCOLS = ("electron-ipc", "electron-preload", "electron-port", "tauri", "tauri-event", "tauri-channel")
 TRANSPORT = {"electron-ipc": "ipc", "tauri": "ipc", "tauri-event": "ipc", "tauri-channel": "ipc",
@@ -281,10 +287,12 @@ class NativeFile:
 
 
 TRIGGER = re.compile(r"CapacitorPlugin|CAPPlugin|CAP_PLUGIN|ReactMethod|RCT_(?:EXPORT|EXTERN|REMAP)|ReactContextBaseJavaModule|"
-                     r"BaseJavaModule|Native\w+Spec\b|ModuleDefinition|MethodChannel|EventChannel|MethodCallHandler|"
-                     r"StreamHandler|isEqualToString:\s*call\.method|call\.method|@objc\s*\(|"
+                     r"BaseJavaModule|Native\w+Spec\b|ModuleDefinition|MethodChannel|EventChannel|BasicMessageChannel|"
+                     r"MethodCallHandler|StreamHandler|MessageHandler|isEqualToString:\s*call\.method|call\.method|@objc\s*\(|"
                      r"RCTEventEmitter|RCTDeviceEventEmitter|DeviceEventManagerModule|sendEventWithName|sendEvent\s*\(|emitDeviceEvent|"
-                     r"notifyListeners|CordovaPlugin|CDVPlugin|CDVInvokedUrlCommand")
+                     r"emitOn[A-Z]\w*|notifyListeners|CordovaPlugin|CDVPlugin|CDVInvokedUrlCommand|setKeepCallback|"
+                     r"ViewManager|SimpleViewManager|ReactProp|RCT_EXPORT_VIEW_PROPERTY|requireNativeView|"
+                     r"View\s*\(")
 
 
 # ------------------------------------------------------------------ receivers found in native source text
@@ -323,6 +331,10 @@ RCT_EXTERN_METHOD = re.compile(r"\bRCT_EXTERN_(?:_BLOCKING_SYNCHRONOUS_)?METHOD\
 EXPO_NAME = re.compile(r"\bName\s*\(\s*\"([^\"]+)\"\s*\)")
 EXPO_FN = re.compile(r"\b(?:AsyncFunction|Function)\s*\(\s*\"(\w+)\"")
 CHANNEL_NEW = re.compile(r"(?<![\w.])(?:new\s+)?(?:io\.flutter\.plugin\.common\.)?(Method|Event|OptionalMethod)Channel\s*\(")
+BASIC_CHANNEL_NEW = re.compile(
+    r"(?<![\w.])(?:new\s+)?(?:io\.flutter\.plugin\.common\.)?BasicMessageChannel\s*\(|"
+    r"\bFlutterBasicMessageChannel\s*\(\s*name:\s*|"
+    r"\[\s*FlutterBasicMessageChannel\s+messageChannelWithName:\s*")
 SWIFT_CHANNEL_NEW = re.compile(r"\bFlutter(Method|Event)Channel\s*\(\s*name:\s*")
 OBJC_CHANNEL_NEW = re.compile(r"\[\s*Flutter(Method|Event)Channel\s+(?:methodChannel|eventChannel)WithName:\s*(@\"[^\"]*\"|\w+)")
 METHOD_EQ = re.compile(r"\b\w+\.method\s*==\s*\"([^\"]+)\"|\"([^\"]+)\"\s*==\s*\w+\.method\b|"
@@ -603,45 +615,59 @@ NATIVE_INVOKE = re.compile(r"(?:\b(?:self|this)\s*\.\s*)?(\w+)\s*[?!]*\s*\.\s*in
 OBJC_INVOKE = re.compile(r"\[\s*(?:self\.|_)?(\w+)\s+invokeMethod:\s*")
 
 
+def _file_method_channels(nf: NativeFile) -> tuple[dict, list]:
+    """variable -> channel name, and every channel name created in this file."""
+    t = nf.t
+    chans, names = {}, []
+    if nf.lang in ("kotlin", "java"):
+        news = [(m.start(), t.args(m.end() - 1)) for m in CHANNEL_NEW.finditer(t.code) if m.group(1) != "Event"]
+        news = [(p, a[1][1]) for p, a in news if len(a) >= 2]
+    elif nf.lang == "swift":
+        news = []
+        for m in SWIFT_CHANNEL_NEW.finditer(t.code):
+            if m.group(1) == "Event":
+                continue
+            a = t.args(t.code.rfind("(", 0, m.end()))
+            if a:
+                news.append((m.start(), a[0][1]))
+    else:
+        news = [(m.start(), m.group(2)) for m in OBJC_CHANNEL_NEW.finditer(t.src) if m.group(1) != "Event"]
+    for pos, expr in news:
+        name = _str_value(nf, expr, _GLOBAL_CONSTS)
+        if not name:
+            continue
+        names.append(name)
+        head = t.code[max(0, pos - 160):pos]
+        vm = re.search(r"(?:self\.|this\.|_)?(\w+)\s*(?::\s*[\w.<>?]+\s*)?=\s*(?:new\s+)?(?:\[\s*)?$", head)
+        if vm:
+            chans.setdefault(vm.group(1), name)
+    return chans, names
+
+
 def flutter_native_sends(builder, by_file, nfs: list) -> int:
     """`channel.invokeMethod("m", args)` in Kotlin / Java / Swift / ObjC on a MethodChannel whose name is known
-    (the variable the channel was assigned to, or the file's only channel) -> SENDS_TO endpoint:flutter:<channel>#m
-    from the enclosing native method; the Dart `setMethodCallHandler` that tests `call.method == 'm'` receives it."""
+    (the variable the channel was assigned to, the file's only channel, or a channel created in another file
+    and held under the same field / parameter name) -> SENDS_TO endpoint:flutter:<channel>#m."""
     n = 0
+    local = {nf.rel: _file_method_channels(nf) for nf in nfs}
+    by_var: dict[str, set[str]] = defaultdict(set)
+    for chans, _names in local.values():
+        for var, name in chans.items():
+            by_var[var].add(name)
+            by_var[var.lstrip("_")].add(name)
     for nf in nfs:
         t = nf.t
         if "invokeMethod" not in t.code:
             continue
-        chans = {}                      # variable -> channel name
-        names = []
-        if nf.lang in ("kotlin", "java"):
-            news = [(m.start(), t.args(m.end() - 1)) for m in CHANNEL_NEW.finditer(t.code) if m.group(1) != "Event"]
-            news = [(p, a[1][1]) for p, a in news if len(a) >= 2]
-        elif nf.lang == "swift":
-            news = []
-            for m in SWIFT_CHANNEL_NEW.finditer(t.code):
-                if m.group(1) == "Event":
-                    continue
-                a = t.args(t.code.rfind("(", 0, m.end()))
-                if a:
-                    news.append((m.start(), a[0][1]))
-        else:
-            news = [(m.start(), m.group(2)) for m in OBJC_CHANNEL_NEW.finditer(t.src) if m.group(1) != "Event"]
-        for pos, expr in news:
-            name = _str_value(nf, expr, _GLOBAL_CONSTS)
-            if not name:
-                continue
-            names.append(name)
-            head = t.code[max(0, pos - 160):pos]
-            vm = re.search(r"(?:self\.|this\.|_)?(\w+)\s*(?::\s*[\w.<>?]+\s*)?=\s*(?:new\s+)?(?:\[\s*)?$", head)
-            if vm:
-                chans.setdefault(vm.group(1), name)
-        if not names:
-            continue
+        chans, names = local[nf.rel]
         rx = OBJC_INVOKE if nf.lang == "objc" else NATIVE_INVOKE
         for m in rx.finditer(t.code):
             var = m.group(1).lstrip("_")
             name = chans.get(var) or chans.get(m.group(1)) or (names[0] if len(set(names)) == 1 else None)
+            if not name:
+                remote = by_var.get(var) or by_var.get(m.group(1)) or set()
+                if len(remote) == 1:
+                    name = next(iter(remote))
             if not name:
                 continue
             sm = re.match(r'@?"([^"\n]+)"', t.src[m.end():m.end() + 200])
@@ -657,6 +683,36 @@ def flutter_native_sends(builder, by_file, nfs: list) -> int:
                           platform=plat, direction="to_app")
             n += 1
     return n
+
+
+def scan_flutter_message(nf: NativeFile, out: list) -> None:
+    """BasicMessageChannel registrations: `setMessageHandler` receives endpoint:flutter-message:<channel>."""
+    t = nf.t
+    if "BasicMessageChannel" not in t.code and "FlutterBasicMessageChannel" not in t.code:
+        return
+    names = []
+    if nf.lang in ("kotlin", "java"):
+        for m in re.finditer(r"BasicMessageChannel(?:\s*<[^>]*>)?\s*\(", t.code):
+            a = t.args(m.end() - 1)
+            if len(a) >= 2:
+                names.append((m.start(), a[1][1]))
+            elif a:
+                names.append((m.start(), a[0][1]))
+    elif nf.lang == "swift":
+        for m in re.finditer(r"FlutterBasicMessageChannel\s*\(\s*name:\s*", t.code):
+            a = t.args(t.code.rfind("(", 0, m.end()))
+            if a:
+                names.append((m.start(), a[0][1]))
+    else:
+        for m in re.finditer(r"\[\s*FlutterBasicMessageChannel\s+messageChannelWithName:\s*(@\"[^\"]*\"|\w+)", t.src):
+            names.append((m.start(), m.group(1)))
+    for pos, expr in names:
+        name = _str_value(nf, expr, _GLOBAL_CONSTS)
+        if not name:
+            continue
+        hm = re.search(r"setMessageHandler", t.code[pos:pos + 400])
+        rpos = pos + hm.start() if hm else pos
+        out.append(Receiver("flutter-message", name, None, nf, rpos, conf="resolved", via="BasicMessageChannel"))
 
 
 # ------------------------------------------------------------------ native -> JS events (#61)
@@ -735,8 +791,30 @@ def _event_values(nf: NativeFile, pos: int, raw: str, props: dict) -> list[str]:
                 return props[x.split(".")[-1]]
         return []
     if re.fullmatch(r"[\w.]+", e) and "." in e and e.split(".")[-1] in props:
-        return props[e.split(".")[-1]]
+        narrowed = _narrow_enum_prop(nf, pos, e, props)
+        return narrowed if narrowed else props[e.split(".")[-1]]
     return []
+
+
+def _narrow_enum_prop(nf: NativeFile, pos: int, expr: str, props: dict) -> list[str]:
+    """`if event == .finished { notifyListeners(event.listenerEvent) }` keeps only that case's string."""
+    src = nf.t.src[max(0, pos - 800):pos]
+    recv = expr.split(".")[0]
+    m = None
+    for m in re.finditer(r"\bif\s+(?:let\s+\w+\s*=\s*)?" + re.escape(recv) +
+                         r"\s*==\s*\.?(\w+)|\bcase\s+\.(\w+)\s*:", src):
+        pass
+    if not m:
+        return []
+    case = m.group(1) or m.group(2)
+    # map the case onto the computed property by scanning the property body for `case .finished: return "..."`
+    prop = expr.split(".")[-1]
+    body_m = re.search(r"\bvar\s+" + re.escape(prop) + r"\s*:\s*String\s*\{", nf.t.code)
+    if not body_m:
+        return []
+    body = nf.t.src[body_m.end() - 1:nf.t.match(body_m.end() - 1) + 1]
+    hit = re.search(r"case\s+\.?" + re.escape(case) + r"\s*:\s*(?:return\s+)?\"([^\"\\\n]*)\"", body)
+    return [hit.group(1)] if hit else []
 
 
 def event_native_sends(builder, by_file, nfs: list, recs: list, dynamic: list, jvm_other: list = ()) -> dict:
@@ -748,9 +826,29 @@ def event_native_sends(builder, by_file, nfs: list, recs: list, dynamic: list, j
     for r in recs:
         if r.protocol == "capacitor":
             cap_ns[r.file.rel].add(r.namespace)
+    for nf in nfs:
+        if nf.lang in ("kotlin", "java"):
+            for m in CAP_PLUGIN_ANN.finditer(nf.t.code):
+                name = None
+                if m.group(1):
+                    end = nf.t.match(m.end() - 1, "(", ")")
+                    nm = re.search(r"\bname\s*=\s*\"([^\"]+)\"", nf.t.src[m.end():end])
+                    name = nm.group(1) if nm else None
+                cm = re.compile(r"\bclass\s+(\w+)").search(nf.t.code, m.end())
+                if cm:
+                    cap_ns[nf.rel].add(name or cm.group(1))
+        elif nf.lang == "swift" and "CAPPlugin" in nf.t.code:
+            jm = JS_NAME.search(nf.t.src)
+            if jm:
+                cap_ns[nf.rel].add(jm.group(1))
+            else:
+                om = re.search(r"@objc\s*\(\s*(\w+)\s*\)", nf.t.src)
+                if om:
+                    cap_ns[nf.rel].add(om.group(1))
     n = defaultdict(int)
     helpers: dict = {}                   # Kotlin / Java helper forwarding its parameter as the event name: name -> (arg, via)
     found_by: dict = {}
+    java_cbs: list = []                  # (nf, pos, param) of a callback that forwards its event-name parameter
     for nf in nfs:
         t = nf.t
         found = found_by.setdefault(nf.rel, [])      # (protocol, namespace, method, pos, via)
@@ -764,6 +862,9 @@ def event_native_sends(builder, by_file, nfs: list, recs: list, dynamic: list, j
                     continue
                 vals = [v] if v is not None else _event_values(nf, m.start(), raw, props)
                 if not vals:
+                    # a lambda / helper parameter is expanded at call sites below
+                    if nf.lang in ("java", "kotlin", "swift", "objc") and raw and re.match(r"^[A-Za-z_]\w*$", raw.strip()):
+                        continue
                     dynamic.append({"file": nf.rel, "line": t.line(m.start()), "protocol": "capacitor-event",
                                     "what": f"notifyListeners({raw[:40]})"})
                     continue
@@ -793,8 +894,8 @@ def event_native_sends(builder, by_file, nfs: list, recs: list, dynamic: list, j
                         found.append(("react-native-event", v, None, m.start(), via))
                     continue
                 if v is None:
-                    h = _jvm_helper(nf, m.start(), raw) if nf.lang in ("kotlin", "java") else None
-                    if h:                                           # `fun sendJSEvent(eventName: String, ..)`
+                    h = _native_helper(nf, m.start(), raw)
+                    if h:                                           # helper forwards its event-name parameter
                         helpers.setdefault(h[0], (h[1], via))
                         continue
                     if raw and not re.match(r"^[a-z]\w*$", raw):     # a parameter (`eventName`) is the helper itself
@@ -802,10 +903,22 @@ def event_native_sends(builder, by_file, nfs: list, recs: list, dynamic: list, j
                                         "what": f"{via}({raw[:40]})"})
                     continue
                 found.append(("react-native-event", v, None, m.start(), via))
+        # React Native new-architecture codegen: emitOnChange(...) -> event "change"
+        if nf.lang in ("kotlin", "java", "swift", "objc"):
+            for m in re.finditer(r"\bemitOn([A-Z]\w*)\s*\(", t.code):
+                ev = m.group(1)[0].lower() + m.group(1)[1:]
+                found.append(("react-native-event", ev, None, m.start(), "emitOn" + m.group(1)))
+                found.append(("react-native-event", "on" + m.group(1), None, m.start(), "emitOn" + m.group(1)))
+        # Java callback that forwards the event name: `(eventName, info) -> notifyListeners(eventName, ...)`
+        if nf.lang in ("java", "kotlin"):
+            for m in re.finditer(
+                    r"\(\s*([A-Za-z_]\w*)\s*,[^)]*\)\s*->\s*(?:\{[^}]*?)?notifyListeners\s*\(\s*\1\b", t.code):
+                java_cbs.append((nf, m.start(), m.group(1)))
     extra = []
-    if helpers and jvm_other:            # Kotlin / Java files without bridge code calling a helper
+    helper_files = list(jvm_other)
+    if helpers:
         hx = re.compile(r"(?<![\w$])(?:" + "|".join(map(re.escape, sorted(helpers))) + r")\s*\(")
-        for rel, path in jvm_other:
+        for rel, path in helper_files:
             try:
                 src = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -813,22 +926,30 @@ def event_native_sends(builder, by_file, nfs: list, recs: list, dynamic: list, j
             if hx.search(src):
                 extra.append(NativeFile(rel, src))
     for nf in list(nfs) + extra:         # calls of the helpers: `RNUtilsModuleImpl.sendJSEvent(Events.X.event, map)`
-        if not helpers or nf.lang not in ("kotlin", "java"):
+        if not helpers:
             continue
         t = nf.t
         for name, (idx, via) in helpers.items():
             if name not in t.code:
                 continue
-            for m in re.finditer(r"(?<![\w$])" + re.escape(name) + r"\s*\(", t.code):
+            call_rx = re.compile(r"(?<![\w$])" + re.escape(name) + r"\s*\(")
+            objc_rx = re.compile(r"\[\s*(?:self|_?\w+)\s+" + re.escape(name) + r"\s*:\s*") if nf.lang == "objc" else None
+            sites = [(m, True) for m in call_rx.finditer(t.code)]
+            if objc_rx:
+                sites += [(m, False) for m in objc_rx.finditer(t.code)]
+            for m, is_args in sites:
                 pre = t.code[t.code.rfind("\n", 0, m.start()) + 1:m.start()]
-                if re.search(r"\bfun\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?$", pre) or (
+                if re.search(r"\b(?:fun|func)\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?$", pre) or (
                         re.match(r"^\s*(?:@\w+\s+)*(?:(?:public|private|protected|static|final|synchronized)\s+)*[\w.<>\[\]]+\s+$", pre)
                         and not re.search(r"\b(?:return|else|throw|new)\s+$", pre)):
                     continue                 # the declaration (`fun sendJSEvent(` / `void sendJSEvent(`)
-                a = t.args(m.end() - 1)
-                if len(a) <= idx:
-                    continue
-                raw = a[idx][1].strip()
+                if is_args:
+                    a = t.args(m.end() - 1)
+                    if len(a) <= idx:
+                        continue
+                    raw = a[idx][1].strip()
+                else:
+                    raw = t.src[m.end():m.end() + 80].split("]")[0].strip()
                 v = _str_value(nf, raw, _GLOBAL_CONSTS)
                 if v is None:
                     if raw and not re.match(r"^[a-z]\w*$", raw) and not any(
@@ -838,7 +959,45 @@ def event_native_sends(builder, by_file, nfs: list, recs: list, dynamic: list, j
                     continue
                 if any(f[3] == m.start() for f in found_by.get(nf.rel, ())):
                     continue                 # already a send site (`sendEvent(..)` itself)
-                found_by.setdefault(nf.rel, []).append(("react-native-event", v, None, m.start(), f"{name} -> {via}"))
+                proto = "capacitor-event" if via == "notifyListeners" else "react-native-event"
+                ns = v
+                meth = None
+                if proto == "capacitor-event":
+                    cap = cap_ns.get(nf.rel)
+                    if not cap or len(cap) != 1:
+                        continue
+                    ns, meth = next(iter(cap)), v
+                found_by.setdefault(nf.rel, []).append((proto, ns, meth, m.start(), f"{name} -> {via}"))
+    # callback invocations: `listener.onEvent("visible", info)` / `cb("visible", info)` with a literal name
+    if java_cbs:
+        scan_nfs = list(nfs) + extra
+        have = {x.rel for x in scan_nfs}
+        for rel, path in jvm_other:
+            if rel in have or not str(rel).endswith((".java", ".kt")):
+                continue
+            try:
+                scan_nfs.append(NativeFile(rel, path.read_text(encoding="utf-8", errors="replace")))
+            except OSError:
+                continue
+        for nf, pos, param in java_cbs:
+            cap = cap_ns.get(nf.rel)
+            if not cap or len(cap) != 1:
+                continue
+            ns = next(iter(cap))
+            invoke = re.compile(
+                r"(?<![\w$])(?:\w+\s*\.\s*)?(?:" + re.escape(param) +
+                r"|onEvent|accept|invoke|call)\s*\(\s*")
+            for src_nf in scan_nfs:
+                if src_nf.lang not in ("java", "kotlin"):
+                    continue
+                for cm in invoke.finditer(src_nf.t.code):
+                    a = src_nf.t.args(cm.end() - 1)
+                    if not a:
+                        continue
+                    v = _str_value(src_nf, a[0][1], _GLOBAL_CONSTS)
+                    if v:
+                        found_by.setdefault(src_nf.rel, []).append(
+                            ("capacitor-event", ns, v, cm.start(), f"{param} -> notifyListeners"))
     for nf in list(nfs) + extra:
         t = nf.t
         for proto, ns, meth, pos, via in found_by.get(nf.rel, ()):
@@ -861,26 +1020,63 @@ def event_native_sends(builder, by_file, nfs: list, recs: list, dynamic: list, j
 
 def _jvm_helper(nf: NativeFile, pos: int, raw: str):
     """The Kotlin / Java function enclosing `pos` when `raw` is one of its parameters: (name, parameter index)."""
-    if not re.match(r"^[a-z]\w*$", raw or ""):
+    return _native_helper(nf, pos, raw) if nf.lang in ("kotlin", "java") else None
+
+
+def _native_helper(nf: NativeFile, pos: int, raw: str):
+    """The function enclosing `pos` when `raw` is one of its parameters: (name, parameter index).
+    Kotlin / Java / Swift / ObjC helpers that forward the event name."""
+    raw = (raw or "").strip()
+    if raw.startswith("name:"):
+        raw = raw[5:].strip()
+    if not re.match(r"^[A-Za-z_]\w*$", raw or ""):
         return None
     t = nf.t
     best = None
-    for m in JVM_FUN.finditer(t.code, 0, pos):
-        name = m.group(1) or m.group(2)
-        if name in ("if", "for", "while", "when", "switch", "catch", "synchronized", "return"):
+    if nf.lang in ("kotlin", "java"):
+        for m in JVM_FUN.finditer(t.code, 0, pos):
+            name = m.group(1) or m.group(2)
+            if name in ("if", "for", "while", "when", "switch", "catch", "synchronized", "return"):
+                continue
+            op = t.code.find("(", m.start())
+            cl = t.match(op, "(", ")")
+            ob = t.code.find("{", cl) if cl > 0 else -1
+            if ob < 0 or not (ob < pos <= t.match(ob)):
+                continue
+            best = (name, t.src[op + 1:cl])
+        if not best:
+            return None
+        for i, prm in enumerate(x for x in best[1].split(",")):
+            if re.match(r"^\s*(?:@\w+\s+)*(?:final\s+)?" + re.escape(raw) + r"\s*:", prm) or \
+                    re.search(r"\bString\s+" + re.escape(raw) + r"\s*$", prm) or \
+                    re.search(r"\b" + re.escape(raw) + r"\s*$", prm.strip()):
+                return best[0], i
+        return None
+    if nf.lang == "swift":
+        for m in SWIFT_FUNC.finditer(t.code, 0, pos):
+            op = t.code.find("(", m.start())
+            cl = t.match(op, "(", ")")
+            ob = t.code.find("{", cl) if cl > 0 else -1
+            if ob < 0 or not (ob < pos <= t.match(ob)):
+                continue
+            best = (m.group(1), t.src[op + 1:cl])
+        if not best:
+            return None
+        for i, prm in enumerate(x for x in best[1].split(",")):
+            if re.search(r"\b" + re.escape(raw) + r"\s*:", prm):
+                return best[0], i
+        return None
+    # ObjC: `- (void)send:(NSString *)eventName`
+    for m in re.finditer(r"^\s*[-+]\s*\([^)]*\)\s*(\w+)([^{;]*)\{", t.code[:pos + 1], re.M):
+        brace = t.code.find("{", m.start())
+        if brace < 0 or not (brace < pos <= t.match(brace)):
             continue
-        op = t.code.find("(", m.start())
-        cl = t.match(op, "(", ")")
-        ob = t.code.find("{", cl) if cl > 0 else -1
-        if ob < 0 or not (ob < pos <= t.match(ob)):
-            continue
-        best = (name, t.src[op + 1:cl])
+        best = (m.group(1), m.group(2))
     if not best:
         return None
-    for i, prm in enumerate(x for x in best[1].split(",")):
-        if re.match(r"^\s*(?:@\w+\s+)*(?:final\s+)?" + re.escape(raw) + r"\s*:", prm) or \
-                re.search(r"\bString\s+" + re.escape(raw) + r"\s*$", prm):
-            return best[0], i
+    labels = re.findall(r":\s*\([^)]*\)\s*(\w+)", best[1])
+    if raw in labels:
+        return best[0], labels.index(raw)
     return None
 
 
@@ -966,6 +1162,113 @@ def scan_cordova(nf: NativeFile, out: list, services: dict) -> None:
                                     via="CDVPlugin method"))
 
 
+KEEP_CALLBACK = re.compile(r"\bsetKeepCallback\s*\(\s*(?:true|YES|TRUE)\s*\)")
+
+
+def scan_cordova_keep_callback(nf: NativeFile, out: list, services: dict) -> None:
+    """`PluginResult.setKeepCallback(true)` keeps the JS exec callback alive: recorded as a native
+    cordova-event send from the enclosing execute / CDVPlugin method (the JS success callback receives)."""
+    t = nf.t
+    if "setKeepCallback" not in t.code and "setKeepCallback" not in t.src:
+        return
+    for m in KEEP_CALLBACK.finditer(t.code):
+        c = nf.class_at(m.start())
+        cls = c[0] if c else None
+        svc = services.get(cls, cls) if cls else None
+        if not svc:
+            continue
+        d = _enclosing_decl(nf, m.start())
+        fn = d[0] if d else "execute"
+        # reuse Receiver as a send site marker; apply() turns these into SENDS_TO
+        out.append(Receiver("cordova-event", svc, None, nf, m.start(),
+                            fn=fn, cls=cls, conf="resolved", via="PluginResult.setKeepCallback"))
+
+
+# ------------------------------------------------------------------ native UI components (#110)
+VIEW_MANAGER = re.compile(
+    r"\bclass\s+(\w+)\s*(?:\([^)]*\))?\s*(?::|extends)\s*[^{]*\b(?:Simple)?ViewManager\b")
+REACT_PROP = re.compile(
+    r"@ReactProp(?:Group)?\s*\(\s*(?:name\s*=\s*)?\"([^\"]+)\"[^)]*\)"
+    r"\s*(?:@\w+(?:\.\w+)*(?:\([^)]*\))?\s*)*(?:(?:public|private|protected|internal|static|final|override|open|"
+    r"suspend|synchronized|native)\s+)*(?:fun\s+(?:<[^>]*>\s*)?(\w+)|[\w<>\[\],.?]+(?:\s*<[^>]*>)?\s+(\w+))\s*\(")
+RCT_VIEW_MANAGER = re.compile(r"\bRCT_EXPORT_MODULE\s*\(\s*(\w*)\s*\)")
+RCT_VIEW_PROP = re.compile(
+    r"\bRCT_(?:EXPORT|CUSTOM)_VIEW_PROPERTY\s*\(\s*(\w+)")
+EXPO_VIEW = re.compile(r"\bView\s*\(\s*([A-Za-z_]\w*(?:\.\w+)*)")
+EXPO_PROP = re.compile(r"\bProp\s*\(\s*\"([^\"]+)\"")
+SWIFT_VIEW_CLASS = re.compile(
+    r"(?:@objc\s*\(\s*(\w+)\s*\)\s*)?(?:(?:public|open|final|internal)\s+)*class\s+(\w+)\s*:\s*[^{]*\b(?:RCTViewManager|ViewManager)\b")
+
+
+def scan_native_views(nf: NativeFile, out: list) -> None:
+    """Android ViewManager / SimpleViewManager (`getName()`, `@ReactProp`), iOS
+    `RCT_EXPORT_VIEW_PROPERTY`, Expo `View(...) { Prop(...) }` -> react-native-view receivers.
+    The component itself is method=None; each prop is `#<prop>`."""
+    t = nf.t
+    if nf.lang in ("kotlin", "java"):
+        for m in VIEW_MANAGER.finditer(t.code):
+            cls = m.group(1)
+            end = t.match(m.end() - 1)
+            body = t.src[m.start():end]
+            ns = None
+            gm = GET_NAME.search(body)
+            if gm:
+                ns = gm.group(2) if gm.group(2) is not None else _str_value(nf, gm.group(3), _GLOBAL_CONSTS)
+            if not ns:
+                ns = nf.consts.get("NAME") or re.sub(r"(?:Manager|ViewManager)$", "", cls)
+            if not ns:
+                continue
+            out.append(Receiver("react-native-view", ns, None, nf, m.start(), fn="getName", cls=cls,
+                                conf="exact", via="ViewManager.getName"))
+            for pm in REACT_PROP.finditer(t.src, m.start(), end):
+                setter = pm.group(2) or pm.group(3)
+                out.append(Receiver("react-native-view", ns, pm.group(1), nf, pm.start(), fn=setter, cls=cls,
+                                    conf="exact", via="@ReactProp"))
+    elif nf.lang == "objc":
+        for m in RCT_VIEW_MANAGER.finditer(t.code):
+            c = nf.class_at(m.start())
+            cls = c[0] if c else None
+            ns = m.group(1) or (re.sub(r"(?:Manager|ViewManager)$", "", cls) if cls else None)
+            if not ns:
+                continue
+            lo, hi = (c[1], c[2]) if c else (0, len(t.code))
+            if not RCT_VIEW_PROP.search(t.code, lo, hi):
+                continue
+            view_fn = "view" if re.search(r"[-+]\s*\([^)]*\)\s*view\b", t.code[lo:hi]) else None
+            out.append(Receiver("react-native-view", ns, None, nf, m.start(), fn=view_fn, cls=cls, conf="exact",
+                                via="RCTViewManager"))
+            for pm in RCT_VIEW_PROP.finditer(t.code, lo, hi):
+                out.append(Receiver("react-native-view", ns, pm.group(1), nf, pm.start(), fn=view_fn, cls=cls,
+                                    conf="exact", via="RCT_EXPORT_VIEW_PROPERTY"))
+    elif nf.lang == "swift":
+        for m in SWIFT_VIEW_CLASS.finditer(t.code):
+            cls = m.group(2)
+            ns = m.group(1) or re.sub(r"(?:Manager|ViewManager)$", "", cls)
+            end = t.match(m.end() - 1)
+            out.append(Receiver("react-native-view", ns, None, nf, m.start(), cls=cls, conf="exact",
+                                via="RCTViewManager"))
+            for pm in RCT_VIEW_PROP.finditer(t.code, m.start(), end):
+                out.append(Receiver("react-native-view", ns, pm.group(1), nf, pm.start(), cls=cls,
+                                    conf="exact", via="RCT_EXPORT_VIEW_PROPERTY"))
+    if nf.lang in ("kotlin", "swift") and "ModuleDefinition" in t.code:
+        for m in re.finditer(r"\bdefinition\s*\(\s*\)", t.code):
+            end = t.match(m.end())
+            body_lo = t.code.find("{", m.end())
+            nm = EXPO_NAME.search(t.src, m.end(), end)
+            c = nf.class_at(m.start())
+            if body_lo < 0:
+                continue
+            for vm in EXPO_VIEW.finditer(t.src, body_lo, end):
+                view_name = vm.group(1).split(".")[-1]
+                ns = view_name
+                out.append(Receiver("react-native-view", ns, None, nf, vm.start(), fn="definition",
+                                    cls=c[0] if c else None, conf="exact", via="Expo View", api="expo-modules"))
+                vlo = t.code.find("{", vm.end())
+                vhi = t.match(vlo) if vlo >= 0 else end
+                for pm in EXPO_PROP.finditer(t.src, vm.end(), vhi if vhi > vm.end() else end):
+                    out.append(Receiver("react-native-view", ns, pm.group(1), nf, pm.start(), fn="definition",
+                                        cls=c[0] if c else None, conf="exact", via="Expo Prop", api="expo-modules"))
+
 # ------------------------------------------------------------------ Pigeon: native side
 SWIFT_EXT = re.compile(r"\bextension\s+(\w+)\s*:\s*([^{]*)\{")
 SUPER_NAME = re.compile(r"(?<![\w.])(?:\w+\.)*([A-Z]\w*)(\s*\()?")
@@ -1008,7 +1311,7 @@ def scan_pigeon_hosts(nfs: list, apis: dict, out: list) -> None:
     """@HostApi implementations: a Kotlin / Swift / Java class (or Swift extension) that implements the generated
     interface / protocol `Api`; each API method is looked up in the class, then in its superclasses (an
     `ApiImplBase` holding the shared methods)."""
-    host = {k: v for k, v in apis.items() if v["kind"] == "host"}
+    host = {k: v for k, v in apis.items() if v["kind"] in ("host", "event")}
     if not host:
         return
     decls = defaultdict(list)            # class name -> [(nf, start, end)]
@@ -2182,7 +2485,7 @@ def _apply(project, builder, scanned, sends_only, mark, BIG, Cond, _plat_atom) -
         for k, v in _enum_consts(rel, src).items():
             other_consts.setdefault(k, v)
         if not (TRIGGER.search(src) or (pigeon_rx and pigeon_rx.search(src))):
-            if rel.endswith((".kt", ".java")):
+            if rel.endswith((".kt", ".java", ".swift", ".m", ".mm")):
                 jvm_other.append((rel, root / rel))   # may call an event helper of a scanned file
             # not scanned, but its class constants name modules elsewhere (`getName() = FooImpl.NAME`): qualified only
             if "String" in src and (cm := CLASS_RE.search(src)):
@@ -2217,10 +2520,13 @@ def _apply(project, builder, scanned, sends_only, mark, BIG, Cond, _plat_atom) -
     cdv = cordova_services(root) if any(re.search(r"CordovaPlugin|CDVPlugin", nf.t.code) for nf in nfs) else {}
     for nf in nfs:
         scan_cordova(nf, recs, cdv)
+        scan_cordova_keep_callback(nf, recs, cdv)
         scan_capacitor(nf, recs, objc_plugins)
         scan_react_native(nf, recs, spec_names, extern)
+        scan_native_views(nf, recs)
         scan_expo(nf, recs)
         scan_flutter(nf, recs, handler_classes, pending)
+        scan_flutter_message(nf, recs)
     # CAP_PLUGIN / RCT_EXTERN_MODULE registrations whose Swift class was not found: ObjC stubs at the macro
     swift_cls = {}
     for nf in nfs:
@@ -2284,6 +2590,7 @@ def _apply(project, builder, scanned, sends_only, mark, BIG, Cond, _plat_atom) -
     n_recv, n_stub, marked = 0, 0, set()
     stats = defaultdict(lambda: defaultdict(int))
     seen = set()
+    keep_svcs = set()
     for r in recs:
         nf = r.file
         if r.lookup:                         # resolved to a language plugin node directly
@@ -2300,6 +2607,12 @@ def _apply(project, builder, scanned, sends_only, mark, BIG, Cond, _plat_atom) -
         if key in seen:
             continue
         seen.add(key)
+        if r.protocol == "cordova-event":
+            protocol_send(builder, r.protocol, r.namespace, r.method, hid, nf.rel, line, r.conf,
+                          via=r.via, platform=plat, direction="to_app")
+            keep_svcs.add(r.namespace)
+            stats[r.protocol]["native_sends"] += 1
+            continue
         protocol_receive(builder, r.protocol, r.namespace, r.method, hid, nf.rel, line, r.conf, platform=plat, via=r.via,
                          api=r.api)
         if r.api:
@@ -2310,6 +2623,18 @@ def _apply(project, builder, scanned, sends_only, mark, BIG, Cond, _plat_atom) -
             marked.add(nf.rel)
             mark(builder, nf.rel, 1, BIG, Cond("tree", _plat_atom(plat), why), line=1)
             builder.platform_marks[-1]["bridge"] = True
+    if keep_svcs:
+        for e in list(builder.edges.values()):
+            if e.kind not in ("SENDS_TO", "TEST_CALLS"):
+                continue
+            proto = e.attrs.get("protocol") or (e.dst.split(":", 2)[1] if e.dst.startswith("endpoint:") else None)
+            if proto != "cordova":
+                continue
+            ns = e.dst.split(":", 2)[2].split("#")[0] if e.dst.startswith("endpoint:cordova:") else None
+            if ns not in keep_svcs:
+                continue
+            protocol_receive(builder, "cordova-event", ns, None, e.src, e.file, e.line, e.confidence or "resolved",
+                             via="cordova.exec keepCallback")
     for e in sends:
         stats[e.attrs.get("protocol") or e.dst.split(":", 2)[1]]["sends" if e.kind == "SENDS_TO" else "test_sends"] += 1
     if pigeon_sends:
@@ -2329,13 +2654,13 @@ _DECL_RX = {
     "java": re.compile(r"(?:(?:public|private|protected|static|final|synchronized|native|abstract)\s+)+[\w<>\[\],.?]+\s+(\w+)\s*"
                        r"\([^;{)]*\)\s*(?:throws\s+[\w., ]+)?\{"),
     "objc": re.compile(r"^\s*[-+]\s*\([^)]*\)\s*(\w+)[^{;]*\{", re.M),
-    "swift": re.compile(r"\bfunc\s+(\w+)\s*(?:<[^>]*>)?\s*\([^{]*\{"),
+    "swift": re.compile(r"\bfunc\s+(\w+)\s*(?:<[^>]*>)?\s*\([\s\S]*?\)\s*(?:async\s+)?(?:throws\s+)?(?:->\s*[^{]+)?\{"),
     "kotlin": re.compile(r"\bfun\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?(\w+)\s*\([^{=]*\{"),
 }
 
 
 def _enclosing_decl(nf: NativeFile, pos: int) -> tuple[str, int, int] | None:
-    """Enclosing Java / ObjC method (name, start, end) for receivers in files without a language plugin."""
+    """Enclosing Java / ObjC / Swift / Kotlin method (name, start, end) when the language plugin missed it."""
     t = nf.t
     rx = _DECL_RX[nf.lang]
     best = None
@@ -2357,7 +2682,26 @@ def _handler(builder, by_file, r: Receiver, nf: NativeFile, line: int) -> str | 
         hit = [n for n in cands if n.line <= line <= (n.end_line or n.line)]
         if hit:
             return min(hit, key=lambda n: (n.end_line or n.line) - n.line).id
-    # no language plugin node (Java, ObjC, or the Kotlin / Swift plugin did not run): a stub method node
+    # Prefer a language-plugin node by its stable id (Java / ObjC / Swift / Kotlin) when line matching missed it.
+    c = nf.class_at(r.pos)
+    cls = r.cls or (c[0] if c else None)
+    fn_guess = r.fn
+    if not fn_guess:
+        d = _enclosing_decl(nf, r.pos)
+        fn_guess = d[0] if d else None
+    if fn_guess:
+        if nf.lang == "objc":
+            key = f"objc:{cls}.{fn_guess}" if cls else None
+        elif nf.lang == "swift":
+            key = f"{cls}.{fn_guess}" if cls else None
+        else:
+            key = ".".join(x for x in (nf.package, cls, fn_guess) if x) or None
+        if key:
+            nid = f"method:{key}"
+            n = builder.nodes.get(nid)
+            if n is not None and not n.attrs.get("bridge_stub"):
+                return nid
+    # no language plugin node (or the Kotlin / Swift / Java / ObjC plugin did not index this method): a stub
     fn, lo, hi = r.fn, r.pos, r.pos
     d = _enclosing_decl(nf, r.pos)
     if d and (not r.fn or d[0] == r.fn or nf.lang == "java"):
@@ -2492,7 +2836,8 @@ def finalize(project, builder, st: dict, targets: list[str] | None) -> dict:
         if to_app:
             a["direction"] = "to_app"
             a["platforms_sending"] = sorted({e.attrs.get("platform") for e in send[nid]} - {None})
-        elif a["protocol"] in ("pigeon", "flutter", "flutter-event", "capacitor", "react-native", "cordova"):
+        elif a["protocol"] in ("pigeon", "flutter", "flutter-event", "flutter-message", "capacitor",
+                               "react-native", "react-native-view", "cordova"):
             a["direction"] = "to_native"
         a.pop("checks", None)
         ck = []
@@ -2522,6 +2867,8 @@ def finalize(project, builder, st: dict, targets: list[str] | None) -> dict:
             # emits events at all (Capacitor: the same plugin's native code is here); else a library's event
             if a["protocol"] == "capacitor-event":
                 here = a["namespace"] in ev_sent.get(a["protocol"], ()) or ns_plat.get(("capacitor", a["namespace"]))
+            elif a["protocol"] == "cordova-event":
+                here = a["namespace"] in ev_sent.get(a["protocol"], ()) or ns_plat.get(("cordova", a["namespace"]))
             else:
                 # NativeEventEmitter(Module) of a module implemented here; DeviceEventEmitter: where the repo's native
                 # code emits events at all
@@ -2556,7 +2903,7 @@ def finalize(project, builder, st: dict, targets: list[str] | None) -> dict:
                 if declared:
                     expected = [p for p in expected if p in declared]
             # Flutter: only the platform folders of the sending app's package (an iOS-only sample has no android/)
-            if a["protocol"] in ("flutter", "flutter-event", "pigeon") and send[nid]:
+            if a["protocol"] in ("flutter", "flutter-event", "flutter-message", "pigeon") and send[nid]:
                 folders = [_flutter_folders(root, e.file, pj_cache) for e in send[nid]]
                 if all(f is not None for f in folders):
                     have = set().union(*folders)

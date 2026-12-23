@@ -225,6 +225,7 @@ def _file_languages(root: Path, langs: dict, fw: dict) -> None:
     from ..plugins.java.plugin import JavaPlugin
     from ..plugins.kotlin.plugin import KotlinPlugin
     from ..plugins.swift.plugin import SwiftPlugin
+    from ..plugins.objc.plugin import ObjcPlugin
 
     project = Project(root=root, name=root.name)
     try:
@@ -278,7 +279,7 @@ def _file_languages(root: Path, langs: dict, fw: dict) -> None:
             langs.setdefault("swift", []).append("*.swift")
     from ..plugins.go.plugin import GoPlugin
     for lang, plug, token in (("kotlin", KotlinPlugin(), "*.kt"), ("java", JavaPlugin(), "*.java"),
-                              ("go", GoPlugin(), "*.go")):
+                              ("objc", ObjcPlugin(), "*.m"), ("go", GoPlugin(), "*.go")):
         if lang in langs:
             continue
         if plug.detect(project):

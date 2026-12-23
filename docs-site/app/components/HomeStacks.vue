@@ -67,6 +67,13 @@ const stacks = [
     ]
   },
   {
+    title: 'Objective-C',
+    detail: 'iOS / macOS .m / .mm',
+    icons: [
+      { name: 'i-simple-icons-apple', label: 'Objective-C' }
+    ]
+  },
+  {
     title: 'Go',
     detail: 'net/http, Gin, Echo, Chi',
     icons: [
