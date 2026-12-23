@@ -765,6 +765,7 @@ class SwiftPlugin(LanguagePlugin):
         self._multi_file: set[str] = set()   # nodes shared by same-name declarations in several files or of mixed access
         self._srcs: dict[str, bytes] = {}    # file -> source, for generic parameter lists (#109)
         self._pargs: dict[tuple, list] = {}  # (type fqn, property) -> generic arguments of its declared type (#109)
+        self._pinits: dict[tuple, str] = {}  # (type fqn, property) -> initializer text when the type is inferred (#109)
         self.rets: dict[str, str] = {}   # function / method node id -> declared return type name ('' when overloads differ)
         self.http: list[dict] = []
         self.navs: list[tuple] = []          # (owner, view type name, how, file, line)
@@ -828,6 +829,7 @@ class SwiftPlugin(LanguagePlugin):
         self._http_helpers(sfiles)
         self._urlrouting(sfiles)
         self._fluent_models(sfiles)
+        self._infer_prop_inits()
         for sf in sfiles:            # pass 2: references and framework facts
             self.cur = sf
             fid = self.b.add_node("file", f"swift:{sf.rel}", name=sf.rel, file=sf.rel, line=1, lang="swift",
@@ -1223,6 +1225,10 @@ class SwiftPlugin(LanguagePlugin):
             if tn is None:
                 m = re.search(r"=\s*([A-Z]\w*)\s*(?:<[^=]*?>)?\s*[.(]", self.t(x))   # Gate() / Gate<Image>()
                 tn = m.group(1) if m else None
+            if nm and tn is None:
+                im = re.search(r"=\s*(.+)$", self.t(x), re.S)   # `var shop = makeShop()` (#109)
+                if im:
+                    self._pinits[(d.fqn, nm)] = im.group(1).strip()
             if nm and tn:
                 d.types[nm] = tn
                 g = GENERIC_USE.search(self.t(x))
@@ -1232,6 +1238,25 @@ class SwiftPlugin(LanguagePlugin):
                 if coll:
                     d.types[nm] = coll[0]
                     self._pargs[(d.fqn, nm)] = [coll[1]]
+
+    def _infer_prop_inits(self):
+        """A stored property with no annotation takes the type of its initializer (`var shop = makeShop()`) (#109)."""
+        pending = dict(self._pinits)
+        for _ in range(4):
+            changed = False
+            for (fq, nm), init in list(pending.items()):
+                cls = self.types.get(fq)
+                if cls is None or nm in cls.types:
+                    pending.pop((fq, nm), None)
+                    continue
+                expr = re.sub(r"^(?:try\s*[?!]?\s+)?(?:await\s+)?", "", init).rstrip(";").strip()
+                kind, tn = self._recv_type(expr, None, cls)
+                if kind == "type" and tn:
+                    cls.types[nm] = tn.split(".")[-1]
+                    pending.pop((fq, nm), None)
+                    changed = True
+            if not changed:
+                break
 
     def _field(self, cls: Decl, nm: str, sf: SFile, c, attrs: list):
         """A stored instance property (`var count = 0`, `@State private var value`, `@Published var items`) is a
@@ -3147,7 +3172,8 @@ class SwiftPlugin(LanguagePlugin):
         above the call (`let g = SlotGate<String>()`, `let p = Path()`, `var inside = false`, `let n: Int = ...`,
         `var puzzle = Puzzle(archivableCubes: puzzle)` over the parameter); None when that declaration's type is not
         readable or there is none."""
-        sf, line = getattr(self, "_at", (None, 0))
+        at = getattr(self, "_at", None)
+        sf, line = at if at else (None, 0)
         if decl is None or sf is None or decl.kind == "class" or sf.rel != decl.file:
             return None
         cache = self.__dict__.setdefault("_loc_cache", {})
@@ -3233,7 +3259,8 @@ class SwiftPlugin(LanguagePlugin):
 
     def _coll_closure_elem(self, decl: Decl | None, ident: str) -> str | None:
         """`$0` / a named parameter of `xs.map { ... }` / `flatMap` / `compactMap` is the collection's element (#232)."""
-        sf, line = getattr(self, "_at", (None, 0))
+        at = getattr(self, "_at", None)
+        sf, line = at if at else (None, 0)
         if decl is None or sf is None or decl.kind == "class" or sf.rel != decl.file:
             return None
         guard = self.__dict__.setdefault("_clos_guard", 0)

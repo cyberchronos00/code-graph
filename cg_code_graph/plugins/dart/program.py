@@ -883,6 +883,8 @@ class DartProgram:
                 return [(c.methods[n], EXACT, None)]
             for s in self.mro(c):
                 if n in s.methods and s.methods[n].raw.get("static"):
+                    if s is not c:
+                        self.last_recv = c     # `Sub.make()` landing on `Base.make` (#109)
                     return [(s.methods[n], RESOLVED, None)]
             return []
         if tt and tt[0] == "inst" and tt[1] is not None:
