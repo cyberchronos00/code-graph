@@ -148,6 +148,10 @@ cg external --check --json --db graph.db
 
 `cg impact table:<name>` lists table-level callers first, then column-only callers grouped by column (`--json` adds `table_callers` and `column_callers`). `--exclude-pk` / `--no-pk` omits callers that only read the primary key (`$model->id`).
 
+## Attack surface
+
+`cg surface` / MCP `attack_surface` reads the same external nodes. `--outbound` lists every system with address source, credential source, TLS, transport and protocol, plus the entry points that reach it. Findings reuse the security facts above: a literal password, RADIUS secret or SNMP community is `hardcoded` (kind and `file:line` only); `ldap://` without StartTLS, plain SMTP / FTP, SNMP v1 / v2c and unauthenticated industrial protocols are `plaintext`; `tls_verify` false and SSH `host_key_check` off are `tls-off`; an unescaped LDAP filter, a JNDI lookup or a DNS name taken from request input is `ssrf`. See [Attack surface](surface.md).
+
 Each system lists its tables, the functions that use it, CONFIGURED_BY / CREDENTIAL_FROM, and
 TLS. MCP: `external_systems(pattern?, protocol?, source?, tls_off?, host?, transport?)`. `reaches` and `impact` on
 `external:…`, `table:…` and `column:orders.total` walk CONNECTS_TO, USES_CONNECTION,

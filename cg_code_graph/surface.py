@@ -6,16 +6,22 @@ Two surfaces and a set of findings, all read from the graph (no source scan):
              Socket.IO / SSE, gRPC / GraphQL / tRPC / JSON-RPC handlers, message consumers, raw TCP / UDP listeners with
              their bind exposure, Unix sockets and the IPC handlers cg models (Electron / Tauri / Android), each with its
              guard / auth state and whether it reaches a write (`cg routes --writes`)
-  outbound   every `external:` system with its address source, credential source and TLS state (`cg external`)
+  outbound   every `external:` system with its address source, credential source, TLS state, transport and protocol
+             (`cg external`; #40-#46)
 
-  findings   hardcoded         a literal credential (external node / edge, DSN with a password, config literal)
-             plaintext         an external system reached without TLS (non-loopback host)
+  findings   hardcoded         a literal credential (external node / edge, DSN with a password, config literal;
+                               DB, SMTP, LDAP bind, SSH, FTP, RADIUS secrets, SNMP communities, cloud keys)
+             plaintext         an external system reached without TLS (non-loopback host), SNMP v1 / v2c, and
+                               unauthenticated industrial protocols
              unverified        a webhook route that reads a provider header and never verifies it
              unguarded         an inbound route / handler with no guard (`cg routes --unguarded`; `strict`: route guards only)
              exposed-listener  a TCP / UDP listener bound to all interfaces
-             tls-off           certificate or SSH host key verification switched off (index-time facts, #47 part 2a)
+             tls-off           certificate or SSH host key verification switched off (index-time facts, plus
+                               `tls_verify` / `host_key_check` recorded on external systems from #43-#45)
              ipc-exposed       postMessage to '*', world-writable Unix socket, wildcard externally_connectable,
                                external extension listener without a sender check, risky Electron webPreferences
+             ssrf              outbound URL / DNS from request input, plus unescaped LDAP filters and JNDI lookups
+                               built from request input (#45 / #46)
              (plaintext also covers gRPC channels and ports created without TLS)
 
 One finding shape: {finding, severity, confidence, protocol, node, file, line, entry_points, detail, fingerprint}. The
@@ -45,11 +51,12 @@ ENTRY_CAP = 5
 # finding -> rule metadata; `direction` says which surface it belongs to (--inbound / --outbound)
 FINDINGS: dict[str, dict] = {
     "hardcoded": {"severity": "high", "direction": "outbound", "title": "Hardcoded credential",
-                  "help": "A password, key or token is a literal in code or configuration. Read it from the environment "
-                          "or a secret store and rotate the exposed value."},
+                  "help": "A password, key, token, RADIUS secret or SNMP community is a literal in code or "
+                          "configuration. Read it from the environment or a secret store and rotate the exposed value."},
     "plaintext": {"severity": "medium", "direction": "outbound", "title": "Plaintext protocol",
-                  "help": "An external system is reached without TLS. Use the TLS variant of the protocol "
-                          "(https, rediss, amqps, ldaps, ...)."},
+                  "help": "An external system is reached without TLS, or uses SNMP v1 / v2c or an unauthenticated "
+                          "industrial protocol. Use the TLS variant (https, rediss, amqps, ldaps, smtps, ...) and "
+                          "authenticated SNMPv3 / industrial sessions."},
     "unverified": {"severity": "high", "direction": "inbound", "title": "Webhook without signature verification",
                    "help": "The webhook handler reads a provider header or payload but never verifies the signature "
                            "or shared secret, so anyone can post events to it."},
@@ -61,15 +68,17 @@ FINDINGS: dict[str, dict] = {
                                  "unless it is meant to be reachable from the network."},
     "tls-off": {"severity": "high", "direction": "outbound", "title": "TLS or SSH host verification disabled",
                 "help": "Certificate or SSH host key verification is switched off, so a network attacker can impersonate "
-                        "the peer. Keep verification on and trust a private CA or pin the host key instead."},
+                        "the peer. Keep verification on and trust a private CA or pin the host key instead. Covers "
+                        "HTTP / mail / LDAP clients (`tls_verify` false) and SSH `host_key_check` off."},
     "ipc-exposed": {"severity": "medium", "direction": "inbound", "title": "IPC endpoint open to untrusted callers",
                     "help": "A local IPC surface accepts messages from callers it should not trust: a postMessage with "
                             "target origin '*', a world-writable Unix socket, an extension open to any web page or "
                             "extension, or an Electron window with Node integration or isolation switched off."},
     "ssrf": {"severity": "high", "direction": "outbound", "title": "Outbound request to a host chosen by request input",
              "help": "The host or the whole URL of an outbound HTTP call (or a DNS lookup) comes from request input, so a "
-                     "caller can aim the server at internal addresses. Compare the host with a fixed allow-list before "
-                     "the call; path- and query-only input on a fixed host is recorded but not reported."},
+                     "caller can aim the server at internal addresses. Unescaped LDAP filters and JNDI lookups built "
+                     "from request input are reported the same way. Compare the host with a fixed allow-list, or escape "
+                     "the filter, before the call; path- and query-only input on a fixed host is recorded but not reported."},
 }
 _PRODUCERS: dict[str, list[callable]] = {}
 LOOPBACK = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal", ""}
@@ -252,6 +261,41 @@ def _cred_loc(ctx: Ctx, nid: str, a: dict) -> tuple[str | None, int | None]:
     return (ctx.full_file(repo, loc[0]), loc[1]) if loc else (None, None)
 
 
+def _edge_attrs(e: dict) -> dict:
+    return json.loads(e["attrs"] or "{}")
+
+
+def _jndi_system(ctx: Ctx, nid: str) -> bool:
+    """`jndi_from_input` is also set on ordinary LDAP `.search(` calls; keep the finding for JNDI clients only."""
+    for e in ctx.conn_edges(nid):
+        via = str(_edge_attrs(e).get("via") or "").lower()
+        if "jndi" in via or "initialdircontext" in via:
+            return True
+    return False
+
+
+def _system_site(ctx: Ctx, nid: str, a: dict, *, flag: str | None = None, op: str | None = None
+                 ) -> tuple[str | None, int | None, str | None]:
+    """file, line, caller id for an external system. Prefer a CONNECTS_TO edge that carries `flag` or `op`."""
+    edges = [e for e in ctx.conn_edges(nid) if e.get("file")]
+    ranked = edges
+    if flag:
+        hit = [e for e in edges if _edge_attrs(e).get(flag)]
+        ranked = hit or ranked
+    if op:
+        hit = [e for e in ranked if _edge_attrs(e).get("op") == op]
+        ranked = hit or ranked
+    if ranked:
+        e = ranked[0]
+        return e["file"], e["line"], e["src"]
+    loc = _split_loc(a.get("address_at")) or _split_loc(a.get("credential_at"))
+    repo = ctx.repo_of(a, None)
+    if loc:
+        return ctx.full_file(repo, loc[0]), loc[1], None
+    file, line = ctx.node_loc(nid)
+    return file, line, None
+
+
 @producer("hardcoded")
 def _hardcoded(ctx: Ctx, strict: bool = False) -> list[dict]:
     out = []
@@ -266,7 +310,10 @@ def _hardcoded(ctx: Ctx, strict: bool = False) -> list[dict]:
             file, line = _cred_loc(ctx, nid, a)
             if file is None:
                 file, line = ctx.node_loc(nid)
-            kind = "key" if proto == "saas" else _kind_of_key(str(a.get("credential_at") or "")) if str(a.get("credential_at") or "").startswith(("config:", "const")) else "password"
+            kind = ("community" if proto == "snmp" else "secret" if proto == "radius" else
+                    "key" if proto == "saas" else
+                    _kind_of_key(str(a.get("credential_at") or "")) if str(a.get("credential_at") or "").startswith(("config:", "const"))
+                    else "password")
             eps = ctx.callers_of(nid, (file, line) if file else None)
             out.append(make_finding(ctx, "hardcoded", protocol=proto, node=nid, file=file, line=line,
                                     confidence=a.get("confidence"), repo=repo, attrs=a, see=see, entry_ids=eps,
@@ -344,7 +391,11 @@ def _plaintext(ctx: Ctx, strict: bool = False) -> list[dict]:
         a, nid = s["attrs"], s["id"]
         proto, host, port = a.get("protocol"), _host_of(a), a.get("port")
         tls, why, conf = a.get("tls"), None, a.get("confidence")
-        if tls is False:
+        if a.get("snmp_v1_v2c") or (proto == "snmp" and a.get("snmp_version") in ("v1", "v2c")):
+            why = f"SNMP {a.get('snmp_version') or 'v1/v2c'} has no transport protection"
+        elif a.get("unauthenticated_industrial"):
+            why = f"unauthenticated {proto} industrial protocol"
+        elif tls is False:
             why = f"{a.get('scheme') or proto} without TLS"
         elif tls is None and proto in INHERENT_PLAINTEXT:
             why, conf = f"{proto} has no transport protection", "heuristic"
@@ -352,6 +403,8 @@ def _plaintext(ctx: Ctx, strict: bool = False) -> list[dict]:
             why, conf = "MQTT on the plaintext port 1883", "heuristic"
         elif tls is None and proto == "smtp" and port == 25:
             why, conf = "SMTP on port 25 (no TLS)", "heuristic"
+        elif a.get("tls_mode") == "none" and proto in ("smtp", "imap", "pop3", "ldap"):
+            why = f"{a.get('scheme') or proto} without TLS"
         if not why or host is None or is_loopback(host):
             continue
         loc = _split_loc(a.get("address_at"))
@@ -566,11 +619,33 @@ def _transport_facts(ctx: Ctx) -> list[tuple[dict, dict]]:
     return ctx.cached("transport_facts", load)
 
 
+def _fact_entry_ids(ctx: Ctx, row: dict, sysid: str | None = None) -> list[str]:
+    """Callers of the linked system, the fact's node, then CONTAINS parents when a nested callback is off the call graph."""
+    ids: list[str] = []
+    if sysid:
+        ids.extend(ctx.callers_of(sysid))
+    ids.append(row["id"])
+    if ctx.entry_points(ids)[0]:
+        return ids
+    cur = row["id"]
+    for _ in range(6):
+        parents = [r["src"] for r in ctx.st.q("SELECT src FROM edges WHERE dst=? AND kind='CONTAINS'", (cur,))]
+        if not parents:
+            break
+        cur = parents[0]
+        if cur not in ids:
+            ids.append(cur)
+        if ctx.entry_points(ids)[0]:
+            break
+    return ids
+
+
 def _fact_finding(ctx: Ctx, finding: str, row: dict, fact: dict, protocol: str | None, see: str | None = None,
                   entry_ids=None, entry_points=None, variant: str | None = None) -> dict:
     return make_finding(ctx, finding, protocol=protocol, node=row["id"], file=row["file"], line=fact["line"],
                         confidence=fact["confidence"], repo=ctx.repo_of(row["attrs"], row["file"]), attrs=row["attrs"],
-                        see=see or f"cg node '{row['id']}'", entry_ids=[row["id"]] if entry_ids is None else entry_ids,
+                        see=see or f"cg node '{row['id']}'",
+                        entry_ids=_fact_entry_ids(ctx, row, fact.get("system")) if entry_ids is None else entry_ids,
                         entry_points=entry_points, detail=fact["detail"], variant=variant or fact["kind"])
 
 
@@ -592,6 +667,51 @@ def _tls_off(ctx: Ctx, strict: bool = False) -> list[dict]:
         see = (f"cg external '{sysid}'" if sysid and sysid.startswith("external:") else
                "cg api-calls" if sysid else None)
         out.append(_fact_finding(ctx, "tls-off", row, f, proto, see=see))
+    return _dedupe(out)
+
+
+@producer("tls-off")
+def _tls_off_external(ctx: Ctx, strict: bool = False) -> list[dict]:
+    """External-system facts from #43-#45: `tls_verify` false (LDAP / mail / HTTP) and SSH `host_key_check` off.
+
+    Plaintext systems (`tls` false) are left to `plaintext` unless the scanner also recorded a dangerous builder
+    (`builder_dangerous`) or the protocol is a TLS variant (`ldaps`, `smtps`, ...). HTTP `verify=False` and SSH
+    host-key flags the regex scanner already reported in the same file stay with that producer, so the finding
+    keeps the constructor / flag line rather than a later call site."""
+    tls_protos = {"ldaps", "https", "ftps", "smtps", "imaps", "pop3s", "mqtts", "rediss", "amqps"}
+    httpish = {None, "http", "https", "tls"}
+    tls_files = {row["file"] for row, f in _transport_facts(ctx)
+                 if f["kind"] == "tls-verify-off" and row.get("file")}
+    ssh_files = {row["file"] for row, f in _transport_facts(ctx)
+                 if f["kind"] == "ssh-hostkey-off" and row.get("file")}
+    out = []
+    for s in ctx.externals:
+        a, nid = s["attrs"], s["id"]
+        proto, host = a.get("protocol"), _host_of(a)
+        if host and is_loopback(host):
+            continue
+        verify_off = a.get("tls_verify") is False and (
+            a.get("tls") is not False or a.get("builder_dangerous") or proto in tls_protos
+            or a.get("scheme") in tls_protos)
+        hostkey_off = a.get("host_key_check") == "off"
+        if not verify_off and not hostkey_off:
+            continue
+        flag = "tls_verify" if verify_off else None
+        file, line, caller = _system_site(ctx, nid, a, flag=flag)
+        if verify_off and proto in httpish and file in tls_files:
+            continue
+        if hostkey_off and not verify_off and file in ssh_files:
+            continue
+        repo = ctx.repo_of(None, file) or ctx.repo_of(a, None)
+        if verify_off:
+            detail = f"certificate verification is switched off for {a.get('target') or nid}"
+        else:
+            detail = f"SSH host key not checked for {a.get('target') or nid}"
+        out.append(make_finding(ctx, "tls-off", protocol=proto or ("ssh" if hostkey_off else "tls"),
+                                node=nid, file=file, line=line, confidence=a.get("confidence") or "heuristic",
+                                repo=repo, attrs=a, see=f"cg external '{nid}'",
+                                entry_ids=ctx.callers_of(nid) or ([caller] if caller else []),
+                                detail=detail, variant="external-tls-off" if verify_off else "external-hostkey-off"))
     return _dedupe(out)
 
 
@@ -657,6 +777,44 @@ def _ssrf(ctx: Ctx, strict: bool = False) -> list[dict]:
     return _dedupe(out)
 
 
+@producer("ssrf")
+def _ssrf_external(ctx: Ctx, strict: bool = False) -> list[dict]:
+    """Directory and DNS facts from #45 / #46: unescaped LDAP filters, JNDI lookups and DNS names from request input.
+
+    A DNS lookup already reported from an `ssrf` / `dns-input` transport fact in the same file is left to that producer."""
+    dns_files = {row["file"] for row, f, _u, _sys in _ssrf_facts(ctx) if f["kind"] == "dns-input" and row.get("file")}
+    out = []
+    for s in ctx.externals:
+        a, nid = s["attrs"], s["id"]
+        proto = a.get("protocol")
+        cases = []
+        if a.get("unescaped_filter") or a.get("filter_from_input"):
+            cases.append(("ldap-filter", "search",
+                          "LDAP filter built from request input without escaping", "high"))
+        if a.get("jndi_from_input") and _jndi_system(ctx, nid):
+            cases.append(("jndi", "search",
+                          "JNDI lookup built from request input", "high"))
+        if a.get("dns_from_input"):
+            cases.append(("dns-input", "query",
+                          "DNS lookup of request input", "medium"))
+        if not cases:
+            continue
+        repo = ctx.repo_of(a, None)
+        for variant, op, detail, severity in cases:
+            flag = {"ldap-filter": "unescaped_filter", "jndi": "jndi_from_input", "dns-input": "dns_from_input"}[variant]
+            file, line, caller = _system_site(ctx, nid, a, flag=flag, op=op)
+            if variant == "dns-input" and file and file in dns_files:
+                continue
+            fnd = make_finding(ctx, "ssrf", protocol=proto or ("dns" if variant == "dns-input" else "ldap"),
+                               node=nid, file=file, line=line, confidence=a.get("confidence") or "heuristic",
+                               repo=ctx.repo_of(None, file) or repo, attrs=a, see=f"cg external '{nid}'",
+                               entry_ids=ctx.callers_of(nid) or ([caller] if caller else []),
+                               detail=detail, variant=variant)
+            fnd["severity"] = severity
+            out.append(fnd)
+    return _dedupe(out)
+
+
 def world_writable(mode) -> bool:
     m = str(mode or "").strip().lower()
     if re.fullmatch(r"(?:0o)?[0-7]{3,4}", m):
@@ -710,7 +868,10 @@ def _outbound(ctx: Ctx) -> list[dict]:
         item = {"node": nid, "protocol": a.get("protocol"), "target": a.get("target"),
                 "address_source": a.get("address_source"), "address_at": _abs_loc(ctx, repo, a.get("address_at")),
                 "credential_source": a.get("credential_source"), "credential_at": _abs_loc(ctx, repo, a.get("credential_at")),
-                "auth": a.get("auth"), "tls": a.get("tls"), "confidence": a.get("confidence") or "exact",
+                "auth": a.get("auth"), "tls": a.get("tls"), "transport": a.get("transport"),
+                "tls_mode": a.get("tls_mode"), "tls_verify": a.get("tls_verify"),
+                "host_key_check": a.get("host_key_check"),
+                "confidence": a.get("confidence") or "exact",
                 "file": ctx.full_file(repo, loc[0]), "line": loc[1], "entry_points": eps, "entry_point_total": total}
         if a.get("credential_literal") or a.get("credential_in_url"):
             item["credential_source"] = "literal"
@@ -937,6 +1098,12 @@ def render_surface(res: dict, max_items: int = 200) -> str:
                 bits.append(f"auth {o['auth']}")
             if o.get("tls") is not None:
                 bits.append("tls" if o["tls"] else "plaintext")
+            if o.get("transport"):
+                bits.append(f"transport {o['transport']}")
+            if o.get("tls_verify") is False:
+                bits.append("tls verify off")
+            if o.get("host_key_check") == "off":
+                bits.append("host key off")
             L.append(f"  {o['node']}  [{o['confidence']}]" + (f"  [{o['repo']}]" if o.get("repo") else ""))
             L.append("      " + "; ".join(bits))
             L.append(f"      reached from {_eps_text(o)}")
