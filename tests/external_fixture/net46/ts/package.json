@@ -1,0 +1,14 @@
+{
+  "name": "net46-ts",
+  "private": true,
+  "dependencies": {
+    "net-snmp": "3.0.0",
+    "winston-syslog": "2.0.0",
+    "hot-shots": "10.0.0",
+    "@opentelemetry/exporter-trace-otlp-grpc": "0.50.0",
+    "node-opcua": "2.0.0",
+    "modbus-serial": "8.0.0",
+    "jssip": "3.10.0",
+    "@xmpp/client": "0.13.0"
+  }
+}

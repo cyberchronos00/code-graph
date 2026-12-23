@@ -1252,6 +1252,9 @@ def attach(builder, root: Path) -> dict:
     attach_mail(builder, root, node, cred, st)
     from .directory_systems import attach_directory
     attach_directory(builder, root, node, cred, st)
+    from .net_systems import attach_net, stamp_transport
+    attach_net(builder, root, node, cred, st)
+    stamp_transport(builder)
 
     # Brokers declared only in compose: a node with no CONNECTS_TO (#158). Skip a service a client fact
     # already turned into the same protocol + host / deployment name.
@@ -1571,14 +1574,17 @@ def _protocol_match(s: dict, protocol: str) -> bool:
 
 
 def external(st, pattern: str | None = None, protocol: str | None = None, source: str | None = None,
-             tls_off: bool = False, max_items: int = 200, host: str | None = None) -> dict:
+             tls_off: bool = False, max_items: int = 200, host: str | None = None,
+             transport: str | None = None) -> dict:
     import fnmatch
+    from .net_systems import infer_transport, transport_bucket
     rows = list(st.q("SELECT id, name, attrs FROM nodes WHERE kind='external'"))
     systems = []
     for r in rows:
         a = json.loads(r["attrs"] or "{}")
         systems.append({"id": r["id"], "protocol": a.get("protocol"), "target": a.get("target"), "attrs": a})
     out = []
+    want_tr = (transport or "").lower() or None
     for s in sorted(systems, key=lambda x: x["id"]):
         a = s["attrs"]
         if protocol and not _protocol_match(s, protocol):
@@ -1587,6 +1593,14 @@ def external(st, pattern: str | None = None, protocol: str | None = None, source
             continue
         if tls_off and a.get("tls") is not False:
             continue
+        tr = infer_transport(s.get("protocol"), a)
+        a.setdefault("transport", tr)
+        if want_tr:
+            if want_tr in ("udp", "tcp"):
+                if transport_bucket(tr) != want_tr:
+                    continue
+            elif tr != want_tr:
+                continue
         if host:
             h = host.lower()
             hay = " ".join(str(x) for x in (s["id"], a.get("host"), a.get("target"), a.get("resource")) if x).lower()
@@ -1617,19 +1631,29 @@ def external(st, pattern: str | None = None, protocol: str | None = None, source
                 entries[e["entry_kind"]] = entries.get(e["entry_kind"], 0) + e["entry_count"]
         conf = [(x["dst"], x["kind"]) for x in st.q("SELECT dst, kind FROM edges WHERE src=? AND kind IN ('CONFIGURED_BY','CREDENTIAL_FROM')", (s["id"],))]
         out.append({**s, "users": users, "tables": tables, "callers": len(callers), "entry_kinds": entries,
-                    "configured_by": sorted({k for k, v in conf if v == "CONFIGURED_BY"}),
-                    "credential_from": sorted({k for k, v in conf if v == "CREDENTIAL_FROM"})})
+                     "configured_by": sorted({k for k, v in conf if v == "CONFIGURED_BY"}),
+                     "credential_from": sorted({k for k, v in conf if v == "CREDENTIAL_FROM"}),
+                     "transport": tr})
     summ: dict = {}
+    split = {"tcp": 0, "udp": 0}
     for s in out:
         summ[s["protocol"]] = summ.get(s["protocol"], 0) + 1
+        split[transport_bucket(s.get("transport") or "tcp")] += 1
     return {"summary": dict(sorted(summ.items())), "systems": out[:max_items], "selected": len(out),
-            "filters": {"pattern": pattern, "protocol": protocol, "source": source, "tls_off": tls_off, "host": host}}
+            "transport": split,
+            "filters": {"pattern": pattern, "protocol": protocol, "source": source, "tls_off": tls_off,
+                        "host": host, "transport": transport}}
 
 
 def render_external(res: dict, max_items: int = 60) -> str:
     if not res["systems"]:
         return "no external systems found (see docs/external.md for what is recognised)"
-    L = [f"external systems: {res['selected']} (" + ", ".join(f"{k} {v}" for k, v in res["summary"].items()) + ")", ""]
+    L = [f"external systems: {res['selected']} (" + ", ".join(f"{k} {v}" for k, v in res["summary"].items()) + ")"]
+    split = res.get("transport") or {}
+    if split:
+        L.append("transport: " + ", ".join(f"{k} {v}" for k, v in (("tcp", split.get("tcp", 0)),
+                                                                  ("udp", split.get("udp", 0)))))
+    L.append("")
     for s in res["systems"][:max_items]:
         a = s["attrs"]
         bits = [f"address {a.get('address_source')}" + (f" @ {a['address_at']}" if a.get("address_at") else "")]
@@ -1641,6 +1665,8 @@ def render_external(res: dict, max_items: int = 60) -> str:
             bits.append(f"credentials {a['credential_source']}" + (f" @ {a['credential_at']}" if a.get("credential_at") else ""))
         elif a.get("auth"):
             bits.append(f"auth {a['auth']}")
+        if a.get("transport"):
+            bits.append(f"transport {a['transport']}")
         if a.get("tls") is not None:
             bits.append("tls" if a["tls"] else "plaintext")
         if a.get("tls_verify") is False:
@@ -1659,6 +1685,20 @@ def render_external(res: dict, max_items: int = 60) -> str:
             bits.append("jndi from input")
         if a.get("oidc_checks_disabled") or a.get("oidc_state") is False or a.get("oidc_nonce") is False:
             bits.append("oidc checks off")
+        if a.get("snmp_v1_v2c") or a.get("snmp_community_literal"):
+            bits.append("snmp v1/v2c")
+        if a.get("snmp_community_literal"):
+            bits.append("literal community")
+        if a.get("dns_from_input"):
+            bits.append("dns from input")
+        if a.get("syslog_udp_audit"):
+            bits.append("syslog udp audit")
+        if a.get("unauthenticated_industrial"):
+            bits.append("unauthenticated industrial")
+        if a.get("industrial_from_handler"):
+            bits.append("industrial from handler")
+        if a.get("metric_template"):
+            bits.append("metric template")
         if a.get("host_key_check"):
             bits.append(f"host key {a['host_key_check']}")
         if a.get("inventory_only"):

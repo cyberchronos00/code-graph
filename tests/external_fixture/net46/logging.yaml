@@ -1,0 +1,6 @@
+version: 1
+handlers:
+  syslog:
+    class: logging.handlers.SysLogHandler
+    address: [syslog.yaml.example, 514]
+    facility: local0
