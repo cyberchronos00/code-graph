@@ -1,0 +1,7 @@
+[package]
+name = "dir45"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ldap3 = "0.11"

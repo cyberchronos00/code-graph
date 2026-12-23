@@ -26,6 +26,7 @@ nodes (`http` → port 80, `https` → 443, or the explicit port) with CONNECTS_
 (`via` http). Template hosts and loopback addresses stay unattached; `cg external` reads those nodes
 (no query-time adapter). Remote access and file transfer (#43) add `external:ssh|sftp|scp|ftp|ftps|tftp|smb|telnet|rdp|vnc`.
 Email transports (#44) add SMTP / IMAP / POP3 (`tls_mode` implicit / starttls / none; `scheme` smtps / imaps / pop3s).
+Directory and authentication services (#45) add LDAP / LDAPS, Kerberos, RADIUS, OIDC and SAML.
 """
 from __future__ import annotations
 
@@ -1249,6 +1250,8 @@ def attach(builder, root: Path) -> dict:
     attach_remote(builder, root, node, cred, st)
     from .mail_systems import attach_mail
     attach_mail(builder, root, node, cred, st)
+    from .directory_systems import attach_directory
+    attach_directory(builder, root, node, cred, st)
 
     # Brokers declared only in compose: a node with no CONNECTS_TO (#158). Skip a service a client fact
     # already turned into the same protocol + host / deployment name.
@@ -1550,6 +1553,20 @@ def _protocol_match(s: dict, protocol: str) -> bool:
                 or (a.get("tls") is True and port == IMPLICIT_TLS_PORT.get(family)))
     if p in ("smtp", "imap", "pop3"):
         return proto == p or scheme in (p, p + "s") or proto == p + "s"
+    if p == "ldap":
+        return proto in ("ldap", "ldaps") or scheme in ("ldap", "ldaps")
+    if p == "ldaps":
+        if proto == "ldaps" or scheme == "ldaps":
+            return True
+        if proto != "ldap":
+            return False
+        mode = a.get("tls_mode")
+        port = a.get("port")
+        return mode == "implicit" or (a.get("tls") is True and port == 636)
+    if p == "directory":
+        return proto in ("ldap", "ldaps")
+    if p == "auth":
+        return proto in ("ldap", "ldaps", "kerberos", "radius", "oidc", "saml")
     return proto == p
 
 
@@ -1634,6 +1651,14 @@ def render_external(res: dict, max_items: int = 60) -> str:
             bits.append("builder_dangerous")
         if a.get("ignore_tls"):
             bits.append("ignoreTLS")
+        if a.get("anonymous_bind"):
+            bits.append("anonymous bind")
+        if a.get("unescaped_filter") or a.get("filter_from_input"):
+            bits.append("unescaped filter")
+        if a.get("jndi_from_input"):
+            bits.append("jndi from input")
+        if a.get("oidc_checks_disabled") or a.get("oidc_state") is False or a.get("oidc_nonce") is False:
+            bits.append("oidc checks off")
         if a.get("host_key_check"):
             bits.append(f"host key {a['host_key_check']}")
         if a.get("inventory_only"):
