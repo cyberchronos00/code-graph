@@ -1,0 +1,2 @@
+# CIFS mount used by the archive job
+//nas.example.net/docs /mnt/share cifs credentials=/etc/smb.cred 0 0

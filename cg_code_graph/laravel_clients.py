@@ -375,7 +375,7 @@ def attach_laravel_clients(builder, root, st) -> None:
         if driver in SKIP_DISK or not driver:
             continue
         if driver in ("sftp", "ftp", "ftps"):
-            proto = "ssh" if driver == "sftp" else "ftp"
+            proto = driver
             existing = _pick(builder, proto, _lit_in(_php_prop(inner, "host")) or (
                 val(_env_in(_php_prop(inner, "host")) or "") if _env_in(_php_prop(inner, "host")) else None))
             nid = existing.id if existing else resolve_host(

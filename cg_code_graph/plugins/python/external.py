@@ -329,6 +329,8 @@ def client_facts(prog, b, walk_body) -> list:
                 if top not in CLIENTS or last not in CLIENTS[top][1]:
                     continue
                 proto = CLIENTS[top][0]
+                if last == "FTP_TLS":
+                    proto = "ftps"
                 if top == "boto3":
                     if not (c.args and isinstance(c.args[0], ast.Constant) and c.args[0].value == "s3"):
                         continue
@@ -349,9 +351,9 @@ def client_facts(prog, b, walk_body) -> list:
                     pv = _value(prog, m, pos)
                     if pv and pv[0] == "lit" and "://" in pv[1] or last in ("from_url", "URLParameters", "create_engine", "create_async_engine") or top in ("pymongo", "motor", "asyncpg", "aio_pika", "sqlalchemy") and pv and pv[0] == "env":
                         url = pos
-                    elif proto in ("smtp", "ftp", "ldap", "elasticsearch", "memcached", "amqp", "ssh") or (top == "redis" and last != "from_url"):
+                    elif proto in ("smtp", "ftp", "ftps", "ldap", "elasticsearch", "memcached", "amqp", "ssh", "sftp") or (top == "redis" and last != "from_url"):
                         host = pos
-                port = _kwarg(c, ("port",)) or (c.args[1] if len(c.args) > 1 and proto in ("smtp", "ftp", "redis", "ssh") else None)
+                port = _kwarg(c, ("port",)) or (c.args[1] if len(c.args) > 1 and proto in ("smtp", "ftp", "ftps", "redis", "ssh", "sftp") else None)
                 f = {"var": f"{dn}()", "module": m.name, "protocol": proto, "src": src, "file": m.file, "line": c.lineno,
                      "client": top, "resource": None}
                 if url is not None:

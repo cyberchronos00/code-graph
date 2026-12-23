@@ -57,7 +57,7 @@ def test_laravel_facades_link_to_configured_externals(tmp_path):
     e, ct = _ext(st), _ct(st)
     redis = next(i for i in e if i.startswith("external:redis:"))
     smtp = next(i for i in e if i.startswith("external:smtp:"))
-    sftp = next(i for i in e if i.startswith("external:ssh:"))
+    sftp = next(i for i in e if i.startswith("external:sftp:"))
     remember = "method:App\\Services\\Infra::remember"
     named = "method:App\\Services\\Infra::namedCache"
     notify = "method:App\\Services\\Infra::notify"
@@ -68,7 +68,7 @@ def test_laravel_facades_link_to_configured_externals(tmp_path):
     assert (archive, sftp) in ct
     # config script still records the env read that created the redis system
     assert ("script:config/database.php", redis) in ct
-    r = cli("external", "--db", str(db), "--protocol", "ssh")
+    r = cli("external", "--db", str(db), "--protocol", "sftp")
     assert r.returncode == 0 and "files.example.net" in r.stdout
     r = cli("impact", redis, "--db", str(db))
     assert "Infra::remember" in r.stdout or "remember" in r.stdout
