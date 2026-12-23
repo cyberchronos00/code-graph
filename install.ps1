@@ -27,6 +27,32 @@ function Run([string]$exe, [string[]]$argv) {
     if ($LASTEXITCODE -ne 0) { throw "$exe exited with $LASTEXITCODE" }
 }
 function Have($name) { [bool](Get-Command $name -ErrorAction SilentlyContinue) }
+function Install-ScipJavaLauncher([string]$ver, [string]$range) {
+    # POSIX sh launchers run on Windows through `java -jar` (the payload is a JAR with a shell header).
+    $dest = Join-Path $localBin "scip-java-$ver"
+    $cmd = "$dest.cmd"
+    if ((Test-Path $dest) -and (Test-Path $cmd)) { Say "scip-java ${ver}: already installed"; return }
+    if (-not (Have "java")) { Say "scip-java ${ver}: no JDK on PATH; install JDK 17+ then re-run"; return }
+    New-Item -ItemType Directory -Force -Path $localBin | Out-Null
+    $base = "https://github.com/scip-code/scip-java/releases/download/v$ver/scip-java-v$ver"
+    Say "scip-java ${ver}: downloading the launcher ($range) and wrapping it as $cmd"
+    try {
+        Invoke-WebRequest -UseBasicParsing -Uri $base -OutFile "$dest.part"
+        Invoke-WebRequest -UseBasicParsing -Uri "$base.sha256" -OutFile "$dest.sha256"
+        $want = ((Get-Content "$dest.sha256" -Raw).Trim() -split '\s+')[0]
+        $got = (Get-FileHash "$dest.part" -Algorithm SHA256).Hash.ToLowerInvariant()
+        Remove-Item "$dest.sha256" -ErrorAction SilentlyContinue
+        if ($want -and ($want.ToLowerInvariant() -eq $got)) {
+            Move-Item -Force "$dest.part" $dest
+            Set-Content -Path $cmd -Encoding ASCII -Value "@echo off`r`njava -jar `"%~dp0scip-java-$ver`" %*`r`n"
+        } else {
+            Remove-Item "$dest.part" -ErrorAction SilentlyContinue
+            Say "scip-java ${ver}: checksum mismatch, not installed"
+        }
+    } catch {
+        Say "scip-java ${ver}: download failed ($($_.Exception.Message))"
+    }
+}
 
 function Get-Spec {
     if ($Source) {
@@ -120,12 +146,13 @@ foreach ($w in ($With.Split(",") | Where-Object { $_ })) {
         { $_ -in "c", "cpp" } { Say "c: scip-clang has no Windows release binary; C / C++ stays heuristic (docs/native.md)" }
         "kotlin" {
             Say "kotlin: install a JDK 17+ (https://adoptium.net) and coursier (https://get-coursier.io), then: cs install scip-java (0.12: Kotlin <= 2.1 builds); opt in with CG_KOTLIN_SCIP=1"
-            # install.sh also fetches the scip-java 0.13.1 launcher (Kotlin 2.2.0 - 2.2.10); that release ships only a POSIX sh launcher
-            Say "kotlin: scip-java 0.13.x (Kotlin 2.2.0 - 2.2.10 builds) has no Windows launcher; under WSL use install.sh --with kotlin, or index with --scip index.scip (docs/kotlin.md#exact-mode)"
+            Install-ScipJavaLauncher "0.13.1" "Kotlin 2.2.0 - 2.2.10"
+            Install-ScipJavaLauncher "0.14.2" "Kotlin 2.2.20+"
         }
         "java" {
             Say "java: install a JDK 17+ (17, 21 or 25; https://adoptium.net) and coursier (https://get-coursier.io), then: cs install scip-java. Same install as -With kotlin. Heuristic Java indexing does not need a JDK."
-            Say "java: scip-java 0.13.x has no Windows launcher; under WSL use install.sh --with java. Exact mode is coming in #164 and stays opt-in because it runs the build."
+            Install-ScipJavaLauncher "0.13.1" "Kotlin 2.2.0 - 2.2.10"
+            Install-ScipJavaLauncher "0.14.2" "Kotlin 2.2.20+"
         }
         "swift" { Say "swift: install the Swift toolchain (https://www.swift.org/install/windows/); opt in with CG_SWIFT_INDEX=1" }
         default { Say "-With: unknown '$w' (rust, c, kotlin, java, swift)" }

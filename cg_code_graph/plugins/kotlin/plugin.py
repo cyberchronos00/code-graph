@@ -889,7 +889,24 @@ class KotlinPlugin(LanguagePlugin):
         fq = kf.imports.get(expr)
         if fq:
             return self.value_fq.get(fq)
-        return self.values.get(f"pkg:{kf.package}", {}).get(expr)
+        vid = self.values.get(f"pkg:{kf.package}", {}).get(expr)
+        if vid is not None:
+            return vid
+        return None
+
+    def _const_id_route(self, expr: str, kf: KFile, cls: Decl | None) -> str | None:
+        """Like `_const_id`, then a unique project-wide constant of that name (another Gradle module, no import)."""
+        vid = self._const_id(expr, kf, cls)
+        if vid is not None:
+            return vid
+        expr = expr.strip()
+        nm = expr.rsplit(".", 1)[-1]
+        hits = []
+        for names in self.values.values():
+            if nm in names:
+                hits.append(names[nm])
+        hits = list(dict.fromkeys(hits))
+        return hits[0] if len(hits) == 1 else None
 
     def _expand(self, raw: str, kf: KFile, cls: Decl | None, depth: int = 0) -> str:
         """A string literal's source with the `$NAME` / `${Obj.NAME}` of string constants put in (#67:
@@ -930,12 +947,68 @@ class KotlinPlugin(LanguagePlugin):
         if x.type == "string_literal":
             return template(self._expand(self.t(x), kf, cls))
         if x.type in ("identifier", "simple_identifier", "navigation_expression"):
-            vid = self._const_id(self.t(x), kf, cls)
+            vid = self._const_id_route(self.t(x), kf, cls)
             got = self.const_str.get(vid) if vid else None
             if got is not None:
                 self.st["routes_from_constants"] += 1
                 return template(self._expand(got[0], got[1], got[2]))
+        built = self._route_expr(self.t(x), kf, decl, cls)
+        if built:
+            self.st["routes_from_constants"] += 1
+            return built
         return None
+
+    def _route_expr(self, text: str, kf: KFile, decl: Decl | None, cls: Decl | None) -> str | None:
+        """A non-const route expression: `buildString { append("a"); append("/{id}") }` or `tasksRoute()`."""
+        text = (text or "").strip()
+        if text.startswith("buildString"):
+            parts = re.findall(r'append\s*\(\s*("(?:[^"\\]|\\.)*"|[A-Za-z_][\w.]*)\s*\)', text)
+            out = []
+            for p in parts:
+                if p.startswith('"'):
+                    out.append(p[1:-1])
+                else:
+                    vid = self._const_id_route(p, kf, cls)
+                    got = self.const_str.get(vid) if vid else None
+                    if not got:
+                        return None
+                    raw = self._expand(got[0], got[1], got[2])
+                    out.append(raw[1:-1] if raw.startswith('"') else raw)
+            if out:
+                return template('"' + "".join(out) + '"')
+        m = re.fullmatch(r"([A-Za-z_]\w*)\s*\((.*)\)", text)
+        if m:
+            return self._string_fn_result(m.group(1), m.group(2), kf, cls)
+        return None
+
+    def _string_fn_result(self, name: str, args: str, kf: KFile, cls: Decl | None) -> str | None:
+        fns = [d for d in self.by_name.get(name, []) if d.kind in ("function", "method")]
+        if len(fns) != 1:
+            return None
+        d = fns[0]
+        hk = getattr(self, "_kf_by_rel", {}).get(d.file)
+        if hk is None:
+            return None
+        txt = "\n".join(hk.src.decode("utf-8", "replace").split("\n")[d.line - 1:d.end])
+        rm = re.search(r'(?:\)\s*(?::\s*String\s*)?=|\breturn)\s*("(?:[^"\\]|\\.)*")', txt)
+        if not rm:
+            bm = re.search(r"buildString\s*\{([^}]*)\}", txt)
+            if bm:
+                return self._route_expr("buildString {" + bm.group(1) + "}", hk, d, cls)
+            cm = re.search(r'(?:\)\s*(?::\s*String\s*)?=|\breturn)\s*([A-Za-z_][\w.]*)\s*$', txt, re.M)
+            if cm:
+                vid = self._const_id_route(cm.group(1), hk, self.classes.get(d.cls) if d.cls else None)
+                got = self.const_str.get(vid) if vid else None
+                return template(self._expand(got[0], got[1], got[2])) if got else None
+            return None
+        body = rm.group(1)
+        # substitute a single String parameter when the call site passed a literal
+        pm = re.search(r"\bfun\b[^(]*\(\s*(?:\w+\s+)?(\w+)\s*:\s*String\b", txt)
+        am = re.fullmatch(r'\s*("(?:[^"\\]|\\.)*")\s*', args or "")
+        if pm and am:
+            par, arg = pm.group(1), am.group(1)[1:-1]
+            body = re.sub(r"\$\{\s*" + re.escape(par) + r"\s*\}|\$" + re.escape(par) + r"\b", lambda _m: arg, body)
+        return template(self._expand(body, hk, self.classes.get(d.cls) if d.cls else None))
 
     def _callable_fqn(self, kf: KFile, cls: Decl | None, nm: str) -> str:
         """Member `Type.name`, packaged top-level `pkg.name`, or default-package `path/file.kt#name`.
@@ -1240,12 +1313,13 @@ class KotlinPlugin(LanguagePlugin):
         # ---- HTTP clients
         if (name in VERBS or name == "request") and recv is not None and re.search(r"(?i)client|http", rtext or ""):
             first = self._first_arg(args)
-            hu = self._helper_url(self.t(first), kf) if first is not None and first.type == "call_expression" else None
-            if first is not None and (first.type == "string_literal" or hu):
+            hu = self._ktor_url_expr(first, kf, decl) if first is not None else None
+            if hu:
+                via = first is not None and first.type != "string_literal"
                 self.http.append({"src": owner, "method": "GET" if name == "request" else name.upper(),
-                                  "url": template(hu or self.t(first)), "client": "ktor", "file": kf.rel, "line": line,
-                                  **({"via": "url helper"} if hu else {})})
-                if hu:
+                                  "url": template(hu), "client": "ktor", "file": kf.rel, "line": line,
+                                  **({"via": "url helper"} if via else {})})
+                if via:
                     self.st["http_ktor_url_helper"] += 1
             elif first is None and lam is not None:
                 # builder block: client.get { url("...") } / client.request { method = HttpMethod.Post; url { path("...") } }
@@ -1255,12 +1329,16 @@ class KotlinPlugin(LanguagePlugin):
                 mm = re.search(r"\bmethod\s*=\s*HttpMethod\.(\w+)", body)
                 hu = None
                 if not mu:
-                    # a request-builder helper: client.get { dogs("api/breeds") } with
-                    # `fun HttpRequestBuilder.dogs(path: String) { url { takeFrom(BASE); encodedPath = path } }` (#99)
-                    for hm in re.finditer(r'\b([a-z]\w*)\s*\(\s*"(?:[^"\\]|\\.)*"\s*\)', body):
-                        hu = self._helper_url(hm.group(0), kf, builder=True)
-                        if hu:
-                            break
+                    um = re.search(r'\burl\s*\(\s*([^)]+)\)', body)
+                    if um:
+                        hu = self._ktor_url_text(um.group(1).strip(), kf, decl)
+                    if not hu:
+                        # a request-builder helper: client.get { dogs("api/breeds") } with
+                        # `fun HttpRequestBuilder.dogs(path: String) { url { takeFrom(BASE); encodedPath = path } }` (#99)
+                        for hm in re.finditer(r'\b([a-z]\w*)\s*\(([^)]*)\)', body):
+                            hu = self._helper_url(hm.group(0), kf, builder=True)
+                            if hu:
+                                break
                 if mu or hu:
                     verb = mm.group(1).upper() if mm else ("GET" if name == "request" else name.upper())
                     self.http.append({"src": owner, "method": verb, "url": template(hu or mu.group(1)), "client": "ktor",
@@ -1519,7 +1597,7 @@ class KotlinPlugin(LanguagePlugin):
         `endpoint("items")` with `fun endpoint(p: String) = "$BASE/$p"` (a string result), or with `builder`, a
         request-builder extension `fun HttpRequestBuilder.dogs(path: String) { url { takeFrom("https://x/");
         encodedPath = path } }`. Constants in the helper are expanded; anything else is not followed."""
-        m = re.fullmatch(r'\s*([a-z]\w*)\s*\(\s*("(?:[^"\\]|\\.)*")\s*\)\s*', call_text or "")
+        m = re.fullmatch(r'\s*([a-z]\w*)\s*\(\s*(.*?)\s*\)\s*', call_text or "", re.S)
         if not m:
             return None
         fns = [d for d in self.by_name.get(m.group(1), []) if d.kind in ("function", "method")]
@@ -1532,10 +1610,26 @@ class KotlinPlugin(LanguagePlugin):
         if hk is None:
             return None
         txt = "\n".join(hk.src.decode("utf-8", "replace").split("\n")[d.line - 1:d.end])
+        raw_arg = (m.group(2) or "").strip()
+        arg = None
+        if re.fullmatch(r'"(?:[^"\\]|\\.)*"', raw_arg):
+            arg = raw_arg[1:-1]
+        elif raw_arg:
+            vid = self._const_id_route(raw_arg, kf, None)
+            got = self.const_str.get(vid) if vid else None
+            if got:
+                exp = self._expand(got[0], got[1], got[2])
+                arg = exp[1:-1] if exp.startswith('"') else None
         pm = re.search(r"\bfun\b[^(]*\(\s*(?:\w+\s+)?(\w+)\s*:\s*String\b", txt)
         if not pm:
+            # no-arg helper returning a string / template (#99)
+            if raw_arg:
+                return None
+            rm = re.search(r'(?:\)\s*(?::\s*String\s*)?=|\breturn)\s*("(?:[^"\\]|\\.)*")', txt)
+            return self._expand(rm.group(1), hk, self.classes.get(d.cls) if d.cls else None) if rm else None
+        if arg is None:
             return None
-        par, arg = pm.group(1), m.group(2)[1:-1]
+        par = pm.group(1)
         cls = self.classes.get(d.cls) if d.cls else None
         if builder:
             bm = re.search(r'\b(?:takeFrom|url)\s*\(\s*("(?:[^"\\]|\\.)*"|[A-Z_][\w.]*)\s*\)', txt)
@@ -1563,6 +1657,39 @@ class KotlinPlugin(LanguagePlugin):
         if re.search(r"\$\{?" + re.escape(par) + r"\b", body):
             return None
         return self._expand(body, hk, cls)
+
+    def _ktor_url_expr(self, node, kf: KFile, decl: Decl | None) -> str | None:
+        if node is None:
+            return None
+        if node.type == "string_literal":
+            cls = self.classes.get(decl.cls) if decl is not None and decl.cls else None
+            return self._expand(self.t(node), kf, cls)
+        return self._ktor_url_text(self.t(node), kf, decl)
+
+    def _ktor_url_text(self, text: str, kf: KFile, decl: Decl | None) -> str | None:
+        """A Ktor client URL from a helper call, a local / constant, or a template built in this function (#99)."""
+        text = (text or "").strip()
+        cls = self.classes.get(decl.cls) if decl is not None and decl is not None and decl.cls else (
+            decl if decl is not None and decl.kind == "class" else None)
+        if text.startswith('"'):
+            return self._expand(text, kf, cls)
+        hu = self._helper_url(text, kf)
+        if hu:
+            return hu
+        vid = self._const_id_route(text, kf, cls)
+        got = self.const_str.get(vid) if vid else None
+        if got:
+            return self._expand(got[0], got[1], got[2])
+        if decl is not None and re.fullmatch(r"[A-Za-z_]\w*", text):
+            hk = kf
+            src = hk.src.decode("utf-8", "replace")
+            body = "\n".join(src.split("\n")[decl.line - 1:decl.end])
+            am = re.search(r'\b(?:val|var)\s+' + re.escape(text) + r'\s*(?::\s*String\s*)?=\s*([^\n]+)', body)
+            if am:
+                rhs = am.group(1).strip().rstrip(";")
+                if rhs != text:
+                    return self._ktor_url_text(rhs, kf, decl)
+        return None
 
     def _first_arg(self, args):
         if args is None:

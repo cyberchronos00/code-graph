@@ -221,9 +221,10 @@ def test_install_script_syntax_and_dry_run(tmp_path):
                        env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"})
     assert r.returncode == 0, r.stderr
     assert "releases/download/v0.13.1/scip-java-v0.13.1.sha256" in r.stderr and "scip-java-0.13.1" in r.stderr
+    assert "releases/download/v0.14.2/scip-java-v0.14.2.sha256" in r.stderr and "scip-java-0.14.2" in r.stderr
     assert not (tmp_path / ".local" / "bin").exists()            # a dry run writes nothing
     ps = (ROOT / "install.ps1").read_text()
-    assert "scip-java 0.13.x" in ps and ps.count("{") == ps.count("}")
+    assert "0.13.1" in ps and "0.14.2" in ps and "java -jar" in ps and ps.count("{") == ps.count("}")
     r = subprocess.run(["sh", str(sh), "--bogus"], capture_output=True, text=True, env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"})
     assert r.returncode != 0 and "unknown option" in r.stderr
 
@@ -284,12 +285,13 @@ def test_doctor_scip_java_releases_for_the_kotlin_version(tmp_path, monkeypatch)
     (tmp_path / "M.kt").write_text("fun main() {}\n")
     monkeypatch.setattr(exact, "scip_java_candidates", lambda: ["/t/scip-java", "/t/scip-java-0.13.1/scip-java"])
     monkeypatch.setattr(exact, "_generation", lambda t: 13 if "0.13" in t else 12)
+    exact._REL.clear()
     for kv, ok, pick in (("2.2.10", True, "0.13.1"), ("2.0.21", True, "/t/scip-java "), ("2.3.0", False, None)):
         (tmp_path / "build.gradle.kts").write_text(f'plugins {{ kotlin("jvm") version "{kv}" }}\n')
         row = [x for x in report(tmp_path)["project"] if x["language"] == "kotlin" and "scip-java" in x["what"]
                and "installed:" in x["what"]][0]
-        assert row["ok"] is ok and "0.13: Kotlin 2.2.0 - 2.2.10" in row["what"]
+        assert row["ok"] is ok and "0.13.1: Kotlin 2.2.0 - 2.2.10" in row["what"]
         if ok:
             assert pick in row["what"].split("(installed")[0] + " "
         else:
-            assert "2.2.20+" in row["fix"]
+            assert "2.2.20+" in row["fix"] and "0.14" in row["fix"]

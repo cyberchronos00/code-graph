@@ -382,7 +382,25 @@ def _ant(p: str):
     return re.compile(out)
 
 
-def _chain_rules(body: str):
+def _request_matcher_beans(txt: str) -> dict[str, list[str]]:
+    """`@Bean` methods / functions that return `RequestMatcher`, mapped to the path literals they construct."""
+    out: dict[str, list[str]] = {}
+    rx = re.compile(
+        r"(?:fun\s+(\w+)\s*\([^)]*\)\s*:\s*RequestMatcher\b|RequestMatcher\s+(\w+)\s*\([^)]*\))",
+        re.S)
+    for m in rx.finditer(txt):
+        name = m.group(1) or m.group(2)
+        chunk = txt[m.start(): m.start() + 900]
+        lits = re.findall(
+            r'(?:AntPathRequestMatcher|MvcRequestMatcher|RegexRequestMatcher)\s*\(\s*"([^"]+)"', chunk)
+        if not lits:
+            lits = [x for x in re.findall(r'"(/[^"]*)"', chunk)]
+        if name and lits:
+            out[name] = lits
+    return out
+
+
+def _chain_rules(body: str, beans: dict[str, list[str]] | None = None):
     """URL rules inside one filter-chain bean. Same regexes the Kotlin extractor used."""
     rx_chain = re.compile(r"\b(?:requestMatchers|antMatchers|mvcMatchers|pathMatchers)\s*\(([^()]*)\)\s*\.\s*"
                           + SEC_AUTH + r"\s*\(([^()]*)\)")
@@ -393,7 +411,11 @@ def _chain_rules(body: str):
     matchers = None
     mm = rx_matcher.search(body)
     if mm:
-        lits = re.findall(r'"([^"]*)"', mm.group(1) or mm.group(2) or "")
+        raw = mm.group(1) or mm.group(2) or ""
+        lits = re.findall(r'"([^"]*)"', raw)
+        if not lits and beans:
+            for ident in re.findall(r"\b([A-Za-z_]\w*)\b", raw):
+                lits.extend(beans.get(ident) or [])
         matchers = [_ant(x) for x in lits] if lits else []
     found = []
     for m in rx_chain.finditer(body):
@@ -481,16 +503,20 @@ def _java_spans(txt: str):
     return spans
 
 
-def _chains_in(txt: str, rel: str, lang: str):
+def _chains_in(txt: str, rel: str, lang: str, beans: dict[str, list[str]] | None = None):
     if "SecurityFilterChain" not in txt and "SecurityWebFilterChain" not in txt:
         return []
     spans = _kotlin_spans(txt) if lang == "kotlin" else _java_spans(txt)
     chains = []
     for start, end, order in spans:
         body = txt[start:end]
-        matchers, rules = _chain_rules(body)
+        matchers, rules = _chain_rules(body, beans)
         if rules or matchers is not None:
             chains.append((order, rel, start, matchers, rules))
+            if matchers == []:
+                mm = re.search(r"\bsecurityMatchers?\s*\(\s*([A-Za-z_]\w*)\s*\)", body)
+                if mm:
+                    chains[-1] = (order, rel, start, matchers, rules, mm.group(1))
     return chains
 
 
@@ -502,23 +528,43 @@ def security_pass(host, files, lang: str) -> None:
     """Record this language's filter chains and apply every chain seen so far (Java and Kotlin) to every Spring route.
 
     Chains are ordered by ``@Order`` then source order. The first chain whose ``securityMatcher`` matches a
-    request wins; a chain with no matcher matches every request; a ``RequestMatcher`` bean (no literal) matches
-    none. Annotation guards (``@PreAuthorize`` and the rest) stay. Re-applying replaces chain guards so a chain
-    discovered by the other language can take a route the first pass had already guarded.
+    request wins; a chain with no matcher matches every request; a ``RequestMatcher`` bean is resolved from
+    the `@Bean` that builds it (`AntPathRequestMatcher("/hooks/**")`). Annotation guards (``@PreAuthorize``
+    and the rest) stay, including when the only security annotation is ``@EnableMethodSecurity``. Re-applying
+    replaces chain guards so a chain discovered by the other language can take a route the first pass had
+    already guarded.
     """
-    found = []
+    beans = host.b.__dict__.setdefault("_spring_req_matchers", {})
+    texts = []
     for f in files:
         txt = f.src.decode("utf-8", "replace") if isinstance(f.src, (bytes, bytearray)) else f.src
-        found.extend(_chains_in(txt, f.rel, lang))
+        texts.append((f, txt))
+        beans.update(_request_matcher_beans(txt))
+        if "EnableMethodSecurity" in txt or "EnableGlobalMethodSecurity" in txt:
+            host.st["method_security"] = 1
+    found = []
+    for f, txt in texts:
+        found.extend(_chains_in(txt, f.rel, lang, beans))
     box = host.b.__dict__.setdefault("_spring_chains", [])
     box.extend(found)
+    resolved = []
+    for c in box:
+        order, rel, start, matchers, rules = c[:5]
+        ident = c[5] if len(c) > 5 else None
+        if matchers == [] and ident and beans.get(ident):
+            matchers = [_ant(x) for x in beans[ident]]
+        resolved.append((order, rel, start, matchers, rules, ident) if ident else (order, rel, start, matchers, rules))
+    box[:] = resolved
     if found:
         host.st["security_rules"] = sum(len(c[4]) for c in found)
-        if len(found) > 1:
-            host.st["security_chains"] = len(found)
-        unk = sum(1 for c in found if c[3] == [])
+        nchains = len({(c[1], c[2]) for c in box})
+        if nchains > 1:
+            host.st["security_chains"] = nchains
+        unk = sum(1 for c in box if c[3] == [])
         if unk:
             host.st["security_chains_unknown_matcher"] = unk
+        elif "security_chains_unknown_matcher" in host.st:
+            host.st.pop("security_chains_unknown_matcher", None)
     if not box:
         return
     chains = sorted(box, key=lambda c: (c[0], c[1], c[2]))

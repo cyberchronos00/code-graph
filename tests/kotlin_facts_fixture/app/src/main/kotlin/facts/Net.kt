@@ -59,6 +59,11 @@ const val CAT_BASE = "https://cat.example.com"
 class CatApi(private val client: HttpClient) {
     suspend fun facts() = client.get { cats("api/facts") }
     suspend fun breed() = client.get(catUrl("breeds/1"))
+    suspend fun factLocal() {
+        val u = catUrl("facts")
+        client.get(u)
+    }
+    suspend fun factCall() = client.get(catFacts())
 
     private fun HttpRequestBuilder.cats(path: String) {
         url {
@@ -69,3 +74,5 @@ class CatApi(private val client: HttpClient) {
 }
 
 fun catUrl(path: String): String = "$CAT_BASE/v1/$path"
+
+fun catFacts(): String = "$CAT_BASE/api/facts"

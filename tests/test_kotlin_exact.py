@@ -160,7 +160,8 @@ def test_scip_java_run_failure_keeps_heuristic(tmp_path, fake_tools, monkeypatch
 
 def test_scip_java_run_through_runner_cache(tmp_path, fake_tools, monkeypatch):
     log = tmp_path / "runs.log"
-    fake_tools(f'[ "$1" = version ] && {{ echo 0.0-test; exit 0; }}\n'
+    fake_tools(f'[ "$1" = --help ] && {{ echo index; exit 0; }}\n'
+               f'[ "$1" = version ] && {{ echo 0.0-test; exit 0; }}\n'
                f'echo run >> "{log}"\n'
                'for a in "$@"; do case "$a" in --output=*) cp "' + str(SCIP) + '" "${a#--output=}";; esac; done\n'
                "exit 0\n")

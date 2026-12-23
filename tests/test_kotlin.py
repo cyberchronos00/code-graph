@@ -179,8 +179,8 @@ def test_spring_security_several_chains_by_order_and_matcher():
     assert _attrs("route:GET /v2/ops/stats")["middleware"] == ["hasRole(OPS)"]
     assert _attrs("route:GET /v2/items")["middleware"] == ["hasAuthority(SCOPE_api)"]
     assert _attrs("route:GET /v2/items")["security"] == "SecurityFilterChain (app/src/main/kotlin/facts/ApiSecurity.kt)"
-    # the RequestMatcher-bean chain has no literal scope: not applied; the default chain covers /hooks/ping
-    assert _attrs("route:GET /hooks/ping")["middleware"] == ["authenticated"]
+    # the RequestMatcher bean resolves to /hooks/**, so the @Order(2) chain's denyAll applies
+    assert _attrs("route:GET /hooks/ping")["middleware"] == ["denyAll"]
     assert _attrs("route:POST /api/orders")["middleware"] == ["authenticated"]
     assert _S["facts_stats"]["plugins"]["kotlin"]["security_chains"] == 3
 
@@ -220,6 +220,8 @@ def test_retrofit_base_urls_and_ktor_client_builders():
     e = _edge("method:facts.CatApi.facts", "http:GET https://cat.example.com/api/facts", "HTTP_CALLS")
     assert e is not None
     assert _edge("method:facts.CatApi.breed", "http:GET https://cat.example.com/v1/breeds/1", "HTTP_CALLS") is not None
+    assert _edge("method:facts.CatApi.factLocal", "http:GET https://cat.example.com/v1/facts", "HTTP_CALLS") is not None
+    assert _edge("method:facts.CatApi.factCall", "http:GET https://cat.example.com/api/facts", "HTTP_CALLS") is not None
 
 
 def test_ktor_type_safe_resources():
@@ -357,3 +359,50 @@ def test_function_locals_and_lazy_properties_type_their_receivers(tmp_path):
     assert 18 not in got or "recv" not in json.loads(got[18] or "{}")
     # `mockk<OrderRepo> { .. Other(1) }`: an OrderRepo, not an Other
     assert json.loads(got[29])["recv"] == ["class:app.OrderRepo"]
+
+
+def test_compose_routes_from_build_string_and_cross_module_const(tmp_path):
+    """#99: composable(buildString { ... }), a function result, and a constant in another module with no import."""
+    (tmp_path / "core" / "src").mkdir(parents=True)
+    (tmp_path / "app" / "src").mkdir(parents=True)
+    (tmp_path / "core" / "src" / "Routes.kt").write_text(
+        "package core\nconst val TASKS_ROUTE = \"tasks/{id}\"\n")
+    (tmp_path / "app" / "src" / "Nav.kt").write_text(
+        "package app\n"
+        "fun tasksRoute() = \"inbox\"\n"
+        "fun NavGraphBuilder.graph() {\n"
+        "    composable(TASKS_ROUTE) { TasksScreen() }\n"
+        "    composable(tasksRoute()) { InboxScreen() }\n"
+        "    composable(buildString { append(\"search\"); append(\"/{q}\") }) { SearchScreen() }\n"
+        "}\n"
+        "fun TasksScreen() {}\nfun InboxScreen() {}\nfun SearchScreen() {}\n")
+    index_project(tmp_path, tmp_path / "g.db", "nav2")
+    c = sqlite3.connect(tmp_path / "g.db")
+    pages = {r[0] for r in c.execute("SELECT id FROM nodes WHERE kind='page'")}
+    assert "page:kotlin:tasks/{id}" in pages
+    assert "page:kotlin:inbox" in pages
+    assert "page:kotlin:search/{q}" in pages
+
+
+def test_enable_method_security_keeps_preauthorize(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "Api.kt").write_text(
+        "package demo\n"
+        "import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity\n"
+        "import org.springframework.security.access.prepost.PreAuthorize\n"
+        "import org.springframework.web.bind.annotation.GetMapping\n"
+        "import org.springframework.web.bind.annotation.RestController\n"
+        "@EnableMethodSecurity\n"
+        "@RestController\n"
+        "class Api {\n"
+        "    @GetMapping(\"/secret\")\n"
+        "    @PreAuthorize(\"hasRole('ADMIN')\")\n"
+        "    fun secret(): String = \"s\"\n"
+        "}\n")
+    (tmp_path / "build.gradle.kts").write_text("plugins { kotlin(\"jvm\") }\n")
+    st = index_project(tmp_path, tmp_path / "g.db", "msec")
+    c = sqlite3.connect(tmp_path / "g.db")
+    attrs = json.loads(c.execute("select attrs from nodes where id=?", ("route:GET /secret",)).fetchone()[0])
+    assert "hasRole(ADMIN)" in (attrs.get("middleware") or []) or any(
+        "PreAuthorize" in g or "hasRole" in g for g in (attrs.get("middleware") or []))
+    assert st["plugins"]["kotlin"].get("method_security") == 1

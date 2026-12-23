@@ -60,8 +60,10 @@ def test_exact_mode_with_scip_flag(tmp_path, quiet):
     assert calls[("method:demo.Later.go", "method:demo.Use.go")] == "heuristic"
     inst = _edges(con, "INSTANTIATES")
     assert inst[("method:demo.Use.go", "class:demo.Calc")] == "exact"
-    refs = _edges(con, "REFERENCES")
-    assert refs[("constructor:demo.Calc.<init>", "field:demo.Calc.value")] == "exact"
+    reads = _edges(con, "READS_PROP")
+    writes = _edges(con, "WRITES_PROP")
+    assert (writes.get(("constructor:demo.Calc.<init>", "field:demo.Calc.value")) == "exact"
+            or reads.get(("constructor:demo.Calc.<init>", "field:demo.Calc.value")) == "exact")
     # overloads share one method id
     assert sum(1 for i in con.execute("select id from nodes") if i[0] == "method:demo.Calc.add") == 1
     assert j["scip_defs_unmatched"] == 0 and j["scip_files"] == 3 and j["files"] == 4
@@ -240,7 +242,10 @@ public class Shapes {
     assert calls[("method:demo.Shapes.go.1.run", "method:demo.Shapes.pick")] == "exact"
     assert calls[("method:demo.Shapes.go", "method:demo.Shapes.id")] == "exact"
     refs = _edges(con, "REFERENCES")
-    assert refs[("constructor:demo.Shapes.<init>", "field:demo.Shapes.value")] == "exact"
+    reads = _edges(con, "READS_PROP")
+    writes = _edges(con, "WRITES_PROP")
+    assert (writes.get(("constructor:demo.Shapes.<init>", "field:demo.Shapes.value")) == "exact"
+            or reads.get(("constructor:demo.Shapes.<init>", "field:demo.Shapes.value")) == "exact")
     assert refs[("method:demo.Shapes.pick", "enum_case:demo.Shapes.Color.RED")] == "exact"
     ids = [r[0] for r in con.execute("select id from nodes where id like '%Shapes%'")]
     assert ids.count("method:demo.Shapes.id") == 1

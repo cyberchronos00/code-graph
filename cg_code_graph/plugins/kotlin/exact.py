@@ -85,7 +85,7 @@ def jvm_fingerprint_files(root: Path) -> list[str]:
         rel = os.path.relpath(dp, root).replace(os.sep, "/")
         rel = "" if rel == "." else rel
         for f in sorted(fns):
-            if f.endswith((".java", ".kt", ".kts", ".xml", ".toml", ".properties")) or f in BUILD_FILES:
+            if f.endswith((".java", ".kt", ".kts", ".xml", ".toml", ".properties", ".gradle")) or f in BUILD_FILES:
                 out.append(f"{rel}/{f}" if rel else f)
     return out
 
@@ -188,17 +188,20 @@ def _find_shared(project, files: list[str]) -> tuple[Path | None, dict]:
     env.setdefault("JAVA_HOME", str(Path(java).resolve().parent.parent))
     kv = kotlin_version(root)
     andr = android_modules(root)
+    gradle_tail = gradle_index_tail(root, build, bool(andr))
     if len(tools) > 1:              # several scip-java releases: the one whose compiler plugin fits the build first
-        tools.sort(key=lambda t: not _supports(_generation(t), kv))
+        tools.sort(key=lambda t: _fit_rank(t, kv))
     srcs = jvm_fingerprint_files(root) or list(files)
     timeout = int(cg_env("INDEXER_TIMEOUT", "3600"))
     attempts = []
     for i, tool in enumerate(tools):
-        key = runner.fingerprint(root, srcs, scip_cache_extra(tool, java, root, build))
+        extra = scip_cache_extra(tool, java, root, build) + ("|android-init" if gradle_tail else "")
+        key = runner.fingerprint(root, srcs, extra)
         path, info = runner.run_cached("kotlin", key, [tool, "index"], root, "--output", timeout, out_flag_style="eq",
                                        env=env, notes=r"incompatible|^e: |^error: |Could not resolve|"
                                                       r"SDK location not found|NoSuchMethodError|AbstractMethodError|"
-                                                      r"prefer settings repositories")
+                                                      r"prefer settings repositories",
+                                       cmd_tail=gradle_tail)
         info.update(source="scip-java", build_file=build, indexer=tool)
         if andr:
             info["android_modules"] = andr
@@ -222,8 +225,8 @@ def _find_shared(project, files: list[str]) -> tuple[Path | None, dict]:
     if _plugin_mismatch(tail):
         hint = "; the scip-java Kotlin compiler plugin does not load into this Kotlin version"
         if kv and kv >= (2, 2, 20):
-            hint += (f" ({'.'.join(map(str, kv))}: no released scip-java supports it yet; 0.12 covers Kotlin <= 2.1, "
-                     "0.13 covers 2.2.0 - 2.2.10)")
+            hint += (f" ({'.'.join(map(str, kv))}: install scip-java 0.14; 0.12 covers Kotlin <= 2.1, "
+                     "0.13.1 covers 2.2.0 - 2.2.10, 0.14 covers 2.2.20+)")
         elif kv and kv >= (2, 2):
             hint += f" ({'.'.join(map(str, kv))} needs scip-java 0.13)"
         elif kv:
@@ -235,8 +238,8 @@ def _find_shared(project, files: list[str]) -> tuple[Path | None, dict]:
         hint = ("; the build's settings forbid project repositories (dependencyResolutionManagement "
                 "FAIL_ON_PROJECT_REPOS) and scip-java's Gradle plugin adds one (docs/kotlin.md#exact-mode)")
     if andr:
-        hint += (f"; Android modules ({', '.join(andr[:5])}) need the Android SDK (ANDROID_HOME) and scip-java's "
-                 "Gradle plugin compiles no Android variant")
+        hint += (f"; Android modules ({', '.join(andr[:5])}) need the Android SDK (ANDROID_HOME); cg passes an "
+                 "init script and the variant compile tasks (docs/kotlin.md#exact-mode)")
     bjdk = declared_build_jdk(root)
     if bjdk in (8, 11):
         hint += f"; unsupported Java {bjdk} build JDK (scip-java indexes with JDK 17, 21 or 25)"
@@ -253,7 +256,7 @@ def scip_cache_extra(tool: str, java: str, root: Path, build: str) -> str:
     A different JDK or a switch between Maven and Gradle must miss the cache. The source list already
     hashes the build files themselves.
     """
-    return (f"scip-java|{tool}|{runner.tool_version(tool, ('version',))}"
+    return (f"scip-java|{tool}|{_release(tool)}|{runner.tool_version(tool, ('version',))}"
             f"|jdk={java}|{java_major(java)}|build={build}|bjdk={declared_build_jdk(root)}")
 
 
@@ -273,7 +276,10 @@ def scip_java_candidates() -> list[str]:
     for d in dirs:
         if not d.is_dir():
             continue
-        for p in sorted(d.glob("scip-java-*/scip-java")) + sorted(d.glob("scip-java-*")):
+        for p in (sorted(d.glob("scip-java-*/scip-java")) + sorted(d.glob("scip-java-*"))
+                  + sorted(d.glob("scip-java-*.cmd"))):
+            if p.suffix in {".sha256", ".part", ".jar"}:
+                continue
             if p.is_file() and os.access(p, os.X_OK):
                 out.append(str(p))
     seen, uniq = set(), []
@@ -286,10 +292,12 @@ def scip_java_candidates() -> list[str]:
 
 
 _GEN: dict = {}
+_REL: dict = {}
 
 
 def _generation(tool: str) -> int:
-    """13 for scip-java >= 0.13 (the Kotlin rewrite: `aggregate` command, SCIP shards), else 12."""
+    """13 for scip-java >= 0.13 (the Kotlin rewrite: `aggregate` command, SCIP shards), else 12.
+    0.14 still prints `aggregate`; `_release` tells 0.13 and 0.14 apart."""
     if tool not in _GEN:
         try:
             r = subprocess.run([tool, "--help"], capture_output=True, text=True, timeout=120)
@@ -299,15 +307,83 @@ def _generation(tool: str) -> int:
     return _GEN[tool]
 
 
-def _supports(gen: int, kv: tuple | None) -> bool:
-    """Kotlin versions whose compiler the release's Kotlin plugin loads into (checked on Gradle builds): 0.12.x
-    bundles semanticdb-kotlinc for Kotlin <= 2.1; 0.13.x (built against 2.2.0) works on 2.2.0 - 2.2.10, and fails
-    on 2.1 (AbstractMethodError), 2.2.20+ (NoSuchMethodError) and 2.3+ (incompatible registrar)."""
+def _release(tool: str) -> str:
+    """scip-java release family: `0.12`, `0.13`, `0.13.1`, `0.13.2`, or `0.14`.
+
+    Official launchers print `0.0.0-SNAPSHOT` for `--version`, so the file name and the bytes of the
+    launcher (`scip-kotlinc` vs `scip-kotlin-analysis`) are the reliable signals. A test stand-in with
+    neither falls back to `_generation` (`aggregate` → 0.13).
+    """
+    if tool in _REL:
+        return _REL[tool]
+    label = f"{Path(tool).name} {Path(tool).parent.name}"
+    m = re.search(r"0\.(1[2-4])(?:\.(\d+))?", label)
+    rel = None
+    if m:
+        rel = "0.14" if m.group(1) == "14" else (m.group(0) if m.group(1) == "13" else "0.12")
+    if rel is None:
+        blob = b""
+        try:
+            blob = Path(tool).read_bytes()[:4_000_000]
+        except OSError:
+            blob = b""
+        if b"scip-kotlin-analysis" in blob:
+            rel = "0.14"
+        elif b"scip-kotlinc" in blob:
+            rel = "0.13.2" if b"0.13.2" in blob else "0.13.1"
+        else:
+            rel = "0.13" if _generation(tool) >= 13 else "0.12"
+    _REL[tool] = rel
+    return rel
+
+
+def _release_range(tool: str) -> str:
+    rel = _release(tool)
+    return {"0.12": "0.12: Kotlin <= 2.1",
+            "0.13": "0.13: Kotlin 2.2.0 - 2.2.10",
+            "0.13.1": "0.13.1: Kotlin 2.2.0 - 2.2.10",
+            "0.13.2": "0.13.2: Kotlin 2.4.x",
+            "0.14": "0.14: Kotlin 2.2.20+"}.get(rel, rel)
+
+
+def _supports(gen_or_tool, kv: tuple | None) -> bool:
+    """Kotlin versions whose compiler the release loads into.
+
+    0.12.x: Kotlin <= 2.1. 0.13.0 / 0.13.1 (and a 0.13 stand-in): 2.2.0 - 2.2.10.
+    0.13.2: Kotlin 2.4.x (compiler plugin built against 2.4). 0.14 Analysis API: 2.2.20 and newer,
+    and also 2.2.0 - 2.2.10 as a fallback when 0.13 is not installed.
+    """
+    rel = _release(gen_or_tool) if isinstance(gen_or_tool, str) else None
+    gen = _generation(gen_or_tool) if isinstance(gen_or_tool, str) else int(gen_or_tool)
     if kv is None:
-        return gen == 12
-    if gen >= 13:
+        return (rel or "").startswith("0.12") if rel else gen == 12
+    if rel == "0.14" or gen >= 14:
+        return kv >= (2, 2)
+    if rel == "0.13.2":
+        return (2, 4) <= kv < (2, 5)
+    if (rel or "").startswith("0.13") or gen >= 13:
         return (2, 2) <= kv < (2, 2, 20)
     return kv < (2, 2)
+
+
+def _fit_rank(tool: str, kv: tuple | None) -> int:
+    """Lower is a better first try. Matching narrow releases beat 0.14; a mismatch sorts last."""
+    if not _supports(tool, kv):
+        return 100
+    rel = _release(tool)
+    if kv is None:
+        return 0 if rel.startswith("0.12") else 1
+    if kv < (2, 2):
+        return 0 if rel.startswith("0.12") else 5
+    if kv < (2, 2, 20):
+        if rel.startswith("0.13") and rel != "0.13.2":
+            return 0
+        return 2 if rel == "0.14" else 5
+    if (2, 4) <= kv < (2, 5) and rel == "0.13.2":
+        return 0
+    if rel == "0.14":
+        return 1
+    return 3
 
 
 def _note_rank(line: str) -> int:
@@ -331,32 +407,89 @@ KV_FILES = ("build.gradle.kts", "build.gradle", "settings.gradle.kts", "settings
             "gradle.properties", "pom.xml", "buildSrc/build.gradle.kts")
 
 
-ANDROID_PLUGIN = re.compile(r"com\.android\.(?:application|library|dynamic-feature|test)|"
-                            r"plugins\.android\.(?:application|library|dynamic\.feature|test)\b")
+ANDROID_PLUGIN = re.compile(
+    r"com\.android\.(?:application|library|dynamic-feature|test)|"
+    r"plugins\.(?:[\w.]+\.)?android\.(?:application|library|dynamic[-.]feature|test)\b")
+INIT_SCRIPT = Path(__file__).with_name("scip-android.init.gradle")
+DEFAULT_GRADLE_TASKS = ("clean", "compileTestJava", "compileTestKotlin", "compileTestKotlinJvm")
+ANDROID_GRADLE_TASKS = ("compileDebugKotlin", "compileDebugJavaWithJavac",
+                        "compileReleaseKotlin", "compileReleaseJavaWithJavac")
+
+
+def _android_convention_ids(root: Path) -> set[str]:
+    """Plugin ids from buildSrc / build-logic whose sources apply the Android Gradle plugin."""
+    ids = set()
+    for base in ("buildSrc", "build-logic", "buildLogic", "convention"):
+        d = root / base
+        if not d.is_dir():
+            continue
+        for f in list(d.rglob("*.gradle.kts")) + list(d.rglob("*.gradle")):
+            try:
+                text = f.read_text(errors="replace")
+            except OSError:
+                continue
+            if not ANDROID_PLUGIN.search(text) and "com.android" not in text:
+                continue
+            stem = f.name
+            for suf in (".gradle.kts", ".gradle"):
+                if stem.endswith(suf):
+                    stem = stem[: -len(suf)]
+                    break
+            if stem and stem not in ("build", "settings"):
+                ids.add(stem)
+    return ids
 
 
 def android_modules(root: Path) -> list[str]:
-    """Gradle modules (up to two levels deep) that apply the Android Gradle plugin."""
+    """Gradle modules (up to two levels deep) that apply the Android Gradle plugin, including through a
+    convention plugin (`alias(libs.plugins.x.android.application)` or a buildSrc id)."""
+    conv = _android_convention_ids(root)
     out = []
     for pat in ("*/build.gradle.kts", "*/build.gradle", "*/*/build.gradle.kts", "*/*/build.gradle"):
         for f in sorted(root.glob(pat)):
             rel = f.parent.relative_to(root).as_posix()
-            if rel.startswith(("build", ".", "buildSrc")) or rel in out:
+            if rel.startswith(("build", ".", "buildSrc", "build-logic")) or rel in out:
                 continue
             try:
-                if ANDROID_PLUGIN.search(f.read_text(errors="replace")):
-                    out.append(rel)
+                text = f.read_text(errors="replace")
             except OSError:
-                pass
-    return out
+                continue
+            if ANDROID_PLUGIN.search(text) or any(cid in text for cid in conv):
+                out.append(rel)
+    return sorted(out)
 
 
 def skipped_modules(modules: list[str] | None, doc_paths) -> list[dict]:
     """Android modules none of whose sources the index contains."""
     paths = list(doc_paths)
-    return [{"module": m, "reason": "Android module: scip-java's Gradle plugin compiles no Android variant "
-                                    "(docs/kotlin.md#exact-mode)"}
+    return [{"module": m, "reason": "Android module: sources were not in the scip-java index "
+                                    "(variant compile or SDK; docs/kotlin.md#exact-mode)"}
             for m in modules or () if not any(p.startswith(m + "/") for p in paths)]
+
+
+def _fail_on_project_repos(root: Path) -> bool:
+    for f in ("settings.gradle.kts", "settings.gradle"):
+        try:
+            if "FAIL_ON_PROJECT_REPOS" in (root / f).read_text(errors="replace"):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def gradle_index_tail(root: Path, build: str | None, android: bool) -> list[str] | None:
+    """Gradle buildcommand that applies the cg init script. scip-java rejects `--init-script` as its own
+    option, so the init script is a Gradle argument after `--output`. Maven builds keep the default command."""
+    if not build or "gradle" not in build:
+        return None
+    if not android and not _fail_on_project_repos(root):
+        return None
+    gw = root / ("gradlew.bat" if os.name == "nt" else "gradlew")
+    exe = str(gw) if gw.exists() else "gradle"
+    tasks = list(DEFAULT_GRADLE_TASKS)
+    if android:
+        tasks.extend(ANDROID_GRADLE_TASKS)
+    return [exe, "--init-script", str(INIT_SCRIPT), *tasks]
 
 
 def kotlin_version(root: Path) -> tuple | None:
@@ -390,6 +523,9 @@ class ExactLayer:
         for d in self._all_decls():          # overloads share a node id but keep their own Decl
             decl_pos[(d.file, d.name_line or d.line, d.name)] = d.id
             by_file[d.file].append(d)
+        for n in self.b.nodes.values():      # stored properties / enum cases / constants (#99: 0.13 positions)
+            if n.lang == "kotlin" and n.kind in ("field", "enum_case", "constant") and n.file and n.line:
+                decl_pos.setdefault((n.file, n.line, n.name), n.id)
         # symbol -> node id
         sym = {}
         matched = unmatched = 0
@@ -407,12 +543,32 @@ class ExactLayer:
                     continue
                 name, suf = dd[1][-1]
                 nid = decl_pos.get((rel, o.line + 1, name))
-                if nid is None and suf in ("(", "#"):
+                if nid is None:
+                    # scip-java 0.13 often puts the definition on the keyword (`fun` / `val` / `class`) or the
+                    # next line; try the neighbouring lines when the name is unique there (#99)
+                    hits = [decl_pos[k] for delta in (1, -1, 2, -2)
+                            if (k := (rel, o.line + 1 + delta, name)) in decl_pos]
+                    if len(set(hits)) == 1:
+                        nid = hits[0]
+                if nid is None and suf in ("(", "#", "."):
                     # a declaration whose name sits on another line than the tree-sitter node expects
+                    line = o.line + 1
                     for d in by_file.get(rel, ()):
-                        if d.name == name and d.line <= o.line + 1 <= d.end and (suf == "#") == (d.kind == "class"):
+                        if d.name == name and d.line <= line <= (d.end or d.line) and (suf == "#") == (d.kind == "class"):
                             nid = d.id
                             break
+                    if nid is None and suf == ".":
+                        for n in self.b.nodes.values():
+                            if (n.lang == "kotlin" and n.file == rel and n.name == name
+                                    and n.kind in ("field", "enum_case", "constant")
+                                    and n.line and n.line <= line <= (n.end_line or n.line)):
+                                nid = n.id
+                                break
+                            if (n.lang == "kotlin" and n.file == rel and n.name == name
+                                    and n.kind in ("field", "enum_case", "constant")
+                                    and n.line and abs(n.line - line) <= 2):
+                                nid = n.id
+                                break
                 if nid is None and suf == "(" and ACCESSOR.fullmatch(name):
                     # an explicit `get()` / `set(v)` accessor: scip-java defines `getX().` at the keyword (0.13)
                     pn = name[3].lower() + name[4:]
@@ -421,7 +577,7 @@ class ExactLayer:
                             nid = d.id
                             break
                 if nid is None:
-                    if (suf in ("(", "#") and not name.startswith("<") and not SYNTHETIC.fullmatch(name)
+                    if (suf in ("(", "#", ".") and not name.startswith("<") and not SYNTHETIC.fullmatch(name)
                             and (rel, o.line, o.col) not in term_pos):
                         unmatched += 1
                         if len(st.setdefault("scip_defs_unmatched_samples", [])) < 10:

@@ -120,7 +120,8 @@ def _prune_tmp(name: str, max_age: float = 86400) -> None:
 
 def run_cached(name: str, key: str, cmd: list[str], cwd: Path, out_path_arg: str | None, timeout: int,
                out_flag_style: str = "space", env: dict | None = None,
-               notes: str | None = None, root: Path | None = None) -> tuple[Path | None, dict]:
+               notes: str | None = None, root: Path | None = None,
+               cmd_tail: list[str] | None = None) -> tuple[Path | None, dict]:
     """Run `cmd` (which writes a SCIP file) unless a cached result exists. The output path is appended to `cmd`
     as `<out_path_arg> <path>` (style 'space') or `<out_path_arg>=<path>` (style 'eq'). `env` replaces the child's
     environment; output lines matching the `notes` regex are kept in info["notes"] (a build error far above the tail).
@@ -132,7 +133,8 @@ def run_cached(name: str, key: str, cmd: list[str], cwd: Path, out_path_arg: str
     cache.note_project(proj)
     out = cache_dir() / f"{name}-v{fsutil.CACHE_VERSION}-{key}.scip"
     use_cache = cgenv.get("NO_CACHE") != "1"
-    info = {"cache": "hit" if out.exists() and use_cache else "miss", "command": " ".join(cmd)}
+    info = {"cache": "hit" if out.exists() and use_cache else "miss",
+            "command": " ".join(list(cmd) + list(cmd_tail or []))}
     if info["cache"] == "hit":
         return out, info
     with key_lock(name, key, timeout) as waited:
@@ -142,15 +144,17 @@ def run_cached(name: str, key: str, cmd: list[str], cwd: Path, out_path_arg: str
             info["cache"] = "hit"
             return out, info
         _prune_tmp(name)
-        return _run(cmd, cwd, out, out_path_arg, out_flag_style, timeout, info, env, notes)
+        return _run(cmd, cwd, out, out_path_arg, out_flag_style, timeout, info, env, notes, cmd_tail)
 
 
 def _run(cmd, cwd, out: Path, out_path_arg, out_flag_style, timeout, info, env=None,
-         notes=None) -> tuple[Path | None, dict]:
+         notes=None, cmd_tail=None) -> tuple[Path | None, dict]:
     tmp = out.with_name(f"{out.stem}.{os.getpid()}.{secrets.token_hex(4)}.tmp.scip")
     full = list(cmd)
     if out_path_arg:
         full += [f"{out_path_arg}={tmp}"] if out_flag_style == "eq" else [out_path_arg, str(tmp)]
+    if cmd_tail:
+        full += list(cmd_tail)
     t0 = time.time()
     try:
         try:

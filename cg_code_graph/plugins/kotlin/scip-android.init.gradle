@@ -1,0 +1,111 @@
+// cg init script for scip-java on Android / FAIL_ON_PROJECT_REPOS builds (#99).
+// Applied as: scip-java index --output=... --init-script <this file> <tasks...>
+// 1. Settings repositories win, so the repository the scip-java Gradle plugin adds is accepted.
+// 2. Android variant compile tasks (compileDebugKotlin, compileDebugJavaWithJavac, ...) receive the
+//    same SCIP compiler-plugin arguments as the JVM compileJava / compileKotlin tasks.
+// 3. Shard output stays under the usual targetroot; scip-java aggregates it into one index.
+
+def preferSettings(settings) {
+    try {
+        def drm = settings.dependencyResolutionManagement
+        if (drm != null) {
+            drm.repositoriesMode.set(org.gradle.api.initialization.resolve.RepositoriesMode.PREFER_SETTINGS)
+        }
+    } catch (Throwable ignored) {
+    }
+}
+
+try {
+    settingsEvaluated { settings -> preferSettings(settings) }
+} catch (Throwable ignored) {
+}
+
+gradle.beforeProject { p ->
+    try {
+        if (p == p.rootProject) {
+            preferSettings(p.gradle.settings)
+        }
+    } catch (Throwable ignored) {
+    }
+}
+
+def scipArgsOf(javaCompile) {
+    if (javaCompile == null) {
+        return []
+    }
+    try {
+        return (javaCompile.options.compilerArgs ?: []).findAll { a ->
+            def s = a == null ? "" : a.toString()
+            s.contains("scip") || s.startsWith("-Xplugin")
+        }
+    } catch (Throwable ignored) {
+        return []
+    }
+}
+
+def copyKotlinPlugin(fromTask, toTask) {
+    if (fromTask == null || toTask == null || fromTask == toTask) {
+        return
+    }
+    try {
+        if (fromTask.hasProperty("compilerOptions") && toTask.hasProperty("compilerOptions")) {
+            def src = fromTask.compilerOptions
+            def dst = toTask.compilerOptions
+            if (src.hasProperty("freeCompilerArgs") && dst.hasProperty("freeCompilerArgs")) {
+                def extra = (src.freeCompilerArgs.getOrElse([]) as List).findAll { a ->
+                    def s = a == null ? "" : a.toString()
+                    s.contains("scip") || s.contains("plugin")
+                }
+                extra.each { a ->
+                    if (!dst.freeCompilerArgs.getOrElse([]).contains(a)) {
+                        dst.freeCompilerArgs.add(a)
+                    }
+                }
+            }
+        }
+    } catch (Throwable ignored) {
+    }
+    try {
+        if (fromTask.hasProperty("pluginClasspath") && toTask.hasProperty("pluginClasspath")) {
+            toTask.pluginClasspath.from(fromTask.pluginClasspath)
+        }
+    } catch (Throwable ignored) {
+    }
+}
+
+gradle.projectsLoaded {
+    rootProject.allprojects { p ->
+        p.afterEvaluate {
+            def android = ["com.android.application", "com.android.library",
+                           "com.android.dynamic-feature", "com.android.test"].any { id ->
+                try {
+                    p.plugins.hasPlugin(id)
+                } catch (Throwable ignored) {
+                    false
+                }
+            }
+            if (!android) {
+                return
+            }
+            def javaSrc = p.tasks.findByName("compileJava")
+            def ktSrc = p.tasks.findByName("compileKotlin")
+            def extraJava = scipArgsOf(javaSrc)
+            p.tasks.configureEach { t ->
+                def n = t.name
+                if (n ==~ /compile\w+JavaWithJavac/ && extraJava) {
+                    try {
+                        extraJava.each { a ->
+                            if (!t.options.compilerArgs.contains(a)) {
+                                t.options.compilerArgs << a
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (n ==~ /compile\w+Kotlin/ && n != "compileKotlin") {
+                    copyKotlinPlugin(ktSrc, t)
+                }
+            }
+        }
+    }
+}

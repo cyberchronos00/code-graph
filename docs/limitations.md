@@ -118,6 +118,7 @@ cg describes the indexed code. It does not model what a process does at run time
 ## State tracking
 
 - Kotlin `$name` / `${expr}` inside a string, and a field used through an extension receiver, record `READS_PROP` / `WRITES_PROP`. A name that is not a stored property or Compose local of the enclosing declaration binds nothing.
+- Java field reads bind `this.x` / `v.x` when `v`'s type is a project class. An untyped receiver is not guessed by field name. Android exact mode still needs the SDK; a module whose variant compile writes no SCIP shards stays heuristic.
 - Swift `@AppStorage` / `@SceneStorage` keys are literal strings. A key built from a constant or a variable is not linked with `SHARES_STORAGE`.
 - `cg lint async-state` findings stay heuristic. Precision samples live in `tests/async_precision_fixture` (invented). A cache key or echo guard that a helper builds in another function is not followed.
 

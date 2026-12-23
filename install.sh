@@ -13,6 +13,7 @@ PKG="cg-code-graph"
 OLD_PKG="codegraph"   # the package name up to v0.9.0 (installs from the git URL)
 MIN_PY="3.11"
 SCIP_JAVA_13="0.13.1"
+SCIP_JAVA_14="0.14.2"
 ACTION="install"; VERSION=""; SOURCE=""; WITH=""; EXTRACTORS=1; DRY=0
 BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
 ORIG_PATH="$PATH"
@@ -183,23 +184,28 @@ with_kotlin() {
   else
     say "$label: scip-java not found. Install coursier (https://get-coursier.io, no sudo), then: cs install scip-java"
   fi
-  # scip-java 0.13 (Kotlin 2.2.0 - 2.2.10) next to the coursier one (0.12, Kotlin <= 2.1): cg picks the release that
-  # fits the build's Kotlin version (docs/kotlin.md#exact-mode)
-  sj13="$HOME/.local/bin/scip-java-$SCIP_JAVA_13"
-  if [ -x "$sj13" ] || [ -x "$HOME/tools/scip-java-$SCIP_JAVA_13/scip-java" ]; then say "$label: scip-java $SCIP_JAVA_13 already installed"
-  elif command -v curl >/dev/null 2>&1; then
-    say "$label: installing the scip-java $SCIP_JAVA_13 launcher (Kotlin 2.2.0 - 2.2.10) as $sj13"
-    base="https://github.com/scip-code/scip-java/releases/download/v$SCIP_JAVA_13/scip-java-v$SCIP_JAVA_13"
-    run mkdir -p "$HOME/.local/bin"
-    run curl -fsSL -o "$sj13.part" "$base"
-    run curl -fsSL -o "$sj13.sha256" "$base.sha256"
-    if [ "$DRY" != 1 ]; then
-      want=$(cut -d' ' -f1 < "$sj13.sha256"); got=$( (sha256sum "$sj13.part" 2>/dev/null || shasum -a 256 "$sj13.part") | cut -d' ' -f1)
-      rm -f "$sj13.sha256"
-      if [ -n "$want" ] && [ "$want" = "$got" ]; then chmod +x "$sj13.part" && mv "$sj13.part" "$sj13"
-      else rm -f "$sj13.part"; say "$label: scip-java $SCIP_JAVA_13 checksum mismatch, not installed"; fi
+  # scip-java 0.13.1 (Kotlin 2.2.0 - 2.2.10) and 0.14.2 (Kotlin 2.2.20+) next to the coursier one (0.12, Kotlin <= 2.1):
+  # cg picks the release that fits the build's Kotlin version (docs/kotlin.md#exact-mode)
+  install_scip_java_launcher() {
+    ver="$1"; range="$2"
+    dest="$HOME/.local/bin/scip-java-$ver"
+    if [ -x "$dest" ] || [ -x "$HOME/tools/scip-java-$ver/scip-java" ]; then say "$label: scip-java $ver already installed"
+    elif command -v curl >/dev/null 2>&1; then
+      say "$label: installing the scip-java $ver launcher ($range) as $dest"
+      base="https://github.com/scip-code/scip-java/releases/download/v$ver/scip-java-v$ver"
+      run mkdir -p "$HOME/.local/bin"
+      run curl -fsSL -o "$dest.part" "$base"
+      run curl -fsSL -o "$dest.sha256" "$base.sha256"
+      if [ "$DRY" != 1 ]; then
+        want=$(cut -d' ' -f1 < "$dest.sha256"); got=$( (sha256sum "$dest.part" 2>/dev/null || shasum -a 256 "$dest.part") | cut -d' ' -f1)
+        rm -f "$dest.sha256"
+        if [ -n "$want" ] && [ "$want" = "$got" ]; then chmod +x "$dest.part" && mv "$dest.part" "$dest"
+        else rm -f "$dest.part"; say "$label: scip-java $ver checksum mismatch, not installed"; fi
+      fi
     fi
-  fi
+  }
+  install_scip_java_launcher "$SCIP_JAVA_13" "Kotlin 2.2.0 - 2.2.10"
+  install_scip_java_launcher "$SCIP_JAVA_14" "Kotlin 2.2.20+"
   say "$label: exact mode runs the project's Gradle / Maven build; opt in per run with CG_KOTLIN_SCIP=1 or CG_JAVA_SCIP=1 (one scip-java run serves both)"
 }
 
