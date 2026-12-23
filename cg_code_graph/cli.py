@@ -483,7 +483,8 @@ def _main(argv=None):
                                          "stores, third-party HTTP hosts): users, entry points, address and credential sources")
     p.add_argument("pattern", nargs="?", help="external id, substring or glob (`external:postgres:*`, `redis`)")
     p.add_argument("--db", required=True); p.add_argument("--json", action="store_true")
-    p.add_argument("--protocol", help="postgres, mysql, redis, smtp, amqp, mongodb, ldap, ssh, sftp, scp, ftp, ftps, "
+    p.add_argument("--protocol", help="postgres, mysql, redis, smtp, smtps, imap, imaps, pop3, pop3s, mail, "
+                                         "amqp, mongodb, ldap, ssh, sftp, scp, ftp, ftps, "
                                          "tftp, smb, telnet, rdp, vnc, s3, https, aws, saas, ...")
     p.add_argument("--host", help="only systems whose id, host or target contains this host name")
     p.add_argument("--source", help="address or credential source: literal, env, env-example, compose, config")

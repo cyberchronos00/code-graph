@@ -1458,11 +1458,13 @@ def external_systems(pattern: str | None = None, protocol: str | None = None, so
     hosts, object stores (external:<protocol>:<target>, target host:port when known from a DSN, .env.example or a
     docker-compose service, else env:<KEY>) and third-party HTTP hosts; per system the code and logical connections
     using it (CONNECTS_TO), the entry points reaching them, the address source and the credential source (location
-    only, never the value), TLS when known. protocol: postgres | mysql | redis | smtp | amqp | mongodb | ldap | ssh |
+    only, never the value), TLS when known. protocol: postgres | mysql | redis | smtp | smtps | imap | imaps |
+    pop3 | pop3s | mail | amqp | mongodb | ldap | ssh |
     sftp | scp | ftp | ftps | tftp | smb | telnet | rdp | vnc | s3 | https | aws | saas ...; source: literal | env |
     env-example | compose | config; tls_off: only plaintext systems; host: substring of the host / id (`api.stripe.com`).
     SSH / SFTP nodes carry host_key_check (on / off / unknown) and auth (password / key / agent). RDP / VNC are
-    inventory only."""
+    inventory only. Mail transports carry tls_mode (implicit / starttls / none). `mail` lists SMTP / IMAP / POP3
+    and API mail providers (SES, SendGrid, Mailgun, Postmark)."""
     from .external import external, render_external
     from .coverage import endpoint_note
     out = render_external(external(_st(), pattern, protocol=protocol, source=source, tls_off=tls_off, host=host))

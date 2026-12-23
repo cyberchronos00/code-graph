@@ -25,6 +25,7 @@ Third-party HTTP origins (`http` nodes with origin_kind = other) become real `ex
 nodes (`http` → port 80, `https` → 443, or the explicit port) with CONNECTS_TO from the calling function
 (`via` http). Template hosts and loopback addresses stay unattached; `cg external` reads those nodes
 (no query-time adapter). Remote access and file transfer (#43) add `external:ssh|sftp|scp|ftp|ftps|tftp|smb|telnet|rdp|vnc`.
+Email transports (#44) add SMTP / IMAP / POP3 (`tls_mode` implicit / starttls / none; `scheme` smtps / imaps / pop3s).
 """
 from __future__ import annotations
 
@@ -69,7 +70,8 @@ PREFIXES = [("DATABASE", None), ("DB", None), ("POSTGRES", "postgres"), ("POSTGR
             ("SFTP", "sftp"), ("SSH", "ssh"), ("SCP", "scp"), ("FTP", "ftp"), ("FTPS", "ftps"),
             ("TFTP", "tftp"), ("SMB", "smb"), ("CIFS", "smb"), ("TELNET", "telnet"),
             ("RDP", "rdp"), ("VNC", "vnc"), ("S3", "s3"), ("MINIO", "s3"), ("NATS", "nats"),
-            ("KAFKA", "kafka"), ("MQTT", "mqtt"), ("IMAP", "imap"), ("CLICKHOUSE", "clickhouse")]
+            ("KAFKA", "kafka"), ("MQTT", "mqtt"), ("IMAP", "imap"), ("POP3", "pop3"),
+            ("POP", "pop3"), ("CLICKHOUSE", "clickhouse")]
 ADDRESS = ("URL", "URI", "DSN", "HOST", "HOSTNAME", "SERVER", "ENDPOINT", "ADDR", "ADDRESS", "BROKERS")
 SECRET = ("PASSWORD", "PASS", "PASSWD", "SECRET", "TOKEN", "SECRET_KEY", "SECRET_ACCESS_KEY", "KEY", "AUTH")
 IMAGES = [("postgis", "postgres"), ("postgres", "postgres"), ("pgvector", "postgres"), ("timescale", "postgres"),
@@ -1245,6 +1247,8 @@ def attach(builder, root: Path) -> dict:
     attach_laravel_clients(builder, root, st)
     from .remote_access import attach_remote
     attach_remote(builder, root, node, cred, st)
+    from .mail_systems import attach_mail
+    attach_mail(builder, root, node, cred, st)
 
     # Brokers declared only in compose: a node with no CONNECTS_TO (#158). Skip a service a client fact
     # already turned into the same protocol + host / deployment name.
@@ -1514,6 +1518,41 @@ def _cred_kind(key: str) -> str:
 
 
 # ------------------------------------------------------------------ query: cg external / MCP external_systems
+MAIL_SAAS = {"sendgrid", "mailgun", "postmark", "resend"}
+MAIL_FAMILY = {"smtp": "smtp", "smtps": "smtp", "imap": "imap", "imaps": "imap",
+               "pop3": "pop3", "pop3s": "pop3"}
+IMPLICIT_TLS_PORT = {"smtp": 465, "imap": 993, "pop3": 995}
+
+
+def _protocol_match(s: dict, protocol: str) -> bool:
+    """`--protocol mail` is SMTP / IMAP / POP3 plus API mail providers. `smtps` / `imaps` / `pop3s`
+    keep implicit-TLS transports of that family; `smtp` / `imap` / `pop3` keep the whole family."""
+    p = (protocol or "").lower()
+    proto = (s.get("protocol") or "").lower()
+    a = s.get("attrs") or {}
+    nid = s.get("id") or ""
+    scheme = str(a.get("scheme") or proto).lower()
+    if p == "mail":
+        if proto in ("smtp", "imap", "pop3"):
+            return True
+        if proto == "saas" and (a.get("target") in MAIL_SAAS or nid.rsplit(":", 1)[-1] in MAIL_SAAS):
+            return True
+        if nid.startswith("external:aws:ses"):
+            return True
+        return False
+    if p in ("smtps", "imaps", "pop3s"):
+        family = MAIL_FAMILY[p]
+        if proto != family and scheme != p:
+            return False
+        mode = a.get("tls_mode")
+        port = a.get("port")
+        return (mode == "implicit" or scheme == p or proto == p
+                or (a.get("tls") is True and port == IMPLICIT_TLS_PORT.get(family)))
+    if p in ("smtp", "imap", "pop3"):
+        return proto == p or scheme in (p, p + "s") or proto == p + "s"
+    return proto == p
+
+
 def external(st, pattern: str | None = None, protocol: str | None = None, source: str | None = None,
              tls_off: bool = False, max_items: int = 200, host: str | None = None) -> dict:
     import fnmatch
@@ -1525,7 +1564,7 @@ def external(st, pattern: str | None = None, protocol: str | None = None, source
     out = []
     for s in sorted(systems, key=lambda x: x["id"]):
         a = s["attrs"]
-        if protocol and s["protocol"] != protocol:
+        if protocol and not _protocol_match(s, protocol):
             continue
         if source and a.get("address_source") != source and a.get("credential_source") != source:
             continue
@@ -1589,6 +1628,12 @@ def render_external(res: dict, max_items: int = 60) -> str:
             bits.append("tls" if a["tls"] else "plaintext")
         if a.get("tls_verify") is False:
             bits.append("tls verify off")
+        if a.get("tls_mode") and a.get("tls_mode") != "unknown":
+            bits.append(f"tls {a['tls_mode']}")
+        if a.get("builder_dangerous"):
+            bits.append("builder_dangerous")
+        if a.get("ignore_tls"):
+            bits.append("ignoreTLS")
         if a.get("host_key_check"):
             bits.append(f"host key {a['host_key_check']}")
         if a.get("inventory_only"):
