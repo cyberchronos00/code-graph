@@ -29,6 +29,7 @@ tree-sitter-swift 0.7.3 and 0.7.4 (same graph on both) rewrite some sources befo
 |---|---|
 | `CG_SWIFT_INDEX=1` | root `Package.swift`: `swift build --enable-index-store` into `<cache root>/swift-build/` (default `~/.cache/cg`; never the checkout). Reused while sources, manifests, and the toolchain match. `CG_NO_CACHE=1` forces a run; `CG_INDEXER_TIMEOUT` caps it |
 | `CG_SWIFT_INDEX_STORE` | an existing store (Xcode `DerivedData/…/Index.noindex/DataStore`, or `Index/DataStore` before Xcode 14; CI `.build/<triple>/debug/index/store`). Paths recorded on another machine map onto this checkout: under the project root, then under `CG_SWIFT_INDEX_ROOT` (the build machine's checkout), then a unique prefix inferred from suffix matches, then the longest project-relative suffix. Stats record `index_path_remap` (`how`, `mapped`, `remapped`, `index_root`) |
+| `.cg.yaml` `platforms.swift_index_stores` | one store per SDK (`ios`, `macos`, …). Exact edges carry `exact_target`. A missing store leaves that SDK heuristic. `CG_SWIFT_INDEX_STORE` wins when set |
 | `CG_SWIFT_INDEX_ROOT` | the checkout path written into a handed-off store, when it differs from this project's root |
 | `CG_SWIFT`, `CG_LIBINDEXSTORE` | `swift` and `libIndexStore` when they are not on `PATH` or next to `swift` |
 

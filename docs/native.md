@@ -18,7 +18,7 @@ Exact mode runs when the indexer is installed. `CG_RUST_SCIP=0` or `CG_C_SCIP=0`
 | indexer | how |
 |---|---|
 | `rust-analyzer scip` | a root `Cargo.toml` (`cargo metadata`, or the manifests if cargo is missing). Build scripts and proc-macros stay off unless `CG_RUST_BUILD_SCRIPTS=1`. Cargo features are `all` |
-| `scip-clang` | a `compile_commands.json` at the root, under `build*/`, `out/`, `cmake-build-*/`, or at `CG_COMPDB`. One database is one configuration |
+| `scip-clang` | a `compile_commands.json` at the root, under `build*/`, `out/`, `cmake-build-*/`, or at `CG_COMPDB`. `.cg.yaml` `platforms.compile_commands` runs one database per target; `platforms.c_scip` reads a prebuilt index per target |
 | prebuilt index | `CG_RUST_SCIP_FILE` or `CG_C_SCIP_FILE` |
 
 | still heuristic | why |

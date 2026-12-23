@@ -26,6 +26,7 @@ A scip-java index replaces name-based call edges. Ids stay the syntax layer's, s
 | `cg index --scip index.scip` | Kotlin documents go to this plugin, not the generic SCIP importer |
 | `CG_KOTLIN_SCIP_FILE` | a prebuilt index |
 | `CG_KOTLIN_SCIP=1` | cg runs `scip-java index` (cache `~/.cache/cg/scip`; `CG_NO_CACHE=1` forces a run; `CG_INDEXER_TIMEOUT` caps it). `CG_JAVA_SCIP=1` starts the same run; one project root is indexed once and both plugins read it |
+| `.cg.yaml` `platforms.kotlin_scip` | one prebuilt SCIP index per KMP target (`android`, `jvm`, …). Exact edges carry `exact_target`. `--scip` wins when passed |
 
 | scip-java | Kotlin (Gradle builds checked) | install |
 |---|---|---|

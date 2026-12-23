@@ -125,6 +125,26 @@ def find_java() -> str | None:
     return shutil.which("java")
 
 
+def find_target_indexes(project, files: list[str], lang: str = "kotlin") -> list[tuple[str | None, Path | None, dict]]:
+    """Per-KMP-target SCIP indexes from `.cg.yaml` platforms.kotlin_scip, else the single shared index."""
+    pc = ((project.options.get("config") or {}).get("platforms") or {})
+    per = pc.get("kotlin_scip") if lang == "kotlin" else None
+    if per and not project.options.get("scip"):
+        from ...platforms import resolve_under
+        out = []
+        for target, raw in per.items():
+            path = resolve_under(project.root, raw)
+            if path.is_file() and _has_lang_docs(str(path), lang):
+                _consume(project, str(path), lang)
+                out.append((target, path, {"source": "platforms.kotlin_scip", "path": str(path), "target": target}))
+            else:
+                why = "does not exist" if not path.is_file() else "has no Kotlin documents"
+                out.append((target, None, {"status": f"platforms.kotlin_scip {target}: {path} {why}", "target": target}))
+        return out
+    path, info = find_index(project, files, lang)
+    return [(None, path, info)]
+
+
 def find_index(project, files: list[str], lang: str = "kotlin") -> tuple[Path | None, dict]:
     """(SCIP path or None, info). info["status"] explains a missing index.
 

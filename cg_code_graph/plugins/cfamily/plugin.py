@@ -7,8 +7,9 @@ Heuristic mode (no compile database, or scip-clang not installed): name-based re
 layer; every resolved reference is labelled `heuristic`.
 
 The compile database is looked up at $CG_COMPDB, <root>/compile_commands.json, <root>/build*/,
-<root>/out/, <root>/cmake-build-*/. Generate one with `cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON` or
-`bear -- make`. See docs/native.md.
+<root>/out/, <root>/cmake-build-*/. `.cg.yaml` platforms.compile_commands maps one database per target
+build; exact mode runs scip-clang once per database (or reads platforms.c_scip). Generate one with
+`cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON` or `bear -- make`. See docs/native.md.
 """
 from __future__ import annotations
 
@@ -92,6 +93,24 @@ def find_compdb(root: Path) -> Path | None:
     return next((c.resolve() for c in cands if c.exists()), None)
 
 
+def target_compdbs(root: Path, project: Project | None = None) -> list[tuple[str | None, Path]]:
+    """`.cg.yaml` platforms.compile_commands (target -> compile_commands.json), else the single discovered database."""
+    from ...platforms import resolve_under
+    pc = (((project.options.get("config") if project is not None else None) or {}).get("platforms") or {})
+    per = pc.get("compile_commands") or {}
+    out = []
+    for target, raw in per.items():
+        p = resolve_under(root, raw)
+        if p.is_dir():
+            p = p / "compile_commands.json"
+        if p.exists():
+            out.append((target, p.resolve()))
+    if out:
+        return out
+    one = find_compdb(root)
+    return [(None, one)] if one else []
+
+
 def _kind_ok(suffix: str, kind: str) -> bool:
     """SCIP descriptor suffix vs syntactic kind: a namespace (`/`) never matches an item, methods/functions are `(`,
     types `#`, fields / globals / enumerators `.`, macros `!`."""
@@ -119,7 +138,7 @@ class CFamilyPlugin(LanguagePlugin):
         if cg_env("CFAMILY") == "0":
             return False
         root = project.root
-        if find_compdb(root):
+        if find_compdb(root) or target_compdbs(root, project):
             return True
         # another language owns the repo (incl. Python/Django and Dart/Flutter, whose desktop runners ship C++ sources)
         other_lang = any(project.exists(m) for m in ("Cargo.toml", "package.json", "composer.json", "go.mod", "pyproject.toml",
@@ -155,10 +174,14 @@ class CFamilyPlugin(LanguagePlugin):
         files = list(source_files(self.root, project=project))
         self.file_report = {"seen": files, "skipped_oversize": []}
         is_cpp = any(os.path.splitext(f)[1] in CPP_EXT for f in files)
-        self.compdb_path = find_compdb(self.root)
-        self.compdb = self._read_compdb(self.compdb_path) if self.compdb_path else {}
+        self.compdbs = target_compdbs(self.root, project)
+        self.compdb_path = self.compdbs[0][1] if self.compdbs else None
+        self.compdb = self._merge_compdbs(self.compdbs)
         stats["compile_database"] = str(self.compdb_path.relative_to(self.root) if self.compdb_path and self.compdb_path.is_relative_to(self.root)
                                         else self.compdb_path) if self.compdb_path else None
+        if len(self.compdbs) > 1 or (self.compdbs and self.compdbs[0][0]):
+            stats["compile_databases"] = {t or "host": str(p.relative_to(self.root) if p.is_relative_to(self.root) else p)
+                                          for t, p in self.compdbs}
         stats["translation_units_in_compdb"] = len(self.compdb)
         scen = (project.options.get("gates") or [None])[0]
         self.scen = G.Scenario(scen)
@@ -194,16 +217,10 @@ class CFamilyPlugin(LanguagePlugin):
         mode = "heuristic"
         scip_info = None
         if cg_env("C_SCIP", "1") != "0":
-            if self.compdb_path:
-                scip_path, scip_info = self._run_scip()
-                if scip_path:
-                    self._import_scip(scip_path, stats)
-                    mode = "scip"
-                    if self._scip_warning:
-                        scip_info["warning"] = self._scip_warning
-            else:
-                scip_info = {"status": "no compile_commands.json found; heuristic mode. Generate one with "
-                                       "`cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON` or `bear -- make` (docs/native.md)"}
+            mode, scip_info = self._exact(project, stats)
+            if mode != "scip" and not self.compdb_path:
+                scip_info = scip_info or {"status": "no compile_commands.json found; heuristic mode. Generate one with "
+                                          "`cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON` or `bear -- make` (docs/native.md)"}
         self._inc = self._resolve_includes(stats)
         if mode == "heuristic":
             self._heuristic_refs(stats)
@@ -217,6 +234,87 @@ class CFamilyPlugin(LanguagePlugin):
         if scip_info:
             out["scip"] = scip_info
         return out
+
+    def _merge_compdbs(self, dbs: list[tuple[str | None, Path]]) -> dict:
+        """Union of translation units. A `-D` value that disagrees across target databases is dropped (unknown)."""
+        merged: dict = {}
+        conflict: set[tuple[str, str]] = set()
+        for _t, path in dbs:
+            for rel, ent in self._read_compdb(path).items():
+                cur = merged.get(rel)
+                if cur is None:
+                    merged[rel] = {"includes": list(ent["includes"]), "defines": list(ent["defines"])}
+                    continue
+                for inc in ent["includes"]:
+                    if inc not in cur["includes"]:
+                        cur["includes"].append(inc)
+                have = {d.split("=", 1)[0]: d for d in cur["defines"]}
+                for d in ent["defines"]:
+                    name = d.split("=", 1)[0]
+                    if name in have and have[name] != d:
+                        conflict.add((rel, name))
+                    elif name not in have:
+                        cur["defines"].append(d)
+                        have[name] = d
+        for rel, name in conflict:
+            if rel in merged:
+                merged[rel]["defines"] = [d for d in merged[rel]["defines"] if d.split("=", 1)[0] != name]
+        return merged
+
+    def _exact(self, project: Project, stats) -> tuple[str, dict | None]:
+        """scip-clang (or a prebuilt index) per target compile database / platforms.c_scip."""
+        from ...platforms import resolve_under, snapshot_confidence, tag_exact_target
+        pc = ((project.options.get("config") or {}).get("platforms") or {})
+        pre_files = pc.get("c_scip") or {}
+        if cg_env("C_SCIP_FILE"):
+            scip_path, scip_info = self._run_scip()
+            if scip_path:
+                self._import_scip(scip_path, stats)
+                if self._scip_warning:
+                    scip_info["warning"] = self._scip_warning
+                return "scip", scip_info
+            return "heuristic", scip_info
+        if pre_files:
+            per, mode, info = [], "heuristic", {"source": "platforms.c_scip"}
+            for target, raw in pre_files.items():
+                path = resolve_under(self.root, raw)
+                if not path.is_file():
+                    per.append({"target": target, "status": f"{path} does not exist"})
+                    continue
+                before = snapshot_confidence(self.b)
+                self._import_scip(path, stats)
+                tag_exact_target(self.b, before, target)
+                per.append({"target": target, "path": str(path), "mode": "scip"})
+                mode = "scip"
+            info["per_target"] = per
+            return mode, info
+        if not self.compdbs:
+            return "heuristic", None
+        if len(self.compdbs) == 1 and self.compdbs[0][0] is None:
+            scip_path, scip_info = self._run_scip()
+            if scip_path:
+                self._import_scip(scip_path, stats)
+                if self._scip_warning:
+                    scip_info["warning"] = self._scip_warning
+                return "scip", scip_info
+            return "heuristic", scip_info
+        per, mode, info = [], "heuristic", {"source": "platforms.compile_commands"}
+        host_path = self.compdb_path
+        for target, path in self.compdbs:
+            self.compdb_path = path
+            scip_path, one = self._run_scip()
+            if scip_path:
+                before = snapshot_confidence(self.b)
+                self._import_scip(scip_path, stats)
+                tag_exact_target(self.b, before, target)
+                per.append({"target": target, "path": str(path), "mode": "scip", **{k: one[k] for k in ("cache",) if k in one}})
+                mode = "scip"
+            else:
+                per.append({"target": target, "status": one.get("status")})
+                info.setdefault("status", one.get("status"))
+        self.compdb_path = host_path
+        info["per_target"] = per
+        return mode, info
 
     def _read_compdb(self, p: Path) -> dict:
         try:

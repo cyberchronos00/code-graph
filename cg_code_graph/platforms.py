@@ -41,13 +41,13 @@ from . import presets
 # dependency / VCS directories every walk skips (cg_code_graph/presets/common.yaml skip_dirs)
 COMMON_SKIP = presets.skip_dirs("common")
 
-KNOWN = ("windows", "linux", "macos", "ios", "android", "web", "tvos", "watchos", "visionos")
+KNOWN = ("windows", "linux", "macos", "ios", "android", "web", "tvos", "watchos", "visionos", "jvm")
 DESKTOP = ("windows", "linux", "macos")
 APPLE = ("macos", "ios", "tvos", "watchos", "visionos")
 ALIASES = {"win": "windows", "win32": "windows", "win64": "windows", "darwin": "macos", "mac": "macos", "osx": "macos",
            "macosx": "macos", "iphoneos": "ios", "iphone": "ios", "ipados": "ios", "browser": "web", "wasm": "web",
            "wasm32": "web", "js": "web", "emscripten": "web", "appletvos": "tvos", "xros": "visionos",
-           "visionos": "visionos", "tvos": "tvos", "watchos": "watchos"}
+           "visionos": "visionos", "tvos": "tvos", "watchos": "watchos", "java": "jvm", "jdk": "jvm"}
 APPLE_SRC = re.compile(r"\.(swift|c|h|cc|cpp|cxx|hh|hpp|hxx|m|mm)$")    # what an Xcode project compiles
 IPHONE_FAMILY = {"ios", "tvos", "watchos", "visionos"}
 UNIX = ("linux", "macos", "ios", "android", "tvos", "watchos", "visionos")
@@ -171,6 +171,7 @@ C_FACTS: dict[str, dict[str, str | None]] = {
                  "TARGET_OS_WATCH": "0", "TARGET_OS_VISION": "1", "TARGET_OS_MACCATALYST": "0", "__APPLE_CC__": None},
     "web": {"__EMSCRIPTEN__": "1", "EMSCRIPTEN": None, "__wasm__": "1", "__wasm32__": None, "__wasm64__": None,
             "__unix__": "1", "__unix": "1", "unix": None},
+    "jvm": {},                         # a KMP JVM target is not an OS; C platform macros stay undefined
 }
 C_OTHER_OS = ("__FreeBSD__", "__OpenBSD__", "__NetBSD__", "__DragonFly__", "__sun", "__sun__", "_AIX", "__HAIKU__",
               "__Fuchsia__", "__QNX__", "__CYGWIN32__", "__MSYS__", "__hpux", "__GNU__", "__OS400__", "__VMS", "__MVS__",
@@ -248,6 +249,36 @@ def mark(builder, file: str, start: int, end: int, cond: Cond, line: int | None 
         return
     builder.platform_marks.append({"file": file, "start": start, "end": end, "scol": scol, "ecol": ecol, "cond": cond,
                                    "line": line or start, "nodes": nodes})
+
+
+def snapshot_confidence(builder) -> dict:
+    """Edge key -> confidence, so a later exact upgrade of a heuristic edge is visible."""
+    return {k: e.confidence for k, e in builder.edges.items()}
+
+
+def tag_exact_target(builder, before: dict, target: str | None) -> None:
+    """Tag exact / resolved edges this target's index added or upgraded. An edge a later target also
+    produces lists every such target on `exact_targets`."""
+    if not target:
+        return
+    for key, e in builder.edges.items():
+        if e.confidence not in ("exact", "resolved"):
+            continue
+        was = before.get(key)
+        if was not in ("exact", "resolved"):
+            e.attrs["exact_target"] = target
+            continue
+        prev = e.attrs.get("exact_target")
+        listed = list(e.attrs.get("exact_targets") or ([prev] if prev else []))
+        if listed and target not in listed:
+            listed.append(target)
+            e.attrs["exact_targets"] = listed
+            e.attrs.pop("exact_target", None)
+
+
+def resolve_under(root: Path, path: str) -> Path:
+    p = Path(path)
+    return p if p.is_absolute() else (Path(root) / p)
 
 
 def _combine(vals: list[dict]) -> dict:
@@ -380,7 +411,7 @@ def declared_targets(root: Path, cfg: dict, marks: list, langs: set[str]) -> tup
             if _has_dep(root, dep):
                 src.setdefault(t, f"{dep} dependency")
     if not src:                     # Kotlin Multiplatform first: its iosApp/ Xcode project is one consumer of it
-        _kmp_targets(root, src)
+        _kmp_targets(root, src, cfg)
     if not src:
         xcode = _swift_package_targets(root, src)
         if src and not xcode:   # SwiftPM platforms: only sets Apple minimums; it builds elsewhere too: the targets
@@ -437,6 +468,7 @@ KMP_TARGET = [(re.compile(r"\b(?:androidTarget|android|androidLibrary|androidNat
 _KMP_PLUGIN = re.compile(r"kotlin\s*\(\s*\"multiplatform\"|kotlin\.multiplatform\b|['\"]kotlin-multiplatform['\"]|"
                          r"plugins\.(?:kotlin\.)?(?:kotlinM|m)ultiplatform\b|plugins\.kmp\b")
 _KMP_DESKTOP = re.compile(r"\bjvm\s*\(\s*\"desktop\"|compose\.desktop\b|\bcompose\s*\.\s*desktop\s*\{")
+_KMP_JVM = re.compile(r"\bjvm\s*[({]")
 
 
 def _swift_package_targets(root: Path, src: dict) -> bool:
@@ -458,11 +490,18 @@ def _swift_package_targets(root: Path, src: dict) -> bool:
     return any(" target " in w for w in ab["targets"].values()) and not (root / "Package.swift").is_file()
 
 
-def _kmp_targets(root: Path, src: dict) -> None:
+def jvm_platforms(cfg: dict | None) -> tuple[str, ...]:
+    """Platforms a plain KMP `jvm()` / `jvmMain` maps to: `jvm` (default) or desktop OS targets."""
+    mode = ((cfg or {}).get("platforms") or {}).get("jvm") or "jvm"
+    return DESKTOP if mode == "desktop" else ("jvm",)
+
+
+def _kmp_targets(root: Path, src: dict, cfg: dict | None = None) -> None:
     """Kotlin Multiplatform targets declared in the `kotlin { }` block of build.gradle(.kts) (root, one or two levels
-    down): androidTarget(), iosArm64(), jvm("desktop"), js(), wasmJs(), linuxX64(), mingwX64(), macosArm64()."""
+    down): androidTarget(), iosArm64(), jvm(), jvm("desktop"), js(), wasmJs(), linuxX64(), mingwX64(), macosArm64()."""
     files = [p for g in ("build.gradle.kts", "build.gradle", "*/build.gradle.kts", "*/build.gradle",
                          "*/*/build.gradle.kts", "*/*/build.gradle") for p in root.glob(g)]
+    jvm_plats = jvm_platforms(cfg)
     for f in sorted(set(files)):
         if not f.is_file() or not COMMON_SKIP.isdisjoint(f.relative_to(root).parts):
             continue
@@ -478,6 +517,10 @@ def _kmp_targets(root: Path, src: dict) -> None:
         if _KMP_DESKTOP.search(txt):
             for d in DESKTOP:
                 src.setdefault(d, f"{where} kotlin {{ jvm(\"desktop\") }}")
+        elif _KMP_JVM.search(txt):
+            label = "desktop" if jvm_plats == DESKTOP else "jvm"
+            for d in jvm_plats:
+                src.setdefault(d, f"{where} kotlin {{ jvm() }} ({label})")
 
 
 def _positive(c: "Cond") -> bool:
