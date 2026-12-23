@@ -50,8 +50,12 @@ HEADS: dict[str, tuple[str, str]] = {
     "tests_covering": ("Use for which tests exercise a symbol, route or table (direct and transitive). affected "
                        "starts from changed files instead.", 'tests_covering(target="OrderService::place")'),
     "affected": ("Use with a list of changed files (or a git base): the tests and entry points they reach. For a "
-                 "review of a whole diff with callers and siblings use diff_impact.",
+                 "review of a whole diff with callers and siblings use diff_impact. tests_for adds runner-ready "
+                 "commands and uncovered symbols.",
                  'affected(files=["app/Services/OrderService.php"])'),
+    "tests_for": ("Use to pick the tests to run for a diff, a --since SHA, or named symbols / files: covering "
+                  "tests, why each matched, runner-ready commands, and production symbols with no test.",
+                  'tests_for(diff="main..HEAD", format="runner")'),
     "diff_impact": ("Use to review what a PR / diff affects: changed symbols, callers, callees, tests, siblings not "
                     "changed and possible duplicates. affected only lists tests and entry points.",
                     'diff_impact(base="origin/main", siblings=true)'),
@@ -178,7 +182,8 @@ def bad_args_hint(name: str, params: dict, required: list[str], args: dict, erro
 
 def unknown_tool_hint(name: str, tools: list[str]) -> str:
     close = difflib.get_close_matches(name, tools, n=3, cutoff=0.5)
-    alias = {"diff-impact": "diff_impact", "tests": "tests_covering", "find": "search", "grep": "search",
+    alias = {"diff-impact": "diff_impact", "tests": "tests_covering", "tests-for": "tests_for",
+             "find": "search", "grep": "search",
              "who_calls": "callers", "usages": "callers", "source": "snippet", "show": "node", "api-calls": "api_calls"}
     if name in alias and alias[name] in tools:
         close = [alias[name]] + [c for c in close if c != alias[name]]

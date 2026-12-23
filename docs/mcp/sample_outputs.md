@@ -25,7 +25,8 @@ Server: `code-graph`, DB: combined graph of `examples/bookstore-api` + `examples
 - `attack_surface`: Use for security review: findings plus inbound / outbound surface.
 - `llm_tools`: Use for LLM tools / MCP primitives the code offers to a model.
 - `tests_covering`: Use for which tests exercise a symbol, route or table (direct and transitive). affected starts from changed files instead.
-- `affected`: Use with a list of changed files (or a git base): the tests and entry points they reach. For a review of a whole diff with callers and siblings use diff_impact.
+- `affected`: Use with a list of changed files (or a git base): the tests and entry points they reach. For a review of a whole diff with callers and siblings use diff_impact. tests_for adds runner-ready commands and uncovered symbols.
+- `tests_for`: Use to pick the tests to run for a diff, a --since SHA, or named symbols / files: covering tests, why each matched, runner-ready commands, and production symbols with no test.
 - `node`: Use to inspect one symbol without reading its file: kind, file:line, doc, edge counts. search finds candidates; snippet prints the source.
 - `snippet`: Use instead of opening a whole file: the source of one symbol with line numbers. node gives metadata only.
 - `search`: Use to find a symbol's id or file when you only know part of its name (instead of grep). For one symbol's details use node; for its source use snippet.
