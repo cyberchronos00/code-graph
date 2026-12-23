@@ -15,18 +15,21 @@ JS / Dart caller --SENDS_TO--> endpoint:<protocol>:<module>#<method> --RECEIVED_
 |---|---|---|---|
 | `capacitor` | `endpoint:capacitor:Echo#echo` | `registerPlugin('Echo')`, `Capacitor.Plugins.Echo`, `nativePromise('Echo', 'echo')` | `@CapacitorPlugin` + `@PluginMethod`; Swift `CAPPlugin` / `CAP_PLUGIN` |
 | `react-native` | `endpoint:react-native:CalendarModule#createEvent` | `NativeModules.X`, `TurboModuleRegistry.get`, Expo `requireNativeModule` | `@ReactMethod` / `Native*Spec`; `RCT_EXPORT_METHOD`; Expo `Function` / `AsyncFunction` |
-| `flutter` | `endpoint:flutter:<channel>#<method>` | `MethodChannel.invokeMethod` (channel resolved through locals, fields, constants) | `call.method == "m"` / `when` / `switch` on that channel |
+| `react-native-view` | `endpoint:react-native-view:ColorBox` and `ColorBox#color` | `requireNativeComponent('ColorBox')`, `codegenNativeComponent`, Expo `requireNativeViewManager` / `View(...)`, JSX props | Android `ViewManager` / `SimpleViewManager` `getName()` and `@ReactProp`; iOS `RCT_EXPORT_VIEW_PROPERTY`; Expo `View` / `Prop` |
+| `flutter` | `endpoint:flutter:<channel>#<method>` | `MethodChannel.invokeMethod` (channel resolved through locals, fields, constants, constructor parameters, and a channel passed in from another file) | `call.method == "m"` / `when` / `switch` on that channel |
 | `flutter-event` | `endpoint:flutter-event:<channel>` | `EventChannel.receiveBroadcastStream()` | the channel's `StreamHandler` |
-| `cordova` | `endpoint:cordova:Toast#show` | `cordova.exec(..., 'Toast', 'show', ...)` (`www/` next to `plugin.xml` is indexed) | `execute` comparing `action`, or a `CDVPlugin` method. Service name from `<feature name>` |
-| `pigeon` | `endpoint:pigeon:NativeSyncApi#hashAssets` | a call on the generated `@HostApi()` class, including Riverpod `ref.read` of a `Provider<Api>` | the class that implements the generated interface. Definition files (`package:pigeon/`) supply the API when `*.g.dart` is git-ignored |
+| `flutter-message` | `endpoint:flutter-message:<channel>` | `BasicMessageChannel.send` | `setMessageHandler` |
+| `cordova` | `endpoint:cordova:Toast#show` | `cordova.exec(..., 'Toast', 'show', ...)` including a service / action held in a variable (`www/` next to `plugin.xml` is indexed) | `execute` comparing `action`, or a `CDVPlugin` method. Service name from `<feature name>` |
+| `cordova-event` | `endpoint:cordova-event:Keep#listen` | native `PluginResult.setKeepCallback(true)` | the JS `cordova.exec` success callback |
+| `pigeon` | `endpoint:pigeon:NativeSyncApi#hashAssets` | a call on the generated `@HostApi()` / `@EventChannelApi()` class, including Riverpod `ref.read` of a `Provider<Api>` | the class that implements the generated interface. Definition files (`package:pigeon/`) supply the API when `*.g.dart` is git-ignored |
 
 `direction = to_app` (the rest are `to_native`): a native `invokeMethod` on a known channel, a
 Pigeon `@FlutterApi()` call, and native events.
 
 | event id | from | to |
 |---|---|---|
-| `endpoint:react-native-event:<event>` | `emitDeviceEvent`, `sendEventWithName`, Expo `sendEvent`, a helper that forwards its event-name parameter | `addListener` on `NativeEventEmitter` / `DeviceEventEmitter` / an Expo module |
-| `endpoint:capacitor-event:<Plugin>#<event>` | `notifyListeners("evt")` | `Plugin.addListener` |
+| `endpoint:react-native-event:<event>` | `emitDeviceEvent`, `sendEventWithName`, Expo `sendEvent`, codegen `emitOnChange`, a Swift / ObjC / Kotlin / Java helper that forwards its event-name parameter | `addListener` on `NativeEventEmitter` / `DeviceEventEmitter` / an Expo module; a constant object (`CallsNativeEvents.AudioRouteChanged`) or a `switch` on the event name |
+| `endpoint:capacitor-event:<Plugin>#<event>` | `notifyListeners("evt")`, a Java callback that forwards the event name | `Plugin.addListener` |
 
 Event names may be constants, string enums (`rawValue`, `val event`) or a computed property
 whose every return is a literal. React Native's own events (`keyboardDidShow`) and JS-only
@@ -47,11 +50,15 @@ Endpoint attrs: `protocol`, `transport = local`, `namespace` (module / plugin / 
 `base_method`, `sender_platforms`, `direction` (`to_native` or `to_app`),
 `platforms_sending`.
 
-Objective-C has no language plugin. Java methods are indexed by the [Java](java.md) plugin when
-the file is in the graph. A method that plugin did not index is still a stub
-(`method:<package>.<Class>.<method>`, `attrs.bridge_stub`), as are Objective-C methods
-(`method:objc:<Class>.<method>`). The same stub is used when a Kotlin or Swift method was not
-indexed. Receiver files are platform-specific, so `cg platforms` sees them.
+Java methods are indexed by the [Java](java.md) plugin and Objective-C methods by the
+[Objective-C](objc.md) plugin when the file is in the graph, so `downstream` continues past
+the native entry. A method that plugin did not index is still a stub
+(`method:<package>.<Class>.<method>` or `method:objc:<Class>.<method>`, `attrs.bridge_stub`).
+The same stub is used when a Kotlin or Swift method was not indexed. Receiver files are
+platform-specific, so `cg platforms` sees them.
+
+Local module folders (`modules/*/src`, `libraries/@scope/pkg/src`, in-repo `@scope/*`
+packages) are indexed even when the tsconfig `include` list leaves them out.
 
 ## Electron and Tauri
 
@@ -214,11 +221,9 @@ listed at the end as `unresolved` (`stats.bridges.dynamic`: a count and up to 20
 
 ## Not covered yet
 
-- `BasicMessageChannel`, Pigeon `@EventChannelApi`, native UI components, React Native codegen
-  `emitOnX`.
-- A Java callback that forwards an event name, and a native `invokeMethod` on a channel created
-  in another file (unless this file creates exactly one).
-- Java is indexed by the language plugin; bridge registration is still a separate scan. Objective-C is scanned for registrations only.
+- A native `invokeMethod` on a channel created in another file when the variable names differ
+  and this file creates more than one channel.
+- Bridge registration is still a separate scan from the language plugins.
 - Tauri helper forwarding deeper than the helper's own call sites, a Channel stored and
   sent from another function, and Svelte template code other than `on*` handler attributes
   (`{#each}`, `{expr}`, `bind:`). Plain-HTML frontends.

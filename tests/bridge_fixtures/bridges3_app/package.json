@@ -1,0 +1,11 @@
+{
+  "name": "bridges3-app",
+  "private": true,
+  "dependencies": {
+    "expo": "^51.0.0",
+    "expo-modules-core": "^1.12.0",
+    "react": "18.2.0",
+    "react-native": "0.74.0",
+    "@capacitor/core": "^6.0.0"
+  }
+}

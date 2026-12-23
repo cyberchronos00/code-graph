@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plugin id="cordova-plugin-keep">
+  <feature name="Keep">
+    <param name="android-package" value="com.acme.keep.KeepPlugin"/>
+  </feature>
+</plugin>

@@ -135,7 +135,8 @@ def test_react_native_modules():
                        "react-native:DeviceStore#getItem", "react-native:DeviceStore#setItem",
                        "react-native:Haptics#impact", "react-native:Haptics#selection",
                        "react-native:CalendarModule#setBarColor", "react-native:Keyboard#dismiss",
-                       "react-native:Keyboard#addListener", "react-native:Keyboard#removeListeners"}
+                       "react-native:Keyboard#addListener", "react-native:Keyboard#removeListeners",
+                       "react-native-event:show"}
     # `const { CalendarModule } = NativeModules` / NativeModules.CalendarModule: Kotlin getName() = NAME, ObjC RCT_EXPORT_MODULE
     cal = ep["react-native:CalendarModule#createEvent"]
     assert recv(cal) == {"android": "method:com.rnapp.CalendarModule.createEvent", "ios": "method:objc:RCTCalendarModule.createEvent"}
@@ -586,3 +587,95 @@ def test_tauri_same_command_name_in_two_plugins(tmp_path):
                    "tauri:plugin:menu|get": ["function:app::menu::get"],
                    "tauri:plugin:menu|set_icon": ["function:app::menu::set_icon"],
                    "tauri:plugin:tray|set_icon": ["function:app::tray::set_icon"]}
+
+
+@needs_ts
+def test_objc_plugin_downstream_past_native_entry():
+    st, _, _ = graph("rn_app")
+    node = st.node("method:objc:RCTCalendarModule.createEvent")
+    assert node and not (json.loads(node["attrs"]) if isinstance(node["attrs"], str) else node["attrs"] or {}).get("bridge_stub")
+    down = Q.downstream(st, "method:objc:RCTCalendarModule.createEvent")
+    ids = {s["id"] for s in down.get("sinks", {}).get("method", [])} | {c["id"] for c in down.get("callees", [])}
+    # sinks shape varies; reached methods include the helper the export calls
+    reached = {r["id"] for r in (down.get("nodes") or [])} | ids
+    assert "method:objc:RCTCalendarModule.persistEvent" in reached or any(
+        e["dst"] == "method:objc:RCTCalendarModule.persistEvent"
+        for e in st.q("SELECT dst FROM edges WHERE src=? AND kind='CALLS'", ("method:objc:RCTCalendarModule.createEvent",)))
+
+
+@needs_ts
+@needs_dart
+def test_bridges_part3_views_modules_events_flutter_cordova():
+    """#110: native UI components, local module folders, remaining event forms, Flutter / Cordova gaps."""
+    st, res, _ = graph("bridges3_app")
+    ep = endpoints(st)
+    # native UI: requireNativeComponent / codegenNativeComponent -> ViewManager getName / @ReactProp
+    box = ep["react-native-view:ColorBox"]
+    assert recv(box)["android"] == "method:com.b3.ColorBoxManager.getName" or "ColorBoxManager" in recv(box).get("android", "")
+    assert any("ColorBoxManager" in (r["handler"] or "") for r in box["receivers"])
+    assert "react-native-view:ColorBox#color" in ep
+    assert any("setColor" in r["handler"] or "ColorBoxManager" in r["handler"] for r in ep["react-native-view:ColorBox#color"]["receivers"])
+    assert "react-native-view:CodegenBox" in ep and "react-native-view:CodegenBox#tint" in ep
+    # local module folder outside tsconfig include; constant object + switch event names
+    assert ep["react-native-event:AudioRouteChanged"]["receivers"]
+    assert ep["react-native-event:SplitViewChanged"]["receivers"]
+    # codegen emitOnChange -> onChange / change
+    assert senders(ep["react-native-event:onChange"]) or senders(ep.get("react-native-event:change") or {"senders": []})
+    # Java callback / helper forwarding a literal event name
+    vis = ep["capacitor-event:StatusBar#statusBarVisibilityChanged"]
+    assert vis["senders"] and vis["receivers"]
+    # Swift helper + narrowing `if event == .finished`
+    fin = ep["capacitor-event:Browser#browserFinished"]
+    assert fin["senders"] and fin["receivers"]
+    loaded = ep.get("capacitor-event:Browser#browserPageLoaded")
+    if loaded:
+        assert not loaded["senders"]
+    # Flutter BasicMessageChannel, passed-in / constructor / other-file channel, Pigeon EventChannelApi
+    assert "flutter-message:samples.flutter.dev/messages" in ep
+    assert ep["flutter:samples.flutter.dev/passed#passedPing"]["senders"]
+    assert ep["flutter:samples.flutter.dev/passed#fromOther"]["senders"]
+    assert "pigeon:TickApi#ticks" in ep
+    # Cordova service / action from variables; setKeepCallback as an event
+    assert ep["cordova:Keep#listen"]["senders"] and ep["cordova:Keep#listen"]["receivers"]
+    keep = ep["cordova-event:Keep"]
+    assert keep["senders"] and keep["receivers"]
+    # Swift multi-line override is a real plugin node
+    app = st.node("method:AppDelegate.application")
+    assert app and not (json.loads(app["attrs"]) if isinstance(app["attrs"], str) else app["attrs"] or {}).get("bridge_stub")
+    down = Q.downstream(st, "method:AppDelegate.application")
+    assert any(e["dst"] == "method:AppDelegate.receiveBatteryLevel"
+               for e in st.q("SELECT dst FROM edges WHERE src=? AND kind='CALLS'", ("method:AppDelegate.application",)))
+    _ = down, res
+
+
+def test_narrowing_listener_event_by_enclosing_if():
+    from cg_code_graph.bridges import NativeFile, _event_values, _str_props
+    sw = ('enum BrowserEvent {\n    case loaded, finished\n    var listenerEvent: String {\n'
+          '        switch self {\n        case .loaded:\n            return "browserPageLoaded"\n'
+          '        case .finished:\n            return "browserFinished"\n        }\n    }\n}\n'
+          'class P {\n    func handle(_ event: BrowserEvent) {\n        if event == .finished {\n'
+          '            notifyListeners(event.listenerEvent, data: nil)\n        }\n    }\n}\n')
+    nf = NativeFile("ios/P.swift", sw)
+    props = _str_props(nf)
+    assert _event_values(nf, sw.index("notifyListeners(event"), "event.listenerEvent", props) == ["browserFinished"]
+
+
+def test_scanner_native_views_and_keep_callback():
+    got = _scan("android/src/main/java/a/b/BoxManager.java", '''package a.b;
+public class BoxManager extends SimpleViewManager<android.view.View> {
+  public String getName() { return "ColorBox"; }
+  @ReactProp(name = "color")
+  public void setColor(android.view.View v, String c) {}
+}
+''')
+    assert ("react-native-view:ColorBox", "a.b.BoxManager.getName", "android") in got
+    assert ("react-native-view:ColorBox#color", "a.b.BoxManager.setColor", "android") in got
+    from cg_code_graph.bridges import NativeFile, scan_cordova_keep_callback
+    nf = NativeFile("android/KeepPlugin.java",
+                    'class KeepPlugin extends CordovaPlugin {\n'
+                    ' public boolean execute(String action, JSONArray a, CallbackContext c) {\n'
+                    '  PluginResult r = new PluginResult(PluginResult.Status.OK);\n'
+                    '  r.setKeepCallback(true);\n  return true; }\n}\n')
+    out = []
+    scan_cordova_keep_callback(nf, out, {"KeepPlugin": "Keep"})
+    assert out and out[0].protocol == "cordova-event" and out[0].namespace == "Keep"

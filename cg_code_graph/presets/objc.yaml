@@ -1,0 +1,5 @@
+name: objc
+kind: language
+docs: docs/objc.md
+# Xcode / CocoaPods / Carthage build output and IDE state
+skip_dirs: [DerivedData, Pods, Carthage, xcuserdata, build]
