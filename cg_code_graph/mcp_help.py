@@ -21,9 +21,10 @@ HEADS: dict[str, tuple[str, str]] = {
              "a task description; snippet reads one body.",
              'pack(target="OrderService::place", budget=4000)'),
     "check": ("Use last, at the end of a task and before opening a PR: one pass/fail gate of what the diff "
-              "changed, what it affects, and new findings versus already on base. verify checks a cg-plan; "
-              "diff_impact lists review scope.",
-              'check(base="origin/main")'),
+              "changed, what it affects, and new findings versus already on base. Pass diff or since for the "
+              "structural gate (unupdated callers, dangling exports, contracts, cycles, boundaries, untested "
+              "changes). verify checks a cg-plan; diff_impact lists review scope.",
+              'check(diff="", fail_on="error")'),
     "explore": ("Use first for a broad question (\"how does X work\"): source, entry points, call paths and blast "
                 "radius in one call. For one known symbol use node / impact instead.", 'explore(query="refund flow")'),
     "search": ("Use to find a symbol's id or file when you only know part of its name (instead of grep). For one "

@@ -35,6 +35,10 @@ Records project-specific knowledge once, for the CLI, the MCP server and the vis
         - {finding: plaintext, id: "external:redis:cache:6379", reason: compose-internal network}
         - {finding: hardcoded, fingerprint: 3f9a1c0b7d2e4a55, reason: rotated test key}
     gates: config/gates.json                 # gate scenarios file (cg index --gates)
+    boundaries:                              # cg check --diff: import / layer invariants
+      - {from: "app/api/**", forbid: "app/db/**", message: "API talks to services, not the DB", severity: error}
+    forbidden_imports:                       # alias of boundaries (same rule shape)
+      - {from: "src/ui/**", forbid: "src/internal/**"}
     diff_impact:
       deep_paths: ["src/billing/**", "Ledger"]   # cg diff-impact: symbols in these globs / with these names get 2 hops
     plans:
@@ -71,7 +75,7 @@ SCHEMA: dict[str, set | None] = {     # top-level key -> allowed sub-keys (None:
     "rust": {"targets"}, "go": {"scip"}, "protocols": {"external", "contracts"}, "jobs": {"wrappers"}, "lossy": None, "surface": {"ignore"},
     "diff_impact": {"deep_paths", "siblings", "siblings_limit", "duplicates"},
     "dbs": None, "default_db": None, "settings": None, "http_wrappers": None, "stale": None,
-    "entry_points": None, "auto_refresh": None,
+    "entry_points": None, "auto_refresh": None, "boundaries": None, "forbidden_imports": None,
 }
 APP_KEYS = ("name", "root", "role", "links")
 APP_ROLES = ("backend", "frontend")
@@ -435,9 +439,46 @@ def parse(data: Any, fname: str = ".cg.yaml") -> dict:
         if not isinstance(data["auto_refresh"], bool):
             raise ConfigError(f"{fname}: auto_refresh: expected true or false, got {data['auto_refresh']!r}")
         out["auto_refresh"] = data["auto_refresh"]
+    for key in ("boundaries", "forbidden_imports"):
+        if data.get(key) is not None:
+            out[key] = _boundary_rules(data[key], f"{fname}: {key}")
     ignored = sorted(str(k) for k in set(data) - KNOWN_KEYS)
     if ignored:
         out["ignored_keys"] = ignored
+    return out
+
+
+BOUNDARY_KEYS = ("from", "forbid", "message", "severity")
+BOUNDARY_SEVERITIES = ("error", "warning", "info")
+
+
+def _boundary_rules(v: Any, where: str) -> list[dict]:
+    """`boundaries` / `forbidden_imports`: [{from, forbid, message?, severity?}]."""
+    if not isinstance(v, list):
+        raise ConfigError(f"{where}: expected a list of {{from, forbid, message?, severity?}} rules")
+    out = []
+    for i, e in enumerate(v):
+        w = f"{where}[{i}]"
+        if not isinstance(e, dict):
+            raise ConfigError(f"{w}: expected a mapping with from and forbid")
+        bad = sorted(str(k) for k in set(e) - set(BOUNDARY_KEYS))
+        if bad:
+            raise ConfigError(f"{w}: unknown key {bad[0]!r} (allowed: {', '.join(BOUNDARY_KEYS)})")
+        src, dst = e.get("from"), e.get("forbid")
+        if not isinstance(src, str) or not src.strip():
+            raise ConfigError(f"{w}: from is required (a path glob)")
+        if not isinstance(dst, str) or not dst.strip():
+            raise ConfigError(f"{w}: forbid is required (a path glob)")
+        item = {"from": src.strip().replace("\\", "/"), "forbid": dst.strip().replace("\\", "/")}
+        if e.get("message") is not None:
+            if not isinstance(e["message"], str) or not e["message"].strip():
+                raise ConfigError(f"{w}: message must be a non-empty string")
+            item["message"] = e["message"].strip()
+        sev = e.get("severity", "error")
+        if sev not in BOUNDARY_SEVERITIES:
+            raise ConfigError(f"{w}: severity {sev!r} is not one of {', '.join(BOUNDARY_SEVERITIES)}")
+        item["severity"] = sev
+        out.append(item)
     return out
 
 
@@ -508,7 +549,7 @@ def _entry_points(v: Any, fname: str) -> list[dict]:
 WORKSPACE_MERGE_KEYS = ("exclude", "include", "skip_dirs", "generated", "frameworks", "auth", "secret",
                         "entry_points", "jobs", "protocols", "surface", "rust", "go", "platforms",
                         "plans", "viz", "diff_impact", "settings", "http_wrappers", "lossy",
-                        "gates", "stale")
+                        "gates", "stale", "boundaries", "forbidden_imports")
 _WORKSPACE_ONLY = {"apps", "dbs", "default_db", "file", "version", "ignored_keys", "python"}
 
 
@@ -535,12 +576,20 @@ def merge_workspace_config(root_cfg: dict, app_cfg: dict, app_root: str) -> dict
         rv, av = root_cfg.get(k), app_cfg.get(k)
         if rv is None:
             continue
-        if k in ("exclude", "include", "lossy", "entry_points"):
+        if k in ("exclude", "include", "lossy", "entry_points", "boundaries", "forbidden_imports"):
             left = list(rv or [])
             if k in ("exclude", "include"):
                 left = [_rewrite_glob(x, app_root) if isinstance(x, str) else x for x in left]
             right = list(av or [])
-            if k == "entry_points":
+            if k in ("boundaries", "forbidden_imports"):
+                seen, merged = set(), []
+                for item in left + right:
+                    key = json_key(item)
+                    if key not in seen:
+                        seen.add(key)
+                        merged.append(item)
+                out[k] = merged
+            elif k == "entry_points":
                 seen, merged = set(), []
                 for item in left + right:
                     key = json_key(item)
@@ -828,6 +877,10 @@ def effective(root: str | Path, python_roots: list[str] | None = None, gates: st
     elif (cfg.get("viz") or {}).get("presets"):
         row("viz.presets", [p["id"] for p in cfg["viz"]["presets"]], f"{fname} viz.presets")
     row("viz.presets (starters)", "derived from the graph at index time (cg starters)", "built-in")
+    for key in ("boundaries", "forbidden_imports"):
+        rules = cfg.get(key) or []
+        row(key, [f"{r['from']} -> {r['forbid']}" for r in rules],
+            f"{fname} {key}" if rules else "none")
     dp = (cfg.get("diff_impact") or {}).get("deep_paths")
     row("diff_impact.deep_paths", dp or [], f"{fname} diff_impact.deep_paths" if dp
         else "none (cg diff-impact walks --depth hops, default 1)")

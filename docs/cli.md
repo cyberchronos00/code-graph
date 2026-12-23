@@ -26,7 +26,7 @@
 | `explore QUERY` | Question or spec → source, entry points, call paths, blast radius in one answer. `--budget`, `--json`. | [explore](#explore) |
 | `brief TASK` | Task or issue → budgeted starting-scope pack: starting points, connections, reuse, tests, snippets. `--files`, `--symbols`, `--max-lines`, `--no-snippets`, `--json`. | [brief](#brief) |
 | `pack TARGET` | Token-budgeted context for a symbol, `--file` or `--diff` / `--since`. `--budget` (default 4000), `--format markdown\|json`, `--auto-refresh`. Reports omitted counts and coverage confidence. With no target, `--db` still writes a prebuilt graph bundle. | [pack](#pack-context) |
-| `check` | Pre-PR pass/fail gate: overlay + diff findings. `--db`, `--base`, `--head`, `--scope`, `--new-only`, `--all`, `--json`. Exit 0 clean, 1 blocking findings, 2 missing DB / usage. | [check](#check) |
+| `check` | Pre-PR pass/fail gate: overlay + diff findings. `--db`, `--base`, `--head`, `--scope`, `--new-only`, `--all`, `--json`. `--diff [REF]` / `--since SHA` run the structural diff gate (`--fail-on`, `--format text\|json\|sarif`, `--auto-refresh`). Exit 0 clean, 1 blocking findings, 2 missing DB / usage. | [check](#check) |
 | `node SPEC` | Location, fqn, platforms, attrs, and edges (one site, with a count). | `cg node -h` |
 | `stats` | Project, languages, coverage line, node and edge counts. `--session` (`--usage`) summarizes logged MCP tool calls: totals, per tool, per repo, average latency, bytes, errors. `--since`, `--json`. | `cg stats -h` |
 | `rules` | Write or update a short cg snippet in `AGENTS.md` (default), `CLAUDE.md` or `.cursor/rules/code-graph.mdc`. `--target`, `--all`, `--dry-run`. Does not install git hooks. | [rules](#rules) |
@@ -310,6 +310,8 @@ Sections, trimmed to the line budget:
 ## check
 
 `cg check` is the pre-PR gate: one command that overlays the graph, lists what the diff changed and which symbols / routes / contracts it affects, and reports findings (siblings not changed, possible duplicates) as new in this PR or `[already on base]`. The same answer is the MCP tool `check`. `--db` is optional (`verify.find_db`). `--base` defaults to the auto-detected base branch; `--head` defaults to the working tree. `--scope` keeps files matching a glob (linked graphs). Default gate fails only on new findings; `--all` includes already-on-base findings; `--new-only` hides those rows. `--json` prints status, counts and findings. Exit 0 clean, 1 blocking findings, 2 missing DB or usage error.
+
+`cg check --diff` (working tree when the value is omitted, `staged`, a revision, or a range such as `main..HEAD`) and `cg check --since <sha>` run a structural diff gate instead. Findings are high-signal and scoped to the change: unupdated callers after a signature or rename, dangling references, newly dead exports, cross-layer contract drift (route / API / event / DTO), new dependency cycles, `.cg.yaml` `boundaries` / `forbidden_imports`, and modified production logic with no mapped covering test. The reply includes an `affected_tests` summary (tests, runner commands) from `cg tests-for`. `--fail-on error|warning|none` sets the exit gate (default `error`). `--format text|json|sarif` (SARIF 2.1.0). `--auto-refresh` re-indexes stale files first.
 
 ## pack (context)
 
