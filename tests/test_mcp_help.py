@@ -54,6 +54,8 @@ PHRASES = {   # question -> the tool the first suggestion must name
     "how does the refund flow work": "explore",
     "onboard me to this unfamiliar repository": "onboard",
     "what shared primitives does this repo already have": "primitives",
+    "will these branches conflict": "overlap",
+    "what is the merge order for parallel branches": "overlap",
 }
 
 

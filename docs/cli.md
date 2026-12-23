@@ -28,6 +28,7 @@
 | `pack TARGET` | Token-budgeted context for a symbol, `--file` or `--diff` / `--since`. `--budget` (default 4000), `--format markdown\|json`, `--auto-refresh`. Reports omitted counts and coverage confidence. With no target, `--db` still writes a prebuilt graph bundle. | [pack](#pack-context) |
 | `onboard` | Compact architectural map of the indexed repo: stack and freshness, modules, entrypoints / routes / stores / jobs, hub files, test roots and runners. `--budget` (default 1200), `--format markdown\|json`, `--output PATH`, `--auto-refresh`. | [onboard](#onboard) |
 | `primitives` | Rank shared helpers, wrappers, UI components, stores and base classes by fan-in. `--path`, `--kind`, `--category`, `--query`, `--limit`, `--min-callers`, `--format text\|json`, `--auto-refresh`. | [primitives](#primitives) |
+| `overlap [BRANCH...]` | Symbol-level overlap across git branches: direct collisions, 1-hop caller / contract overlaps, benign same-file edits, merge order. `--base`, `--all`, `--pattern`, `--format text\|json`, `--auto-refresh`. | [overlap](#overlap) |
 | `check` | Pre-PR pass/fail gate: overlay + diff findings. `--db`, `--base`, `--head`, `--scope`, `--new-only`, `--all`, `--json`. `--diff [REF]` / `--since SHA` run the structural diff gate (`--fail-on`, `--format text\|json\|sarif`, `--auto-refresh`). Exit 0 clean, 1 blocking findings, 2 missing DB / usage. | [check](#check) |
 | `node SPEC` | Location, fqn, platforms, attrs, and edges (one site, with a count). | `cg node -h` |
 | `stats` | Project, languages, coverage line, node and edge counts. `--session` (`--usage`) summarizes logged MCP tool calls: totals, per tool, per repo, average latency, bytes, errors. `--since`, `--json`. | `cg stats -h` |
@@ -345,6 +346,25 @@ cg primitives --query format --format json --db out/graph.db
 ```
 
 A missing graph or an unknown `--kind` / `--category` exits 2. The same answer is the MCP tool `primitives`.
+
+## overlap
+
+`cg overlap` previews symbol-level collisions between git branches that a textual merge can miss. Pass two or more refs (`cg overlap feat-a feat-b --base main`) or discover local branches with `--all` and an optional `--pattern` glob or substring. `--base` defaults to auto-detected `main` / `master`. Each branch is diffed from `merge-base(base, branch)`; hunk line ranges map to the innermost graph symbols.
+
+The report separates:
+
+- **direct**: two branches modify the same function, method, class, route or type
+- **1-hop**: one branch modifies a callee or contract and the other modifies a direct caller, callee, or shared route / event / type consumer
+- **same-file (benign)**: two branches edit the same file on unrelated symbols
+
+A deterministic merge order puts non-overlapping, smaller and more foundational branches first. Pairs with a direct or 1-hop collision are listed under `retest together`. `--format text` (default) or `json`. `--auto-refresh` refreshes a stale graph first. `--db` defaults to `out/graph.db`.
+
+```bash
+cg overlap feat-a feat-b --base main --db out/graph.db
+cg overlap --all --pattern 'feat*' --format json --db out/graph.db
+```
+
+Fewer than two branches, a missing graph, or an unknown ref exits 2. Finding no overlap is still exit 0. The same answer is the MCP tool `overlap`.
 
 ## pack (context)
 

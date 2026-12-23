@@ -21,6 +21,7 @@
   python -m cg_code_graph.cli pack <target> --budget 4000 --db ...   (token-budgeted context pack)
   python -m cg_code_graph.cli onboard --db ... [--budget 1200] [--format markdown|json] [--output PATH]
   python -m cg_code_graph.cli primitives --db ... [--path DIR] [--kind KIND] [--category CAT] [--query Q] [--limit N] [--min-callers N] [--format text|json]
+  python -m cg_code_graph.cli overlap [BRANCH...] --db ... [--base REF] [--all] [--pattern GLOB] [--format text|json]
   python -m cg_code_graph.cli fetch [SOURCE] [--db out/graph.db] [--refresh] [--fallback-index]
   python -m cg_code_graph.cli stats --session [--since TS] [--json]
   python -m cg_code_graph.cli channels [PATTERN] --db ...   (who can join, which events publish, which client code listens)
@@ -865,6 +866,18 @@ def _main(argv=None):
     p.add_argument("--root", help="project root (default: the indexed root)")
     p.add_argument("--auto-refresh", action="store_true",
                    help="incrementally refresh stale files before answering")
+    p = sub.add_parser("overlap", help="symbol-level overlap and conflict preview across git branches")
+    p.add_argument("branches", nargs="*", help="git branches or refs to compare (omit with --all / --pattern)")
+    p.add_argument("--db", default="out/graph.db", help="graph file (default: out/graph.db)")
+    p.add_argument("--base", help="base ref (default: auto-detected main / master)")
+    p.add_argument("--all", action="store_true", help="compare every local branch except the base")
+    p.add_argument("--pattern", help="glob or substring filter for --all, or to narrow named branches")
+    p.add_argument("--format", dest="fmt", default=None, choices=["text", "json"],
+                   help="text (default) or json")
+    p.add_argument("--json", action="store_true", help="same as --format json")
+    p.add_argument("--root", help="project root for git (default: the indexed root, else cwd)")
+    p.add_argument("--auto-refresh", action="store_true",
+                   help="incrementally refresh stale files before answering")
     p = sub.add_parser("fetch", help="restore a prebuilt graph from a path, URL, or GitHub artifact / release")
     p.add_argument("source", nargs="?", help="local file or directory, file:// path, or http(s) URL")
     p.add_argument("--db", default="out/graph.db", help="graph file to replace (default: out/graph.db)")
@@ -1211,6 +1224,8 @@ def _main(argv=None):
         return onboard_cmd(a)
     if a.cmd == "primitives":
         return primitives_cmd(a)
+    if a.cmd == "overlap":
+        return overlap_cmd(a)
     if a.cmd == "fetch":
         from .prebuilt import fetch_cmd
         source = a.source or a.from_
@@ -1835,6 +1850,34 @@ def onboard_cmd(a) -> int:
             from pathlib import Path
             Path(a.output).write_text(text + ("" if text.endswith("\n") else "\n"), encoding="utf-8")
         print(text)
+        return 0
+    finally:
+        st.db.close()
+
+
+def overlap_cmd(a) -> int:
+    """`cg overlap`: symbol-level branch overlap. Exit 0, 2 on missing DB / usage."""
+    from .overlap import format_result, overlap
+    from .verify import find_db
+    db = a.db or find_db(a.root)
+    if not db or not os.path.isfile(db):
+        print("cg overlap: no graph found: give --db", file=sys.stderr)
+        return 2
+    if not a.branches and not a.all and not a.pattern:
+        print("cg overlap: pass branch names, --all, or --pattern", file=sys.stderr)
+        return 2
+    st = GraphStore(db)
+    try:
+        try:
+            root = a.root or (st.meta() or {}).get("root") or os.getcwd()
+            res = overlap(
+                st, root=root, branches=list(a.branches or []), base=a.base,
+                all_branches=bool(a.all), pattern=a.pattern)
+        except ValueError as ex:
+            print(f"cg overlap: {ex}", file=sys.stderr)
+            return 2
+        fmt = "json" if a.json or a.fmt == "json" else (a.fmt or "text")
+        print(format_result(res, fmt))
         return 0
     finally:
         st.db.close()
