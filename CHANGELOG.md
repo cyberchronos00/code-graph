@@ -8,6 +8,9 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+### Added
+- Angular (#169): `@angular/core` or `angular.json` selects the `angular` framework and preset. This affects standalone components and `@NgModule` (selectors, templates, `BINDS` / `REFERENCES`, bootstrapped shell), router tables (`provideRouter`, `RouterModule.forRoot` / `forChild`, `loadComponent`, `loadChildren`, guards, resolvers) as `page:angular:<path>` nodes, template `RENDERS` / event `CALLS` / `routerLink` at their real lines, `HttpClient` calls that resolve `environment.ts` (and `angular.json` `fileReplacements`) and pair with backends through `cg link`, `inject()` / constructor DI, `InjectionToken` providers (`BOUND_TO`, `via: angular-di`), and Jasmine / Jest / Vitest labels with `TestBed.createComponent` and `HttpTestingController.expectOne`. Sample: `examples/bookstore-angular`. See [TS frameworks](docs/ts-frameworks.md#angular).
+
 ## [0.49.0] - 2026-12-24
 
 ### Added

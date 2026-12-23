@@ -1,0 +1,16 @@
+{
+  "name": "bookstore-angular",
+  "private": true,
+  "description": "Fictional Angular bookstore storefront used by code-graph's tests (not meant to run).",
+  "dependencies": {
+    "@angular/common": "^19.0.0",
+    "@angular/core": "^19.0.0",
+    "@angular/platform-browser": "^19.0.0",
+    "@angular/router": "^19.0.0",
+    "rxjs": "^7.8.0"
+  },
+  "devDependencies": {
+    "jasmine-core": "^5.0.0",
+    "karma": "^6.4.0"
+  }
+}

@@ -139,6 +139,7 @@ A detected language or framework brings a preset from `cg_code_graph/presets/*.y
 | `django`, `djangorestframework`, `django-ninja` | view access decorators, DRF permissions, ninja auth; Django management commands (`management/commands/*.py` `Command.handle`) and Celery `periodic_task` / `db_periodic_task` |
 | `nest`, `nextjs`, `express`, `nuxt` | Nest guards, Next.js auth helpers, Express-family middleware, Nuxt session helpers; the Express preset also lists `session_only` middleware (`session()`, `cookie-session`), which creates a session but is never an auth guard |
 | `react-router` | React Router and Remix route modules (`presets/react-router.yaml`) |
+| `angular` | Angular route guards (`presets/angular.yaml`) |
 | `spring` | Spring Security method annotations and `SecurityFilterChain` guard names (`presets/spring.yaml`) |
 | `axum` | `route_layer` / `layer` with `from_fn` middleware, and extractor auth such as a `Claims` or `AuthUser` handler argument |
 | `actix-web` | App / scope `.wrap` middleware and `.guard` route guards, plus `Identity` / `AuthUser` extractors |

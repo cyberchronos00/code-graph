@@ -1580,6 +1580,12 @@ NAVIGATES_TO edges.
 | remix-run/react-router-templates `default/` (067adb3) | 1 | 1 | 0 | 0 | `app/routes.ts` is `index("routes/home.tsx")` inside a `root.tsx` layout. Home has no loader, so no `route:` node. `welcome.tsx` is a component, not a route |
 | remix-run/indie-stack (56abb93, archived Remix v2) | 8 | 2 | 12 | 11 | `flatRoutes` file conventions: `_index`, `notes.$noteId`, `notes._index` (so `notes.tsx` is a layout). 2 navigation sites stay unresolved. 5 form / fetcher calls match an in-repo loader or action |
 
+Angular (shallow clone, `CG_NO_CACHE=1`). Counts are `page:angular:` nodes, HttpClient `http:` endpoints and NAVIGATES_TO edges.
+
+| project (revision) | files | index time | nodes / edges | pages | HTTP endpoints | NAVIGATES_TO | notes |
+|---|---|---|---|---|---|---|---|
+| realworld-apps/angular-realworld-example-app (a7a19c5) | 50 TS | 2.3 s | 530 / 1,519 | 10 | 19 | 40 | Standalone `provideRouter` with `loadComponent`, nested `children` and `loadChildren` of a default-exported `Routes` array. Spot-checked every route against `app.routes.ts` / `profile.routes.ts`. One `router.navigate([], { relativeTo })` stays unresolved |
+
 ## `cg affected` hand-check (#199)
 
 20 changed files sampled at random (seeded) from each corpus, excluding test files; for each, one reported test picked at random from `cg affected <file> --json` (direct or transitive) and its path read by hand against the source. A pair is valid when the test reaches a symbol in the changed file.

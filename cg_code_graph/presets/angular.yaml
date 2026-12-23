@@ -1,0 +1,7 @@
+name: angular
+kind: framework
+docs: https://angular.dev/guide/routing
+auth:
+  guards:
+    - {name: authGuard, source: "Angular functional / class route guard named authGuard"}
+    - {name: canActivate, source: "Angular CanActivate / canActivate guard"}

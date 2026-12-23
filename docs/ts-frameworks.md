@@ -1,9 +1,9 @@
 # TypeScript / JavaScript frameworks
 
-What NestJS, Next.js, Astro, Express-style routers and React Router / Remix add on top of the TypeScript plugin. They share
+What NestJS, Next.js, Astro, Angular, Express-style routers and React Router / Remix add on top of the TypeScript plugin. They share
 one program with the Nuxt layer, so aliases and types go through the checker. Plain JavaScript
 (CommonJS or ESM, with or without `jsconfig.json`) is indexed with `allowJs`. Samples:
-`examples/bookstore-nest`, `bookstore-next`, `bookstore-express`. Without a root tsconfig, the
+`examples/bookstore-nest`, `bookstore-next`, `bookstore-express`, `bookstore-angular`. Without a root tsconfig, the
 program is the per-package `tsconfig.json` next to a `package.json` one or two levels down, plus
 a `tsconfig.json` in `src/`, `app/`, `lib/` or `web/` without one. The extractor runs under Node.js 20+ or Bun ([Installing and updating cg](install.md#javascript-runtime)).
 
@@ -64,6 +64,22 @@ Sample: `examples/bookstore-react-router`.
 | loaders | Framework mode: `loader` → `route:GET <uri>`, `action` → `route:POST <uri>`, ROUTES_TO the function (entry `http_route`). The same action also gets `route:PUT` / `route:PATCH` / `route:DELETE` when a form or fetcher uses that method. The page CALLS them (`via: loader` / `action`). `clientLoader` / `clientAction` stay CALLS and are not routes. A code-router loader / action is a client CALLS only |
 | navigation | `<Link to>`, `<NavLink to>`, `<Navigate to>`, `navigate()` from `useNavigate()` (including an import or local alias), and `redirect()` → NAVIGATES_TO (`via` `link` / `navigate` / `redirect`). A relative `to` resolves against the route module that owns the call, including `..`. `navigate(-1)` is a history delta and is ignored. A template literal with a param becomes `{param}`. A miss stays in `nav_unresolved` (coverage). Next.js `<Link href>` uses the same JSX handling |
 | forms | `<Form>`, `fetcher.Form`, `fetcher.load` / `fetcher.submit`, `useSubmit()` → `http:<METHOD> <uri>` + HTTP_CALLS. The default method is GET. An omitted action is the current route URL. A relative action resolves the same way as `to`. `<Form method="delete">` (and put / patch) matches the action route. Framework mode matches these to the loader / action route (MATCHES_ROUTE, `attrs.in_repo`). A Next.js app that only depends on `react-router` and has no routes is not reported as React Router |
+
+## Angular
+
+Detect: `@angular/core` in `package.json`, or `angular.json`. `cg coverage` reports `frameworks: angular` and presets `common, typescript, angular`. `.ts` files stay `typescript`. Sample: `examples/bookstore-angular`. Templates (`.html` and inline `template`) are scanned without extra npm packages.
+
+| feature | graph |
+|---|---|
+| components | `@Component({ selector, templateUrl \| template, imports })` → class node with `attrs.selector`. Standalone `imports` → REFERENCES. `@NgModule` `declarations` / `imports` / `exports` / `bootstrap` → REFERENCES, `providers` → BINDS |
+| shell | `bootstrapApplication(App)` or `@NgModule({ bootstrap })` marks the root component `ui_global`. Pages USES_LAYOUT it |
+| router | `Routes` from `provideRouter(routes)`, `RouterModule.forRoot` / `forChild`. Nested `children`, `loadChildren: () => import(...).then(m => m.X)` (prefix applied; a feature module's `forChild` table is followed), `loadComponent`, `redirectTo`. `**` is a catch-all and is not a page when it only redirects. `:id` → `{id}`. Page id `page:angular:<path>` (`attrs.route` in colon form, `uri`, `framework: angular`, `guards`, `resolvers`, entry `ui_page`) RENDERS its component (`loadComponent` resolved) |
+| guards | `canActivate` / `canMatch` / `canDeactivate` / `canActivateChild` → `attrs.guards`; `resolve` → `attrs.resolvers`. The page CALLS them |
+| templates | component tags matching a `selector` → RENDERS. Event bindings `(click)="save(b)"` → CALLS the component method at the template line. `{{ }}` and `[prop]` → reads. `@for` / `*ngFor` locals stay in scope. `routerLink="/x"` and `[routerLink]="['/books', b.id]"` → NAVIGATES_TO (`via: link`) through `ts/nav.py` |
+| navigation | `router.navigate([...segments])` (array joined to a path) and `router.navigateByUrl('/x')` → NAVIGATES_TO (`via: navigate`). `relativeTo` stays unresolved |
+| HttpClient | `http.get<T>(url)`, `post` / `put` / `patch` / `delete`, `request(method, url)` → `http:<METHOD> <path>` + HTTP_CALLS (`client: angular-http`). Base URLs from a service field or `${environment.apiUrl}` use `environment.ts` values; `angular.json` `fileReplacements` contribute the other values. Functional `withInterceptors` and class `{ provide: HTTP_INTERCEPTORS, useClass }` interceptors are `attrs.interceptors` on the call and the endpoint. `cg link` pairs these with a backend (`MATCHES_ROUTE`) |
+| DI | `@Injectable({ providedIn })`, `providers: [{ provide: X, useClass \| useExisting \| useFactory \| useValue }]`, `InjectionToken`, `inject(X)` in fields and functions, constructor types → INJECTS. BOUND_TO (`via: angular-di`) from an abstract token to the provider |
+| tests | Jasmine / Karma (`karma.conf.js`, `jasmine` types), Jest (`jest-preset-angular`) and Vitest labelled by framework. `TestBed.createComponent(X)` → TEST_USES. `HttpTestingController.expectOne(url)` is recorded on the test (`http_expects`) and TEST_HTTP to the client endpoint, not a server route |
 
 ## Express, Koa, Fastify, Hono, Elysia
 
@@ -216,3 +232,6 @@ Overrides: `.cg.yaml` [`http_wrappers`](configuration.md#settings-accessors-and-
   collection name (a `reference()` value passed to `getEntry` is not followed); relative Markdown
   links, Markdoc, custom loaders' entries and MDX inside collection entries are not read. Computed
   config values, `injectRoute` from integrations, and i18n `domains` / `fallback` are not read.
+- Angular signals / `computed` / `effect`, NgRx, Universal SSR server routes, Analog file routes,
+  template pipes, `ng-template` / `ngTemplateOutlet`, dynamic components and AngularJS 1.x are not
+  modelled. `router.navigate(..., { relativeTo })` stays unresolved.

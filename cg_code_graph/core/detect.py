@@ -63,6 +63,9 @@ def detect(root: Path) -> dict:
     if is_react_router(root):
         ver = deps.get("react-router") or deps.get("react-router-dom") or deps.get("@remix-run/react")
         fw["react-router"] = {"version": ver} if ver else {}
+    from ..plugins.ts.angular import is_angular
+    if is_angular(root):
+        fw["angular"] = {"version": deps.get("@angular/core")} if deps.get("@angular/core") else {}
     from ..plugins.tsweb.common import SERVER_DEPS   # TS / JS servers (NestJS, Next.js, Express / Koa / Fastify / Hono ...)
     for name, pkgs in SERVER_DEPS.items():
         hit = [d for d in pkgs if d in deps]

@@ -68,3 +68,15 @@ def test_framework_lists_include_react_router():
     page = (ROOT / "docs" / "ts-frameworks.md").read_text(encoding="utf-8")
     assert "React Router and Remix" in page
     assert "touches" not in page.lower()
+
+
+def test_framework_lists_include_angular():
+    """TypeScript framework lists name Angular."""
+    row = next(line for line in README.read_text(encoding="utf-8").splitlines()
+               if line.startswith("| ![TypeScript]"))
+    assert "Angular" in row
+    stacks = STACKS.read_text(encoding="utf-8")
+    assert "Angular" in stacks
+    page = (ROOT / "docs" / "ts-frameworks.md").read_text(encoding="utf-8")
+    assert "## Angular" in page
+    assert "touches" not in page.lower()
