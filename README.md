@@ -69,6 +69,7 @@ Go web facts (net/http, Gin, Echo, Chi) are in [Go](https://code-graph.cyberchro
 - `reaches`, `impact`, `path`: every caller, route, job and page that reaches a table, config key or method.
 - `cg affected --base main`: the tests and entry points a change reaches (`--quiet` feeds your test runner).
 - `cg tests-for --diff`: covering tests for the working tree (or `--since SHA` / `--symbol` / `--file`), with match reasons, runner-ready commands (`pytest`, Vitest / Jest, `go test`, Cargo, PHPUnit, Gradle, Swift, Flutter) and production symbols no test reaches.
+- `cg pack <target> --budget 4000`: one token-budgeted context slice for a symbol, `--file` or `--diff` — definition, 1-hop signatures, covering tests — with coverage confidence (exact vs heuristic, graph freshness).
 - `cg verify --issue 42 --md`: checks the issue's `cg-plan` block against the PR (done / missing / untested / violated per item, tests, scope creep); `--draft` proposes a block.
 - `cg check`: one pre-PR pass/fail gate (exit 0 / 1 / 2) over the overlay and the diff: what changed, which symbols / routes / contracts it affects, and new findings versus `[already on base]`. Default gate fails only on new findings; `--all` includes pre-existing ones. `--json` is structured pass/fail.
 - `cg rules`: write a short `AGENTS.md` / `CLAUDE.md` / `.cursor/rules/code-graph.mdc` snippet so agents start with `cg brief` and finish with `cg check`. Re-runs replace only the marked block.

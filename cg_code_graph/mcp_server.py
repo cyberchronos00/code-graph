@@ -3,7 +3,7 @@
 Run:  .venv/bin/python -m cg_code_graph.mcp_server --db out/graph.db [--root path/to/project --gates path/to/gates.json] [--plans plans/]
 
 Tools: how, brief, check, explore, diff_impact, verify, reuse, reaches, impact, callers, siblings, writers, readers, roundtrip, lint_async_state, routes, node, search, stats, status, starters, index, downstream, path,
-api_calls, resolutions, channels, bridges, protocol_links, llm_tools, external_systems, tests_covering, affected, tests_for, coverage, platforms, platform_divergence, plan_list, plan_load, plan_validate, plan_check, plan_baseline (planned-change layer,
+api_calls, resolutions, channels, bridges, protocol_links, llm_tools, external_systems, tests_covering, affected, tests_for, pack, coverage, platforms, platform_divergence, plan_list, plan_load, plan_validate, plan_check, plan_baseline (planned-change layer,
 plans/<name>.yaml).
 Point --db at a combined graph (`cg link`, any number of repos) to query across repos (pages -> routes -> tables).
 All results are plain text: grouped by module / entry-point kind, one line per item, each with the
@@ -68,6 +68,7 @@ GUIDE = (
         "Code graph of a project: classes, functions, routes, commands, jobs, pages, DB tables/columns, connections, "
         "config/env keys, each edge with file:line evidence and a confidence (exact / resolved / heuristic). Stacks: "
         "For a task or issue, start with `brief`: a budgeted pack of starting points, connections, reuse, tests and snippets. "
+        "For one known symbol, file or diff, `pack` returns a token-budgeted context slice (definition, 1-hop signatures, tests) with coverage confidence. "
         "For a broad question ('how does X work') start with `explore`: source, entry points, call paths and blast radius in one call. "
         "Laravel, Django (django-ninja, DRF), FastAPI/Starlette, Flask, NestJS, Next.js, Express/Fastify/Koa/Hono/Elysia, Nuxt/Vue, React Router / Remix, Flutter/Dart, Rust, C, C++. "
         "Check the blast radius before editing: `reaches` lists everything that depends on a symbol/column/connection "
@@ -97,6 +98,7 @@ GUIDE = (
         "query (TEST_* edges never propagate); `tests_covering` lists the tests that exercise a symbol / route / table, "
         "direct (the test calls or requests it) and transitive (through application code). `tests_for` maps a diff, "
         "`since` SHA, symbols or files to covering tests, runner-ready commands and uncovered production symbols. "
+        "`pack` returns a token-budgeted context slice for a symbol, file or diff, with coverage confidence. "
         "Platforms: code under a platform condition (#[cfg(windows)], cfg!, #ifdef _WIN32, Platform.OS / Platform.select, "
         "Platform.isIOS / kIsWeb, .ios.ts / .android.ts / .native.ts files, Dart conditional imports) is tagged with "
         "the targets it is built for (`[ios, android]` after a symbol); pass platform=\"ios\" (windows, linux, macos, ios, "
@@ -485,6 +487,18 @@ def _run_call(fn, args, kwargs) -> tuple[str, dict]:
         comp["_extra"] = {**(comp.get("_extra") or {}), "freshness": fr}
     if ov_extra is not None:
         comp["_extra"] = {**(comp.get("_extra") or {}), "overlay": ov_extra}
+    if fn.__name__ in ("impact", "callers", "search", "pack"):
+        try:
+            from .pack import confidence_summary
+            ids = list((scope or {}).get("ids") or [])
+            st = _st()
+            try:
+                conf = confidence_summary(st, ids, db=STATE.get("db"), root=STATE.get("root"))
+            finally:
+                st.db.close()
+            comp["_extra"] = {**(comp.get("_extra") or {}), "confidence": conf}
+        except Exception:  # noqa: BLE001 - confidence is metadata, never a tool failure
+            pass
     return _rel_text(txt), comp
 
 
@@ -1603,6 +1617,29 @@ def tests_for(diff: str | None = None, since: str | None = None, symbol: list[st
 
 
 @tool
+def pack(target: str | None = None, file: str | None = None, diff: str | None = None,
+         since: str | None = None, budget: int = 4000, format: str = "markdown") -> str:
+    """Token-budgeted context for one symbol, a file, or a git diff. Packs the target definition,
+    1-hop callers / callees / types / route contracts (signatures first), covering tests and nearby
+    helpers, strictly inside `budget` tokens (default 4000). The reply reports tokens_used, omitted
+    counts and coverage confidence (exact vs heuristic extraction, graph freshness). `format` is
+    `markdown` (default) or `json`. Prefer this over separate snippet / callers / tests_for calls
+    when you already know the symbol you are about to edit."""
+    from .pack import DEFAULT_BUDGET, format_result, pack as _pack
+    if not target and not file and diff is None and not since:
+        return "pack: pass target, file, diff, or since"
+    root = STATE["root"] or _st().meta().get("root") or os.getcwd()
+    files = [file] if file else None
+    try:
+        res = _pack(_st(), target=target, files=files, diff=diff, since=since,
+                    budget=budget if budget is not None else DEFAULT_BUDGET, root=root)
+    except ValueError as ex:
+        return f"pack: {ex}"
+    _scope([s["id"] for s in res.get("seeds") or [] if s.get("id")])
+    return format_result(res, format or "markdown")
+
+
+@tool
 def node(id_or_symbol: str) -> str:
     """Use to inspect a symbol without reading its file. Details of one node: kind, FQN, file:line span, module, entry kinds, docblock (PHPDoc), and edge counts
     by kind (in/out) with a few neighbours. Specs: Class::method | file#name | table.column | table:<t> |
@@ -2408,7 +2445,7 @@ def _aliases() -> dict:
         return {}
 
 
-_CORE_TOOLS = ("brief", "check", "explore", "search", "node", "snippet", "impact", "reaches", "callers", "routes",
+_CORE_TOOLS = ("brief", "check", "explore", "pack", "search", "node", "snippet", "impact", "reaches", "callers", "routes",
                 "downstream", "path", "coverage", "index", "graphs", "how", "status")
 
 

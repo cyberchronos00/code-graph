@@ -17,6 +17,7 @@
   python -m cg_code_graph.cli check [--db DB] [--base REF] [--head REF] [--scope GLOB] [--new-only|--all] [--json]
   python -m cg_code_graph.cli rules [--dir ROOT] [--target agents|claude|cursor] [--all] [--dry-run]
   python -m cg_code_graph.cli pack --db out/graph.db [-o code-graph.tar.gz]
+  python -m cg_code_graph.cli pack <target> --budget 4000 --db ...   (token-budgeted context pack)
   python -m cg_code_graph.cli fetch [SOURCE] [--db out/graph.db] [--refresh] [--fallback-index]
   python -m cg_code_graph.cli stats --session [--since TS] [--json]
   python -m cg_code_graph.cli channels [PATTERN] --db ...   (who can join, which events publish, which client code listens)
@@ -789,10 +790,24 @@ def _main(argv=None):
     p.add_argument("--db", required=True)
     p.add_argument("--name", help="project name when DB does not exist yet")
     p.add_argument("--quiet", action="store_true", help="print nothing on success, skip, or lock")
-    p = sub.add_parser("pack", help="package a graph DB into a tar.gz bundle with a SHA-256 checksum")
+    p = sub.add_parser("pack", help="token-budgeted context pack for a symbol, file or diff; "
+                       "with no target / --file / --diff, package a graph DB bundle")
+    p.add_argument("target", nargs="?", help="symbol to pack (omit to bundle the graph DB)")
+    p.add_argument("--file", action="append", default=[], dest="files",
+                   help="pack every symbol in this file (repeatable)")
+    p.add_argument("--diff", nargs="?", const="", default=None,
+                   help="working tree (no value), staged, or a git range such as main..HEAD")
+    p.add_argument("--since", help="git revision; working tree versus this SHA")
+    p.add_argument("--budget", type=int, default=None,
+                   help="token budget for a context pack (default 4000)")
+    p.add_argument("--format", dest="fmt", default=None, choices=["markdown", "json"],
+                   help="context pack output: markdown (default) or json")
     p.add_argument("--db", default="out/graph.db", help="graph file (default: out/graph.db)")
     p.add_argument("-o", "--out", help="bundle path (default: code-graph.tar.gz)")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--root", help="project root for git and relative paths (default: the indexed root)")
+    p.add_argument("--auto-refresh", action="store_true",
+                   help="incrementally refresh stale files before answering")
     p = sub.add_parser("fetch", help="restore a prebuilt graph from a path, URL, or GitHub artifact / release")
     p.add_argument("source", nargs="?", help="local file or directory, file:// path, or http(s) URL")
     p.add_argument("--db", default="out/graph.db", help="graph file to replace (default: out/graph.db)")
@@ -1129,6 +1144,10 @@ def _main(argv=None):
         from . import hooks as HK
         return HK.refresh(a.root, a.db, name=a.name, quiet=a.quiet)
     if a.cmd == "pack":
+        context = bool(a.target or a.files or a.diff is not None or a.since
+                       or a.budget is not None or a.fmt or a.auto_refresh)
+        if context:
+            return pack_context_cmd(a)
         from .prebuilt import pack_cmd
         return pack_cmd(a.db, a.out, a.json)
     if a.cmd == "fetch":
@@ -1337,6 +1356,9 @@ def _main(argv=None):
             limit = min(limit, _COMPACT_SEARCH_LIMIT)
         res = Q.search(st, a.name, kind=a.kind, limit=limit, platform=a.platform)
         if a.json:
+            from .pack import confidence_summary
+            ids = [n["id"] for n in res.get("nodes") or [] if n.get("id")]
+            res["confidence"] = confidence_summary(st, ids, db=a.db)
             print(json.dumps(res, indent=1, default=str))
         elif compact:
             more, note = 0, None
@@ -1370,7 +1392,10 @@ def _main(argv=None):
         res = Q.impact(st, a.spec, min_conf=a.min_confidence, platform=a.platform,
                        exclude_pk=bool(getattr(a, "exclude_pk", False)))
         if a.json:
-            res["completeness"] = _completeness(st, list(res["targets"]) + [c["id"] for c in res["callers"]])
+            from .pack import confidence_summary
+            ids = list(res["targets"]) + [c["id"] for c in res["callers"]]
+            res["completeness"] = _completeness(st, ids)
+            res["confidence"] = confidence_summary(st, ids, db=a.db)
             print(json.dumps(res, indent=1, default=str)); return
         if res.get("platform"):
             from .platforms import render_filter
@@ -1689,6 +1714,39 @@ def check_cmd(a) -> int:
         return 2
     print(C.to_json(res) if a.json else C.render(res))
     return res["exit_code"]
+
+
+def pack_context_cmd(a) -> int:
+    """`cg pack <target>` / `--file` / `--diff`: token-budgeted context. Exit 0, 1 on a miss, 2 on usage."""
+    from .pack import DEFAULT_BUDGET, format_result, pack
+    if not a.target and not a.files and a.diff is None and not a.since:
+        print("cg pack: pass a target, --file, --diff, or --since", file=sys.stderr)
+        return 2
+    if not a.db or not os.path.isfile(a.db):
+        print("cg pack: no graph found: give --db", file=sys.stderr)
+        return 2
+    if a.auto_refresh:
+        a.cmd = "pack-context"          # reuse the query auto-refresh path
+        try:
+            _maybe_auto_refresh(a)
+        finally:
+            a.cmd = "pack"
+    st = GraphStore(a.db)
+    try:
+        root = a.root or (st.meta() or {}).get("root") or os.getcwd()
+        try:
+            res = pack(st, target=a.target, files=a.files or None, diff=a.diff, since=a.since,
+                       budget=a.budget if a.budget is not None else DEFAULT_BUDGET, root=root)
+        except ValueError as ex:
+            print(f"cg pack: {ex}", file=sys.stderr)
+            return 2
+        fmt = "json" if a.json or a.fmt == "json" else (a.fmt or "markdown")
+        print(format_result(res, fmt))
+        if res.get("unresolved") and not res.get("seeds"):
+            return 1
+        return 0
+    finally:
+        st.db.close()
 
 
 def brief_cmd(a) -> int:
