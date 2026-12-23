@@ -33,6 +33,7 @@ CALLS = [
     ("impact", {"method": "StockService::recordSale"}),
     ("callers", {"symbol": "StockService::reserve"}),
     ("tests_covering", {"target": "StockService::reserve"}),
+    ("tests_for", {"symbol": ["StockService::reserve"], "format": "text"}),
     ("coverage", {}),
     ("siblings", {"symbol": "StockService::reserveLocal", "limit": 6}),
     ("siblings", {"symbol": "StockService::reserve"}),

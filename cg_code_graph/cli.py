@@ -21,6 +21,7 @@
   python -m cg_code_graph.cli stats --session [--since TS] [--json]
   python -m cg_code_graph.cli channels [PATTERN] --db ...   (who can join, which events publish, which client code listens)
   python -m cg_code_graph.cli tests <spec> --db ...          (tests covering a symbol / route / table: direct + transitive)
+  python -m cg_code_graph.cli tests-for --diff --db ...      (covering tests and runner-ready commands for a change)
   python -m cg_code_graph.cli bridges [PATTERN] --db ... [--protocol capacitor] [--unmatched]   (web / native bridge calls)
   python -m cg_code_graph.cli external [PATTERN] --db ... [--protocol P] [--source S] [--tls-off] [--transport udp|tcp] [--check]   (databases, caches, brokers, mail ... and who reaches them)
   python -m cg_code_graph.cli tools [PATTERN] --db ... [--framework F] [--agent A] [--unmatched]   (LLM / MCP tools: handler, tables, agents, checks)
@@ -591,6 +592,22 @@ def _main(argv=None):
     p.add_argument("--max-depth", type=int, default=3, help="transitive tests at most N hops from the target (0: any depth)")
     p.add_argument("--unit-only", action="store_true", help="leave out UI / snapshot / screenshot tests")
     p.add_argument("--max-targets", type=int, default=200, help="walk at most N changed symbols (0: no cap)")
+    p = sub.add_parser("tests-for", help="covering tests and runner-ready targets for a diff, --since SHA, --symbol or --file")
+    p.add_argument("--db", required=True)
+    p.add_argument("--diff", nargs="?", const="", default=None,
+                   help="working tree (no value), staged, or a git range such as main..HEAD")
+    p.add_argument("--since", help="git revision; working tree versus this SHA (same as --diff SHA)")
+    p.add_argument("--symbol", action="append", default=[], help="a symbol spec (repeatable)")
+    p.add_argument("--file", action="append", default=[], dest="files", help="a changed file, whole file (repeatable)")
+    p.add_argument("--depth", type=int, default=3, help="reverse-walk hop cap (0: any depth)")
+    p.add_argument("--format", dest="fmt", default="text", choices=["text", "paths", "runner", "json"],
+                   help="text summary (default), paths, runner commands, or json")
+    p.add_argument("--json", action="store_true", help="same as --format json")
+    p.add_argument("--root", help="project root for git and relative paths (default: the indexed root, else cwd)")
+    p.add_argument("--min-confidence", default="heuristic", choices=["heuristic", "resolved", "exact"])
+    p.add_argument("--max-targets", type=int, default=200, help="walk at most N changed symbols (0: no cap)")
+    p.add_argument("--auto-refresh", action="store_true",
+                   help="incrementally refresh stale files before answering")
     p = sub.add_parser("diff-impact", usage="cg diff-impact <base> [<head>] --db DB [--root ROOT] [--depth N] [--limit N] "
                                             "[--json] [--clients CLIENT_DB] [--no-tests] [--phpunit] [--overlay] [--siblings] [--siblings-limit N] "
                                             "[--min-confidence {heuristic,resolved,exact}]", help="review scope of a git diff from a prebuilt graph: changed symbols, their "
@@ -1291,6 +1308,27 @@ def _main(argv=None):
         else:
             print(render_affected(res))
             _note(_completeness(st, res.get("targets")), False)
+        return
+    if a.cmd == "tests-for":
+        from .tests_for import collect_changes, format_result, tests_for
+        if a.diff is None and not a.since and not a.symbol and not a.files:
+            print("cg tests-for: pass --diff, --since, --symbol, or --file", file=sys.stderr)
+            return 2
+        if a.depth is not None and a.depth < 0:
+            print("cg tests-for: --depth must be 0 or more", file=sys.stderr)
+            return 2
+        root = a.root or (st.meta() or {}).get("root") or os.getcwd()
+        try:
+            changes, _label = collect_changes(root, diff=a.diff, since=a.since, files=a.files or None)
+        except ValueError as ex:
+            print(f"cg tests-for: {ex}", file=sys.stderr)
+            return 2
+        res = tests_for(st, changes=changes, symbols=a.symbol, files=None, root=root,
+                        depth=a.depth, min_conf=a.min_confidence, max_targets=a.max_targets)
+        fmt = "json" if a.json else a.fmt
+        out = format_result(res, fmt)
+        if out:
+            print(out)
         return
     if a.cmd == "search":
         limit = a.limit

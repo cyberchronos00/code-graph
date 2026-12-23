@@ -43,6 +43,7 @@
 | `external [PATTERN]` | External systems, who uses them, address and credential source, TLS. `--protocol` (`postgres`, `mysql`, `redis`, `smtp`, `smtps`, `imap`, `imaps`, `pop3`, `pop3s`, `mail`, `amqp`, `mongodb`, `ldap`, `ldaps`, `kerberos`, `radius`, `oidc`, `saml`, `auth`, `directory`, `ssh`, `sftp`, `scp`, `ftp`, `ftps`, `tftp`, `smb`, `telnet`, `rdp`, `vnc`, `s3`, `https`, `saas`, `aws`, `gcp`, `azure`, `k8s`, `docker`, `dns`, `snmp`, `syslog`, `statsd`, `otlp`, `gelf`, `fluentd`, `ntp`, `modbus`, `opcua`, `bacnet`, `xmpp`, `irc`, `sip`, …). `mail` lists SMTP / IMAP / POP3 and API mail providers. `ldap` also lists LDAPS; `directory` is LDAP / LDAPS; `auth` lists directory and authentication services. `--host` keeps systems whose id, host or target contains that name (`api.stripe.com`). `--source` is `literal`, `env`, `env-example`, `compose`, or `config`. `--tls-off`. `--transport` is `udp`, `tcp`, `tls`, `grpc` or `http`; `udp` / `tcp` use the TCP / UDP split (`tls`, `grpc` and `http` count as TCP). The text output starts with that split. `--check` flags hard-coded credentials, plaintext on non-internal hosts, and mixed credentials across repos (exit 1 on findings; `--json` supported). | [external](external.md) |
 | `tests SPEC` | Direct and transitive tests. `--unit-only`, `--exclude-root` (repeatable), `--through-roots`. A file or module spec covers every symbol in it. | [channels](channels-and-tests.md#tests) |
 | `affected [FILES...]` | Tests and entry points a change reaches. `--base REF` uses only the touched lines; `--quiet` prints test files. | [affected](#affected) |
+| `tests-for` | Covering tests and runner-ready commands for `--diff`, `--since SHA`, `--symbol` or `--file`. `--depth`, `--format text\|paths\|runner\|json`, `--auto-refresh`. Lists uncovered production symbols. | [tests-for](#tests-for) |
 | `diff-impact BASE [HEAD]` | Review scope of a git diff from a prebuilt graph: changed symbols, callers and callees (`--depth`, `.cg.yaml` `diff_impact.deep_paths`), tests, and client call sites (`--clients LINKED_DB`). Line 1 is the graph freshness. `--limit`, `--json`, `--no-tests`, `--phpunit` (a ready-to-run `php artisan test --filter` line; with `--no-tests` only that line), `--overlay` (re-index only the files changed since the graph; PR-new symbols get callers). `--siblings` (a `Siblings not changed` section: sibling code paths the diff did not change, from `cg siblings`; `.cg.yaml` `diff_impact.siblings: true` turns it on, `--no-siblings` off; ranked, 10 shown, `--siblings-limit N`). With `--overlay`, `Possible duplicates`: new symbols that look like existing code (`--no-duplicates`, `.cg.yaml` `diff_impact.duplicates: false`). Without `--root` the checkout you run in is diffed, even when the graph was built in another clone. | [diff-impact](diff-impact.md) |
 | `verify --issue N [--pr N]` | Check a ```` ```cg-plan ```` block (issue, else PR body) against the graph plus the PR overlay: done / missing / untested / violated / unclear per item with the tests that reach it, unplanned changes and scope creep, siblings not changed, a phpunit line. `--md` (compact "Plan check" table; `--full` for every test), `--json`, `--draft` (propose a block from the issue text; exit 2 when nothing resolves), `--strict` (untested exits 1), `--all-changes`, `--siblings-limit N`, `--no-overlay`, `--root`, `--base`. `--db` defaults to `out/graph.db`, `.codegraph/graph.db` or `graph.db`. Exit 1 on a missing or violated item or scope creep. | [verify](verify.md) |
 | `reuse "TEXT"` | Existing components, composables, functions, methods and classes that likely already do what TEXT describes, with location, doc, props/params and usage sites. `--like FILE_OR_SYMBOL` (code similar to a symbol or a draft file), `--limit` (10), `--kind`, `--json`. | [reuse](reuse.md) |
@@ -370,6 +371,31 @@ At most `--max-targets` symbols are walked (default 200, `0` for no cap). The te
 | `--max-targets N` | cap on symbols walked (`0`: none) |
 | `--json` | the result object, plus `completeness` |
 | `--min-confidence` | `heuristic` (default), `resolved`, `exact` |
+
+## tests-for
+
+`cg tests-for` maps a change to the tests that cover it and prints runner-ready commands. Inputs: `--diff` (working tree when the value is omitted, `staged`, or a range such as `main..HEAD`), `--since SHA` (working tree versus that revision), `--symbol SPEC` and `--file PATH` (repeatable). Touched lines resolve to the innermost symbols. The reverse walk follows calls, imports, type / interface references, routes, views / components and test-file edges up to `--depth` (default 3; `0` is any depth).
+
+Each test records a reason (`direct_call`, `direct_import`, `transitive_caller`, `same_module_test`, `snapshot_or_ui`, `changed_test`) and the shortest hop distance. Production symbols that no test reaches are listed under `uncovered_symbols`. `--format paths` prints test files, one per line. `--format runner` prints one command per detected ecosystem:
+
+| ecosystem | command |
+|---|---|
+| Python | `pytest <paths>` |
+| JS / TS | `vitest run <paths>` or `jest <paths>` from `package.json` or config |
+| Go | `go test <packages>` |
+| Rust | `cargo test` / `cargo test --test <name>` |
+| PHP | `phpunit <paths>` or `php artisan test <paths>` when `artisan` exists |
+| JVM / Kotlin | `./gradlew test --tests <fqcn>` |
+| Swift | `swift test --filter <TestClass>` or `xcodebuild test -only-testing:<Target>/<TestClass>` |
+| Dart / Flutter | `dart test <paths>` or `flutter test <paths>` |
+
+```bash
+cg tests-for --diff --db out/graph.db
+cg tests-for --diff main..HEAD --format runner --db out/graph.db
+cg tests-for --since HEAD~1 --symbol app.util.b --format json --db out/graph.db
+```
+
+No `--diff`, `--since`, `--symbol` or `--file` exits 2. A bad revision exits 2. Finding no tests is still exit 0. `--auto-refresh` refreshes a stale graph first.
 
 ## rules
 

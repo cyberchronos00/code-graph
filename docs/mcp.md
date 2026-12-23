@@ -84,6 +84,7 @@ A registry entry may set `tools` (written by `cg install --migrate` from that ho
 | `attack_surface` | findings and the inbound / outbound surface; same filters as `cg surface` (`inbound`, `outbound`, `protocol`, `finding`, `min_confidence`). Findings link to `external_systems` / `protocol_links` details ([Attack surface](surface.md)) |
 | `tests_covering` | tests that reach a symbol, route or table |
 | `affected` | tests and entry points reached by changed files or a git diff ([CLI reference](cli.md#affected)) |
+| `tests_for` | covering tests, match reasons, runner-ready commands and uncovered symbols for a diff, `since` SHA, symbols or files ([CLI reference](cli.md#tests-for)) |
 | `resolutions` | where a concept's value is decided ([Value facts](value-facts.md)) |
 | `plan_list` `plan_load` `plan_validate` `plan_baseline` | plan files under the plans directory |
 | `plan_check` | compact plan report; `details=true` adds file:line and chains |

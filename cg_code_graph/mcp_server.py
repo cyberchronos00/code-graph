@@ -3,7 +3,7 @@
 Run:  .venv/bin/python -m cg_code_graph.mcp_server --db out/graph.db [--root path/to/project --gates path/to/gates.json] [--plans plans/]
 
 Tools: how, brief, check, explore, diff_impact, verify, reuse, reaches, impact, callers, siblings, writers, readers, roundtrip, lint_async_state, routes, node, search, stats, status, starters, index, downstream, path,
-api_calls, resolutions, channels, bridges, protocol_links, llm_tools, external_systems, tests_covering, affected, coverage, platforms, platform_divergence, plan_list, plan_load, plan_validate, plan_check, plan_baseline (planned-change layer,
+api_calls, resolutions, channels, bridges, protocol_links, llm_tools, external_systems, tests_covering, affected, tests_for, coverage, platforms, platform_divergence, plan_list, plan_load, plan_validate, plan_check, plan_baseline (planned-change layer,
 plans/<name>.yaml).
 Point --db at a combined graph (`cg link`, any number of repos) to query across repos (pages -> routes -> tables).
 All results are plain text: grouped by module / entry-point kind, one line per item, each with the
@@ -95,7 +95,8 @@ GUIDE = (
         "which events; spec channel:<pattern>. "
         "Tests: test code (tests/, *.spec.ts / *.test.ts, e2e specs) is indexed as `test` nodes kept out of every other "
         "query (TEST_* edges never propagate); `tests_covering` lists the tests that exercise a symbol / route / table, "
-        "direct (the test calls or requests it) and transitive (through application code). "
+        "direct (the test calls or requests it) and transitive (through application code). `tests_for` maps a diff, "
+        "`since` SHA, symbols or files to covering tests, runner-ready commands and uncovered production symbols. "
         "Platforms: code under a platform condition (#[cfg(windows)], cfg!, #ifdef _WIN32, Platform.OS / Platform.select, "
         "Platform.isIOS / kIsWeb, .ios.ts / .android.ts / .native.ts files, Dart conditional imports) is tagged with "
         "the targets it is built for (`[ios, android]` after a symbol); pass platform=\"ios\" (windows, linux, macos, ios, "
@@ -1576,6 +1577,29 @@ def affected(files: list[str] | None = None, base: str | None = None, max_depth:
         return f"affected: {ex}"
     _scope(res.get("targets") or [])
     return render_quiet(res) if quiet else render_affected(res)
+
+
+@tool
+def tests_for(diff: str | None = None, since: str | None = None, symbol: list[str] | None = None,
+              file: list[str] | None = None, depth: int = 3, format: str = "text") -> str:
+    """Covering tests and runner-ready targets for a change. `diff` is a git range (`main..HEAD`), `staged`, or
+    empty / omitted with `since` for the working tree. `since` is a git SHA (working tree versus that revision).
+    `symbol` and `file` name explicit seeds. Reverse-walks call, import, type, route and UI edges up to `depth`
+    hops. Each test records why it matched (`direct_call`, `direct_import`, `transitive_caller`,
+    `same_module_test`, `snapshot_or_ui`) and the shortest hop distance. Production symbols with no covering
+    test are listed as uncovered. `format` is `text` (default), `paths`, `runner` or `json`."""
+    from .tests_for import collect_changes, format_result, tests_for as _tests_for
+    if diff is None and not since and not symbol and not file:
+        return "tests_for: pass diff, since, symbol, or file"
+    root = STATE["root"] or _st().meta().get("root") or os.getcwd()
+    try:
+        changes, _label = collect_changes(root, diff=diff, since=since, files=file or None)
+    except ValueError as ex:
+        return f"tests_for: {ex}"
+    res = _tests_for(_st(), changes=changes, symbols=symbol or [], files=None, root=root,
+                     depth=depth, min_conf="heuristic")
+    _scope([s["id"] for s in res.get("symbols") or []])
+    return format_result(res, format or "text")
 
 
 @tool
