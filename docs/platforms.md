@@ -49,7 +49,10 @@ prints the targets and where each came from.
 
 `canImport(UIKit)` is ios, tvos, visionos (and macos in a Catalyst app). `canImport(AppKit)` is
 macos. `targetEnvironment(simulator)` is not a platform. `@available(iOS 17, *)` is a minimum OS
-version (`attrs.available`, [Swift](swift.md)), not a target filter.
+version (`attrs.available`, [Swift](swift.md)), not a target filter. The deployment target used
+for that check is the file's own Xcode target or nearest `Package.swift`; a nested package does
+not lower the app's version. `cg platforms` prints `deployment targets` and
+`availability_always_true` for checks the deployment target already meets.
 `@available(iOS, unavailable)` is a platform condition.
 
 ## What is recognised

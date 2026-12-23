@@ -127,6 +127,9 @@ ENTRY_KINDS = ("http_route", "websocket", "artisan_command", "management_command
 UI_ENTRY_KINDS = ("ui_page", "ui_global")
 # websocket = Channels consumer routes; management_command = Django `manage.py <name>` (operator, like artisan)
 RUNTIME_ENTRY_KINDS = ("http_route", "websocket", "scheduled", "queue_job", "listener", "main", "ffi_export")
+# Apple extensions the OS launches: App Intents, WidgetKit widgets, Live Activities (#108)
+ENTRY_KINDS += ("app_intent", "widget", "live_activity")
+RUNTIME_ENTRY_KINDS += ("app_intent", "widget", "live_activity")
 OPERATOR_ENTRY_KINDS = ("artisan_command", "management_command", "admin_panel")
 # native code: library API surface (pub items of a lib crate, exported C/C++ API) and dev/build-time entries
 LIBRARY_ENTRY_KINDS = ("public_api",)

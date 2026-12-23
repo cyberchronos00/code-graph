@@ -5,8 +5,9 @@ Sources, per variable name (the last identifier of `\\(Config.baseURL)` / `baseU
     `let apiBase = "https://..."`;
   - an Info.plist key read in Swift (`Bundle.main.object(forInfoDictionaryKey: "API_BASE_URL")`,
     `Bundle.main.infoDictionary?["API_BASE_URL"]`), the key's value from the project's Info.plist files, and a
-    `$(VAR)` / `${VAR}` in it from the `.xcconfig` files (one value per configuration file: Debug / Release /
-    Staging...). xcconfig writes `//` as `/$()/` (`//` starts a comment there).
+    `$(VAR)` / `${VAR}` in it from the `.xcconfig` files and from per-configuration build settings in
+    `.pbxproj` (one value per configuration / scheme: Debug / Release / Staging...). xcconfig writes `//` as
+    `/$()/` (`//` starts a comment there).
 One value: the request's origin and path prefix come from it (an API call, `origin_kind` api). Several (per
 environment): the origin stays the placeholder with `origin_kind` env and the candidates in `attrs.base_candidates`.
 """
@@ -73,6 +74,31 @@ def _plists(root: Path) -> dict[str, list[tuple[str, str]]]:
     return out
 
 
+def _pbx_configs(root: Path) -> list[tuple[str, dict[str, str]]]:
+    """(label, build settings) per XCBuildConfiguration in the project's .pbxproj files."""
+    from ...xcode import parse_pbxproj, _projects
+    out = []
+    for pbx in _projects(root):
+        try:
+            d = parse_pbxproj(pbx.read_text(encoding="utf-8", errors="replace"))
+            objs = d.get("objects") or {}
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        rel = pbx.relative_to(root).as_posix() if pbx.is_relative_to(root) else pbx.as_posix()
+        for obj in objs.values():
+            if not isinstance(obj, dict) or obj.get("isa") != "XCBuildConfiguration":
+                continue
+            bs = obj.get("buildSettings") or {}
+            if not isinstance(bs, dict):
+                continue
+            name = obj.get("name") or "config"
+            cfg = {k: str(v).strip().strip('"') for k, v in bs.items() if isinstance(v, (str, int, float))}
+            if cfg:
+                out.append((f"{rel} {name}", cfg))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
 def collect(root: Path, texts: dict[str, str]) -> dict[str, list[dict]]:
     """name -> [{value, source}] (distinct values)."""
     found: dict[str, list[dict]] = {}
@@ -85,11 +111,17 @@ def collect(root: Path, texts: dict[str, str]) -> dict[str, list[dict]]:
         for m in CONST.finditer(txt):
             if BASE_NAME.search(m.group(1)):      # `let url = URL(string: "https://httpbin.org/get")` is a request
                 add(m.group(1), m.group(2).rstrip("/"), f"{rel}: {m.group(1)}")
+    for label, cfg in _pbx_configs(root):
+        for k, v in sorted(cfg.items()):
+            if BASE_NAME.search(k) and re.match(r"https?://", v):
+                add(k, v.rstrip("/"), f"{label}: {k}")
     reads = [(m.group(1), m.group(2), rel) for rel, txt in texts.items()
              if "forInfoDictionaryKey" in txt or "infoDictionary" in txt for m in PLIST_READ.finditer(txt)]
     if reads:
         plists = _plists(root)
         configs = [(p.relative_to(root).as_posix(), _xcconfig(p)) for p in _walk(root, lambda f: f.endswith(".xcconfig"))]
+        configs += _pbx_configs(root)
+        configs.sort(key=lambda x: x[0])
         for name, key, rel in reads:
             for raw, ppath in plists.get(key, []):
                 vs = VAR.findall(raw)
