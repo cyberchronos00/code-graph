@@ -1468,7 +1468,19 @@ def has_platforms(st) -> bool:
 
 
 def summary(st) -> dict:
-    return (st.meta().get("stats") or {}).get("platforms") or {}
+    s = dict((st.meta().get("stats") or {}).get("platforms") or {})
+    sw = ((st.meta().get("stats") or {}).get("plugins") or {}).get("swift") or {}
+    checks = sw.get("availability_always_true") or []
+    if checks:
+        s["availability_always_true"] = checks
+        s["deployment_targets"] = sw.get("deployment_targets") or {}
+        if sw.get("deployment_targets_by_target"):
+            s["deployment_targets_by_target"] = sw["deployment_targets_by_target"]
+    elif sw.get("deployment_targets"):
+        s["deployment_targets"] = sw["deployment_targets"]
+        if sw.get("deployment_targets_by_target"):
+            s["deployment_targets_by_target"] = sw["deployment_targets_by_target"]
+    return s
 
 
 def exclusions(st, platform: str) -> dict:
@@ -1674,7 +1686,19 @@ def render_divergence(res: dict, limit: int = 40) -> str:
 def render_summary(s: dict) -> str:
     if not s:
         return "no platform-specific code in this graph"
-    out = [f"targets: {', '.join(s.get('targets') or []) or '(none)'}"]
+    extra_only = "conditions" not in s
+    out = [] if extra_only else [f"targets: {', '.join(s.get('targets') or []) or '(none)'}"]
+    if extra_only:
+        dt = s.get("deployment_targets") or {}
+        if dt:
+            out.append("deployment targets: " + ", ".join(f"{k} {v}" for k, v in sorted(dt.items())))
+        checks = s.get("availability_always_true") or []
+        if checks:
+            out.append(f"availability_always_true: {len(checks)}")
+            for x in checks[:20]:
+                out.append(f"  {x.get('file')}:{x.get('line')} {x.get('check')} {x.get('requires')} "
+                           f"(deployment {x.get('deployment')})")
+        return "\n".join(out) if out else "no platform-specific code in this graph"
     for p, src in (s.get("target_sources") or {}).items():
         out.append(f"  {p}: {src}")
     out.append(f"conditions: {s['conditions']} in {s['files_with_conditions']} files; tagged {s['tagged_nodes']} symbols and "
@@ -1691,4 +1715,19 @@ def render_summary(s: dict) -> str:
     if d:
         out.append(f"divergence: {d.get('variants', 0)} variant groups, {d.get('api_surface', 0)} API differences, "
                    f"{d.get('missing_callee', 0)} references to code missing on a target (cg platforms divergence)")
+    dt = s.get("deployment_targets") or {}
+    if dt:
+        out.append("deployment targets: " + ", ".join(f"{k} {v}" for k, v in sorted(dt.items())))
+    by_t = s.get("deployment_targets_by_target") or {}
+    if by_t:
+        bits = []
+        for name, vers in list(by_t.items())[:12]:
+            bits.append(name + " (" + ", ".join(f"{k} {v}" for k, v in sorted(vers.items())) + ")")
+        out.append("per target: " + "; ".join(bits))
+    checks = s.get("availability_always_true") or []
+    if checks:
+        out.append(f"availability_always_true: {len(checks)}")
+        for x in checks[:20]:
+            out.append(f"  {x.get('file')}:{x.get('line')} {x.get('check')} {x.get('requires')} "
+                       f"(deployment {x.get('deployment')})")
     return "\n".join(out)

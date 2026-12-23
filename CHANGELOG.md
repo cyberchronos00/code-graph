@@ -8,6 +8,9 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+### Added
+- Swift part 4 (#108): an Xcode / CI index store handed off through `CG_SWIFT_INDEX_STORE` remaps paths with `CG_SWIFT_INDEX_ROOT`, an inferred checkout prefix, or the longest suffix; files a partial store omits stay heuristic. URLSession reads `URLComponents` paths from a variable or `endpoint.path`, helpers such as `makeRequest(path:)`, typed endpoint enums, and `URLRouting` routers. Per-scheme base URLs come from `.pbxproj` build settings as well as constants, `Info.plist` and `.xcconfig`. App Intents, widgets and Live Activities are entry kinds `app_intent`, `widget` and `live_activity`. SwiftUI value navigation follows a variable, disambiguates a shared `.case` from the declared path type, and reads `if` / `else` and helper destinations. Moya covers `MultiTarget`, helper-built paths, configuration `baseURL`s and `TargetType` subprotocols. Fluent covers models typed from a call, `$` relations, `db.raw`, query builders split across variables, and does not bind a migration `.create()` to a same-named controller method. Heuristic calls include unqualified calls in closures, members of generic wrappers, protocol-requirement initializers, `Self` / `.init` / nested initializers, and members of inferred types. Availability uses each file's own deployment target; `cg platforms` prints `availability_always_true`. See [Swift](docs/swift.md) and [Platforms](docs/platforms.md).
+
 ## [0.46.0] - 2026-12-23
 
 ### Added

@@ -117,9 +117,14 @@ def storage_key(decl_text: str, wrapper: str) -> str | None:
     return unlabeled[-1] if unlabeled else None
 TEMPLATE = re.compile(r"\\\(([^()]*(?:\([^()]*\)[^()]*)*)\)")
 LIFECYCLE = re.compile(r"^(application\w*|scene\w*|sceneDid\w*|sceneWill\w*|viewDidLoad|viewWillAppear|viewDidAppear|"
-                       r"userNotificationCenter|perform|handle|body)$")
+                       r"userNotificationCenter|perform|handle|body|placeholder|snapshot|timeline|getSnapshot|"
+                       r"getTimeline)$")
 LIFECYCLE_BASES = {"UIApplicationDelegate", "UIWindowSceneDelegate", "UISceneDelegate", "NSApplicationDelegate",
                    "UIViewController", "AppIntent", "Widget", "WKApplicationDelegate"}
+APPLE_ENTRY = {"AppIntent": "app_intent", "AppIntentPackage": "app_intent",
+               "Widget": "widget", "TimelineProvider": "widget", "IntentTimelineProvider": "widget",
+               "AppIntentTimelineProvider": "widget",
+               "ActivityAttributes": "live_activity"}
 URLSESSION = re.compile(r"\b(data|dataTask|upload|uploadTask|download|downloadTask|bytes|webSocketTask)\s*\(\s*(from|for|with)\s*:")
 # Sequence / Collection / Dictionary / Optional / String members: a call of one of these on a receiver of unknown type
 # is not resolved to a same-named project method by the unique-name fallback
@@ -154,6 +159,7 @@ SDK_SELECTORS = {
     "dataTask(with:)", "data(from:)", "data(for:)", "encode(_:)", "decode(_:from:)", "start()", "stop()",
     "reloadData()", "dismiss(animated:completion:)", "present(_:animated:completion:)", "layoutIfNeeded()",
     "setNeedsLayout()", "addSubview(_:)", "removeFromSuperview()", "becomeFirstResponder()", "resignFirstResponder()",
+    "create()",                                              # Fluent schema builder, not a same-named controller method
 }
 # argument labels of standard-library collection members (`xs.first(where:)`, `s.split(separator:)`): a call of a
 # STDLIB_METHODS name with only these labels stays unbound on an unknown receiver; other labels name a project method
@@ -243,6 +249,9 @@ TYPE_HEAD = re.compile(r"\b(?:struct|class|enum|actor|protocol)\s+(\w+)\s*<([^>{
 
 
 _COLL_HEADS = {"Array", "Set", "ArraySlice", "ContiguousArray"}
+# SDK generic wrappers whose first argument is the value a member call reaches (#108)
+_WRAP_HEADS = {"Optional", "Binding", "Published", "State", "ObservedObject", "StateObject",
+               "EnvironmentObject", "Result", "Task", "AnyPublisher"}
 
 
 def _coll_elem(txt: str | None) -> tuple[str, str] | None:
@@ -544,37 +553,159 @@ _DEPLOY_YML = re.compile(r"(?m)^(\s*)deploymentTarget\s*:\s*\n((?:\1\s+\w+\s*:\s
 _SETTING_OS = {"IPHONEOS": "iOS", "MACOSX": "macOS", "TVOS": "tvOS", "WATCHOS": "watchOS", "XROS": "visionOS"}
 
 
-def deployment_targets(root) -> dict:
-    """Lowest deployment target per OS (#100) from Xcode build settings (`IPHONEOS_DEPLOYMENT_TARGET` in .pbxproj /
-    .xcconfig / XcodeGen YAML), XcodeGen `deploymentTarget:` and SwiftPM `platforms: [.iOS(.v16)]`."""
+def _ver_tuple(v: str) -> tuple:
+    return tuple(int(x) for x in v.split("."))
+
+
+def _lower(dst: dict, os_, v):
+    if os_ and v and (os_ not in dst or _ver_tuple(v) < _ver_tuple(dst[os_])):
+        dst[os_] = v
+
+
+def _higher(dst: dict, os_, v):
+    if os_ and v and (os_ not in dst or _ver_tuple(v) > _ver_tuple(dst[os_])):
+        dst[os_] = v
+
+
+def deployment_map(root) -> dict:
+    """Per-target deployment versions (#108).
+
+    `primary` is the app / root project's targets (an Xcode app target, else the root Package.swift).
+    Nested packages keep their own versions so a bundled package's lower iOS target does not override
+    the app. `by_file` maps a source file to the targets that compile it (lowest among those targets).
+    `by_target` is every named Xcode target and SwiftPM package."""
     import os
     from ... import presets
     skip = set(presets.values("swift", "skip_dirs", default=[]) or []) | {"build"}
-    out: dict = {}
+    root = Path(root)
+    by_target: dict[str, dict] = {}
+    by_file: dict[str, dict] = {}
+    primary: dict = {}
+    nested: dict = {}
 
-    def add(os_, v):
-        if os_ and v and (os_ not in out or tuple(int(x) for x in v.split(".")) < tuple(int(x) for x in out[os_].split("."))):
-            out[os_] = v
+    def add_target(name, os_, v, bucket):
+        slot = by_target.setdefault(name, {})
+        _lower(slot, os_, v)
+        _lower(bucket, os_, v)
+
+    # Xcode: each native target's IPHONEOS_DEPLOYMENT_TARGET (and friends)
+    try:
+        from ...xcode import parse_pbxproj, _projects, apple_build
+        for pbx in _projects(root):
+            try:
+                d = parse_pbxproj(pbx.read_text(encoding="utf-8", errors="replace"))
+                objs = d.get("objects") or {}
+                proj = objs[d["rootObject"]]
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+
+            def configs(lst_id):
+                lst = objs.get(lst_id) or {}
+                return [(objs.get(c) or {}).get("buildSettings") or {} for c in lst.get("buildConfigurations") or ()]
+
+            proj_bs = configs(proj.get("buildConfigurationList"))
+            for tid in proj.get("targets") or ():
+                t = objs.get(tid) or {}
+                if t.get("isa") != "PBXNativeTarget":
+                    continue
+                name = t.get("name") or tid
+                product = str(t.get("productType") or "")
+                is_app = "application" in product and "extension" not in product and "watchkit" not in product.lower()
+                is_test = "test" in product
+                for bs in configs(t.get("buildConfigurationList")) or [{}]:
+                    merged = {**(proj_bs[0] if proj_bs else {}), **bs}
+                    for key, os_ in _SETTING_OS.items():
+                        raw = merged.get(f"{key}_DEPLOYMENT_TARGET")
+                        if raw:
+                            add_target(name, os_, str(raw).strip('"'), primary if is_app and not is_test else nested)
+        memb = apple_build(root).get("membership") or {}
+    except Exception:  # noqa: BLE001
+        memb = {}
+
+    # .xcconfig / XcodeGen YAML still contribute to primary when there is no Xcode app target
+    xc_primary: dict = {}
+    pkg_roots: list[tuple[Path, dict]] = []
     for dp, dns, fns in os.walk(root):
         dns[:] = [d for d in dns if d not in skip and not d.startswith(".")]
         for fn in fns:
+            path = Path(dp) / fn
             if not (fn.endswith((".pbxproj", ".xcconfig", ".yml", ".yaml")) or fn == "Package.swift"):
                 continue
             try:
-                txt = open(os.path.join(dp, fn), encoding="utf-8", errors="replace").read(2_000_000)
+                txt = path.read_text(encoding="utf-8", errors="replace")[:2_000_000]
             except OSError:
                 continue
             if fn == "Package.swift":
+                found: dict = {}
                 for m in _DEPLOY_SPM.finditer(txt.split("targets:", 1)[0]):
-                    add(m.group(1), (m.group(2) or "").replace("_", ".") or m.group(3))
+                    _lower(found, m.group(1), (m.group(2) or "").replace("_", ".") or m.group(3))
+                if found:
+                    rel = path.parent.relative_to(root).as_posix() if path.parent != root else "."
+                    by_target.setdefault(f"Package.swift:{rel}", {}).update(found)
+                    pkg_roots.append((path.parent, found))
+                    if path.parent == root or (not primary and path.parent.parent == root):
+                        for k, v in found.items():
+                            _lower(primary, k, v)
+                    else:
+                        for k, v in found.items():
+                            _lower(nested, k, v)
                 continue
+            if fn.endswith(".pbxproj"):
+                continue
+            bucket = xc_primary
             for m in _DEPLOY_SETTING.finditer(txt):
-                add(_SETTING_OS[m.group(1)], m.group(2))
+                _lower(bucket, _SETTING_OS[m.group(1)], m.group(2))
             if fn.endswith((".yml", ".yaml")):
                 for m in _DEPLOY_YML.finditer(txt):
                     for k, v in re.findall(r"(\w+)\s*:\s*[\"']?([\d.]+)", m.group(2)):
-                        add(k if k in ("iOS", "macOS", "tvOS", "watchOS", "visionOS") else None, v.strip("."))
-    return out
+                        _lower(bucket, k if k in ("iOS", "macOS", "tvOS", "watchOS", "visionOS") else None, v.strip("."))
+    if not primary:
+        primary = dict(xc_primary)
+    elif xc_primary:
+        for k, v in xc_primary.items():
+            primary.setdefault(k, v)
+
+    # file -> lowest deployment among the Xcode targets that compile it; else the nearest Package.swift; else primary
+    pkg_roots.sort(key=lambda x: len(str(x[0])), reverse=True)
+    for dirpath, dns, fns in os.walk(root):
+        dns[:] = [d for d in dns if d not in skip and not d.startswith(".")]
+        for fn in fns:
+            if not fn.endswith(".swift"):
+                continue
+            full = Path(dirpath) / fn
+            try:
+                rel = full.relative_to(root).as_posix()
+            except ValueError:
+                continue
+            info = memb.get(rel)
+            chosen: dict = {}
+            if info and info.get("targets"):
+                for tname in info["targets"]:
+                    for os_, v in (by_target.get(tname) or {}).items():
+                        _lower(chosen, os_, v)
+            if not chosen:
+                for pkg, found in pkg_roots:
+                    try:
+                        full.relative_to(pkg)
+                    except ValueError:
+                        continue
+                    chosen = dict(found)
+                    break
+            by_file[rel] = chosen or dict(primary)
+
+    if not primary:
+        # last resort: lowest across the repo (single-package / no manifest)
+        for t in by_target.values():
+            for k, v in t.items():
+                _lower(primary, k, v)
+        if not primary:
+            primary = dict(nested)
+    return {"primary": primary, "by_target": by_target, "by_file": by_file}
+
+
+def deployment_targets(root) -> dict:
+    """Primary deployment target per OS (#100, #108): the app / root project, not the lowest nested package."""
+    return dict(deployment_map(root)["primary"])
 
 
 class SFile:
@@ -674,9 +805,13 @@ class SwiftPlugin(LanguagePlugin):
         parse_s = time.perf_counter() - t_parse
         self._fd: dict[str, list[Decl]] = defaultdict(list)
         self._avail_regions: dict[str, list] = {}
-        self.deploy = deployment_targets(project.root)
+        dmap = deployment_map(project.root)
+        self.deploy = dict(dmap["primary"])
+        self.deploy_by_file = dmap["by_file"]
         if self.deploy:
             self.st["deployment_targets"] = dict(self.deploy)
+        if dmap["by_target"]:
+            self.st["deployment_targets_by_target"] = {k: dict(v) for k, v in sorted(dmap["by_target"].items())}
         for sf in sfiles:            # pass 1: declarations
             self.cur = sf
             for c in sf.tree.root_node.children:
@@ -689,6 +824,9 @@ class SwiftPlugin(LanguagePlugin):
             self._fd[d.file].append(d)
         self._xctest_methods()
         self._moya_targets(sfiles)
+        self._typed_endpoints(sfiles)
+        self._http_helpers(sfiles)
+        self._urlrouting(sfiles)
         self._fluent_models(sfiles)
         for sf in sfiles:            # pass 2: references and framework facts
             self.cur = sf
@@ -704,6 +842,7 @@ class SwiftPlugin(LanguagePlugin):
         self._at = None
         self._hierarchy()
         self._fluent_migrations(sfiles)
+        self._sfiles = sfiles
         self._moya_endpoints()
         from .baseurl import collect
         self.bases = collect(project.root, {sf.rel: sf.src.decode("utf-8", "replace") for sf in sfiles
@@ -720,7 +859,6 @@ class SwiftPlugin(LanguagePlugin):
                 self.st["routes_unresolved_handler"] += 1
         self.file_report = {"seen": [sf.rel for sf in sfiles] + failed, "parse_failed": failed, "syntax_errors": errs}
         mode = self._exact(project, [sf.rel for sf in sfiles])
-        self._sfiles = sfiles
         self._apply_available()
         st = dict(self.st)
         st.update({"mode": mode, "files": len(sfiles), "declarations": len(self.decls),
@@ -1711,6 +1849,27 @@ class SwiftPlugin(LanguagePlugin):
             if r == "Self":
                 return decl.cls
             return r or None
+        # `.init(...)` as a call argument: the callee's parameter type (#108)
+        if p.type == "value_argument":
+            gp = p.parent
+            call = gp.parent if gp is not None else None
+            if call is not None and call.type == "call_suffix":
+                call = call.parent
+            if call is not None and call.type == "call_expression":
+                recv, nm, _a, _l, _ln = self._callee(call)
+                labels_vals = self._args(gp)
+                idx = next((i for i, (_lb, v) in enumerate(labels_vals) if v is cur or v is c), 0)
+                targets = []
+                if nm:
+                    # best-effort: a unique function / init with that name
+                    cands = [d for d in self.by_name.get(nm if nm != "init" else (recv or ""), [])]
+                    if recv and recv[:1].isupper():
+                        t = self._type(recv)
+                        cands = [d for d in self._member(t, "init") ] if t is not None and nm in ("init", recv) else cands
+                    if len(cands) == 1:
+                        params = list(cands[0].types.values())
+                        if idx < len(params) and params[idx]:
+                            return str(params[idx]).split(".")[-1].strip("[]?")
         return None
 
     def _call(self, c, sf: SFile, owner: str, decl: Decl | None, ctx: dict) -> bool:
@@ -1732,16 +1891,25 @@ class SwiftPlugin(LanguagePlugin):
             for lab, v in al[:1] if name != "NavigationLink" else al:
                 if v is not None and (name != "NavigationLink" or lab == "value") and \
                         (name != "navigate" or lab == "to"):
-                    m = re.match(r"\s*([A-Z]\w*)?\s*\.\s*([a-z]\w*)\b", self.t(v))
+                    how = "NavigationLink(value:)" if name == "NavigationLink" else f"{name}(...)"
+                    txt = self.t(v)
+                    m = re.match(r"\s*([A-Z]\w*)?\s*\.\s*([a-z]\w*)\b", txt)
                     if m and m.group(2) not in ("init", "self"):
-                        self.value_navs.append((owner, m.group(1), m.group(2),
-                                                "NavigationLink(value:)" if name == "NavigationLink" else f"{name}(...)",
-                                                sf.rel, v.start_point[0] + 1))
+                        self.value_navs.append((owner, m.group(1), m.group(2), how, sf.rel, v.start_point[0] + 1,
+                                                None, recv))
+                    elif re.match(r"\s*[a-z_]\w*\s*$", txt):
+                        # `NavigationLink(value: item)` / `path.append(route)`: resolve the variable later (#108)
+                        self.value_navs.append((owner, None, None, how, sf.rel, v.start_point[0] + 1,
+                                                txt.strip(), recv))
         if name == "navigationDestination" and lam is not None:
             ty = next((re.match(r"\s*([A-Z][\w.]*)\s*\.\s*self\s*$", self.t(v)) for lab, v in al
                        if lab == "for" and v is not None), None)
             if ty:
                 self._destinations(lam, ty.group(1).split(".")[-1], owner, sf, line)
+        if name == "ActivityConfiguration":
+            cls = self._encl_type(decl)
+            if cls is not None:
+                self._entry_class(cls, "live_activity", "ActivityConfiguration")
         if name in PRESENT and lam is not None:
             self._lambda_views(lam, owner, sf, line, f".{name}")
         if name in ("pushViewController", "present", "show") and al and al[0][1] is not None:
@@ -1921,43 +2089,121 @@ class SwiftPlugin(LanguagePlugin):
 
     def _view_names(self, stm) -> list[str]:
         out = []
-        for x in (stm.children if stm is not None else []):
-            node = x
+
+        def walk(n):
+            if n is None:
+                return
+            if not hasattr(n, "start_byte"):
+                for x in getattr(n, "children", ()) or ():
+                    walk(x)
+                return
+            node = n
             while node.type in ("call_expression", "navigation_expression") and node.children and \
                     node.children[0].type in ("call_expression", "navigation_expression"):
                 node = node.children[0]
             m = re.match(r"\s*([A-Z]\w*)\s*\(", self.t(node))
             if m and m.group(1) not in CONTAINER_VIEWS:
                 out.append((m.group(1), node.start_point[0] + 1))
-        return out
+                return
+            if n.type == "call_expression":
+                # helper returning a view: `destination(for: route)` (#108)
+                recv, name, _a, _l, _ln = self._callee(n)
+                if name and name[:1].islower():
+                    out.extend(self._helper_views(name, recv))
+                    return
+            for x in n.children:
+                walk(x)
+        if stm is not None:
+            walk(stm)
+        # unique, source order
+        seen, uniq = set(), []
+        for item in out:
+            if item not in seen:
+                seen.add(item)
+                uniq.append(item)
+        return uniq
+
+    def _helper_views(self, name: str, recv: str | None) -> list:
+        """Views constructed in a helper the destination closure calls (`func destination(for:) -> some View`)."""
+        cands = [d for d in self.by_name.get(name, []) if d.kind in ("function", "method")]
+        if recv and recv not in ("self", "Self"):
+            cls = self._type(recv.split(".")[-1])
+            if cls is not None:
+                cands = [d for d in self._member(cls, name) if d.kind == "method"] or cands
+        if len(cands) != 1:
+            return []
+        d = cands[0]
+        src = self._srcs.get(d.file)
+        if not src:
+            return []
+        body = "\n".join(src.decode("utf-8", "replace").split("\n")[d.line - 1:d.end])
+        found = []
+        for m in re.finditer(r"\b([A-Z]\w*)\s*\(", body):
+            if m.group(1) not in CONTAINER_VIEWS and m.group(1) != d.name:
+                found.append((m.group(1), d.line + body[:m.start()].count("\n")))
+        return found
 
     def _destinations(self, lam, tname: str, owner, sf, line):
         """`navigationDestination(for: Route.self) { r in switch r { case .detail(let id): DetailView(id: id) } }`:
         the views per case of Route, for `NavigationLink(value: Route.detail(...))` / `router.navigate(to: .detail)`
-        (#68). The modifier's holder navigates to every one of them."""
+        (#68). The modifier's holder navigates to every one of them. `if` / `else` and a helper that returns a
+        view are read the same way (#108)."""
         stm = next((x for x in lam.children if x.type == "statements"), None)
-        for sw in (stm.children if stm is not None else []):
-            if sw.type != "switch_statement":
-                continue
-            for e in sw.children:
-                if e.type != "switch_entry":
-                    continue
-                cases = []
-                for sp in e.children:
-                    if sp.type == "switch_pattern":
-                        m = re.match(r"\s*(?:[A-Z]\w*)?\s*\.\s*(\w+)", self.t(sp))
-                        if m:
-                            cases.append(m.group(1))
-                if not cases and not any(x.type == "default_keyword" or self.t(x) == "default" for x in e.children):
-                    continue
-                views = self._view_names(next((x for x in e.children if x.type == "statements"), None))
-                for v, vline in views:
-                    for cs in cases or [None]:
-                        self.dest_map[tname][cs].append((v, sf.rel, vline))
-                    self.navs.append((owner, v, ".navigationDestination(for:)", sf.rel, vline))
-                    self.st["navigation_destinations"] += 1
-        for v, vline in self._view_names(stm):              # no switch: one view for every value
-            self.dest_map[tname][None].append((v, sf.rel, vline))
+
+        def record(cases, views):
+            for v, vline in views:
+                for cs in cases or [None]:
+                    self.dest_map[tname][cs].append((v, sf.rel, vline))
+                self.navs.append((owner, v, ".navigationDestination(for:)", sf.rel, vline))
+                self.st["navigation_destinations"] += 1
+
+        def cases_of(txt):
+            return re.findall(r"\.\s*([a-z]\w*)", txt)
+
+        def walk_branch(n):
+            if n is None:
+                return
+            if n.type == "switch_statement":
+                for e in n.children:
+                    if e.type != "switch_entry":
+                        continue
+                    cases = []
+                    for sp in e.children:
+                        if sp.type == "switch_pattern":
+                            m = re.match(r"\s*(?:[A-Z]\w*)?\s*\.\s*(\w+)", self.t(sp))
+                            if m:
+                                cases.append(m.group(1))
+                    if not cases and not any(x.type == "default_keyword" or self.t(x) == "default" for x in e.children):
+                        continue
+                    record(cases, self._view_names(next((x for x in e.children if x.type == "statements"), None)))
+                return
+            if n.type == "if_statement":
+                txt = self.t(n)
+                # split at `else` of this if: views in the then-branch take the cases named in the condition
+                kids = list(n.children)
+                else_i = next((i for i, x in enumerate(kids) if x.type == "else" or self.t(x) == "else"), None)
+                then = kids[:else_i] if else_i is not None else kids
+                otherwise = kids[else_i + 1:] if else_i is not None else []
+                cond = " ".join(self.t(x) for x in then)
+                record(cases_of(cond), self._view_names_nodes(then))
+                if otherwise:
+                    record([], self._view_names_nodes(otherwise))
+                return
+            for x in n.children:
+                walk_branch(x)
+
+        if stm is not None:
+            walk_branch(stm)
+            if not self.dest_map[tname]:
+                for v, vline in self._view_names(stm):          # no switch: one view (or helper) for every value
+                    self.dest_map[tname][None].append((v, sf.rel, vline))
+
+    def _view_names_nodes(self, nodes) -> list:
+        out = []
+        for n in nodes:
+            fake = SimpleNamespace(children=[n], type="statements")
+            out.extend(self._view_names(fake))
+        return out
 
     def _lambda_views(self, lam, owner, sf, line, how, page_only=False):
         stm = next((x for x in lam.children if x.type == "statements"), None)
@@ -1986,7 +2232,8 @@ class SwiftPlugin(LanguagePlugin):
 
     def _components_url(self, txt: str) -> str | None:
         """`var c = URLComponents(string: "https://api.x.com")` / `URLComponents()` with `c.scheme` / `c.host` /
-        `c.path = "/v1/users/\\(id)"` set after it (#68); query items are not part of the route."""
+        `c.path = "/v1/users/\\(id)"` set after it (#68); query items are not part of the route.
+        The path may be a variable or `endpoint.path()` (#108)."""
         m = self.COMP_INIT.search(txt)
         if not m:
             return None
@@ -1996,7 +2243,7 @@ class SwiftPlugin(LanguagePlugin):
             fm = re.search(rf"\b{v}\s*\.\s*{f}\s*=\s*(\"(?:[^\"\\]|\\.)*\")", txt)
             return template(fm.group(1)) if fm else None
         base = template(m.group(2)) if m.group(2) else None
-        path = field("path")
+        path = field("path") or self._components_path(txt, m.group(1))
         if base is None:
             host = field("host")
             if host is None and path is None:
@@ -2005,6 +2252,179 @@ class SwiftPlugin(LanguagePlugin):
         if path is None:
             return base or None
         return base.rstrip("/") + "/" + path.lstrip("/")
+
+    def _components_path(self, txt: str, var: str) -> str | None:
+        """`c.path = endpoint.path()` / `c.path = path` / `c.path = Endpoint.users.path`."""
+        m = re.search(rf"\b{re.escape(var)}\s*\.\s*path\s*=\s*([^\n;]+)", txt)
+        if not m:
+            return None
+        rhs = m.group(1).strip()
+        lit = re.match(r"(\"(?:[^\"\\]|\\.)*\")", rhs)
+        if lit:
+            return template(lit.group(1))
+        # endpoint.path() / endpoint.path
+        em = re.match(r"(?:([A-Z]\w*)|([a-z_]\w*))\s*\.\s*path(?:\s*\(\s*\))?", rhs)
+        if em:
+            tname = em.group(1)
+            if tname and tname in getattr(self, "typed_endpoints", {}):
+                paths = [p for _m, p in self.typed_endpoints[tname]["cases"].values()]
+                return paths[0] if len(set(paths)) == 1 else "{path}"
+            recv = em.group(2)
+            if recv:
+                # local `let endpoint = Endpoint.users` or a parameter of an endpoint type
+                lm = re.search(rf"\b(?:let|var)\s+{re.escape(recv)}\s*(?::\s*([A-Z]\w*))?\s*=\s*(?:([A-Z]\w*)\s*\.\s*)?([a-z]\w*)?",
+                               txt)
+                tn = (lm.group(1) or lm.group(2)) if lm else None
+                case = lm.group(3) if lm else None
+                if tn and tn in getattr(self, "typed_endpoints", {}):
+                    cases = self.typed_endpoints[tn]["cases"]
+                    if case and case in cases:
+                        return cases[case][1]
+                    paths = [p for _m, p in cases.values()]
+                    return paths[0] if len(set(paths)) == 1 else "{path}"
+        ident = re.match(r"([a-z_]\w*)\b", rhs)
+        if ident:
+            name = ident.group(1)
+            lm = re.search(rf"\b(?:let|var)\s+{re.escape(name)}\s*=\s*(\"(?:[^\"\\]|\\.)*\")", txt)
+            if lm:
+                return template(lm.group(1))
+            # parameter: keep a placeholder so the call site / helper can fill it
+            return "{" + name + "}"
+        return None
+
+    def _helper_url(self, txt: str) -> str | None:
+        """URLSession whose URL comes from a helper (`makeRequest(path: "/v1/users")`) (#108)."""
+        helpers = getattr(self, "http_helpers", {})
+        for m in re.finditer(r"\b([a-z_]\w*)\s*\(([^)]*)\)", txt):
+            h = helpers.get(m.group(1))
+            if not h:
+                continue
+            args = m.group(2)
+            lit = re.search(r'(?:path|url|endpoint)\s*:\s*("(?:[^"\\]|\\.)*")', args) or \
+                re.search(r'^[\s]*("(?:[^"\\]|\\.)*")', args)
+            if not lit:
+                continue
+            path = template(lit.group(1))
+            base = h.get("base") or ""
+            if base and "{" in base:
+                filled = re.sub(r"\{[^}]+\}", path, base, count=1)
+                if filled != base:
+                    return filled
+            return (base.rstrip("/") + "/" + path.lstrip("/")) if base else path
+        return None
+
+    def _typed_endpoints(self, sfiles):
+        """`enum Endpoint { var path: String }` (not only Moya TargetType) passed to a generic client (#108)."""
+        self.typed_endpoints: dict[str, dict] = {}
+        texts = {sf.rel: sf.src.decode("utf-8", "replace") for sf in sfiles}
+        for rel, txt in texts.items():
+            for m in re.finditer(r"\benum\s+(\w+)\b[^{]*\{", txt):
+                name = m.group(1)
+                body = self._block(txt, m.start())
+                if not re.search(r"\bvar\s+path\s*:\s*String\b", body) and \
+                        not re.search(r"\bfunc\s+path\s*\(", body):
+                    continue
+                if name in getattr(self, "moya", {}):
+                    continue
+                cases = re.findall(r"^\s*case\s+(\w+(?:\s*\([^)]*\))?(?:\s*,\s*\w+(?:\s*\([^)]*\))?)*)\s*$",
+                                   body, re.M)
+                case_names = []
+                for c in cases:
+                    case_names += [re.match(r"\w+", x.strip()).group(0)
+                                   for x in re.split(r",(?![^(]*\))", c) if x.strip()]
+                pb = self._prop_block(body, "path") or body
+                paths, pdef = self._per_case(pb, r'("(?:[^"\\]|\\.)*")')
+                mb = self._prop_block(body, "method")
+                meths, mdef = self._per_case(mb, r"\.(get|post|put|delete|patch|head|options)\b") if mb else ({}, None)
+                bb = self._prop_block(body, "baseURL") or ""
+                bm = re.search(r'URL\s*\(\s*string\s*:\s*("(?:[^"\\]|\\.)*")', bb)
+                base = template(bm.group(1)) if bm else ""
+                out = {}
+                for c in dict.fromkeys(case_names or list(paths)):
+                    p = paths.get(c) or pdef
+                    if p is None:
+                        continue
+                    out[c] = ((meths.get(c) or mdef or "get").upper(), template(p))
+                if out:
+                    d = self.types.get(name)
+                    self.typed_endpoints[name] = {"base": base, "cases": out, "decl": d, "file": rel}
+                    self.st["typed_endpoints"] += 1
+        # call sites: `client.send(.users)` / `client.request(Endpoint.users)` / `api(Endpoint.users)`
+        for sf in sfiles:
+            txt = sf.src.decode("utf-8", "replace")
+            for tname, info in self.typed_endpoints.items():
+                d = info["decl"]
+                src = d.id if d is not None else f"file:swift:{sf.rel}"
+                for case, (meth, path) in info["cases"].items():
+                    url = join_path(info["base"], path) if info["base"] else path
+                    self.http.append({"src": src, "method": meth, "url": url, "client": "endpoint",
+                                      "file": info["file"], "line": d.line if d is not None else 1,
+                                      "target": f"{tname}.{case}", "declared": True})
+                alt = "|".join(re.escape(c) for c in sorted(info["cases"]))
+                for m in re.finditer(rf"(?:{re.escape(tname)}\s*\.\s*|\.)({alt})\b", txt):
+                    case = m.group(1)
+                    meth, path = info["cases"][case]
+                    # owner: nearest declaration
+                    line = txt[:m.start()].count("\n") + 1
+                    owner = next((x.id for x in self._fd.get(sf.rel, ()) if x.line <= line <= x.end
+                                  and x.kind in ("function", "method")), f"file:swift:{sf.rel}")
+                    url = join_path(info["base"], path) if info["base"] else path
+                    self.http.append({"src": owner, "method": meth, "url": url, "client": "endpoint",
+                                      "file": sf.rel, "line": line, "target": f"{tname}.{case}"})
+                    self.st["typed_endpoint_calls"] += 1
+
+    def _http_helpers(self, sfiles):
+        """Functions that build a URL from a path parameter (`makeRequest(path:)`) (#108)."""
+        self.http_helpers: dict[str, dict] = {}
+        for d in self.decls.values():
+            if d.kind not in ("function", "method"):
+                continue
+            src = self._srcs.get(d.file)
+            if not src:
+                continue
+            body = "\n".join(src.decode("utf-8", "replace").split("\n")[d.line - 1:d.end])
+            if "URL" not in body and "URLComponents" not in body and "URLRequest" not in body:
+                continue
+            params = list(d.types)
+            path_p = next((p for p in params if re.search(r"(?i)path|url|endpoint|route", p)), None)
+            if path_p is None and not re.search(r"\b(path|url)\s*:", body[:200]):
+                continue
+            base = None
+            bm = re.search(r'URL\s*\(\s*string\s*:\s*("(?:[^"\\]|\\.)*")', body)
+            if bm:
+                base = template(bm.group(1))
+            elif "URLComponents" in body:
+                base = self._components_url(body)
+            self.http_helpers[d.name] = {"base": base or "", "param": path_p, "decl": d}
+
+    def _urlrouting(self, sfiles):
+        """swift-parsing / URLRouting routers: `Route(.case(...)) { Path { "users" } }` (#108)."""
+        if not any(b"URLRouting" in sf.src or b"OneOf" in sf.src or b"Parsing" in sf.src for sf in sfiles):
+            # still scan Path { "..." } next to Route( when the file imports URLRouting or uses Route(.case
+            pass
+        for sf in sfiles:
+            txt = sf.src.decode("utf-8", "replace")
+            if "Route(" not in txt and "Path {" not in txt and "Path{" not in txt:
+                continue
+            if not (b"URLRouting" in sf.src or b"Parsing" in sf.src or "Route(.case" in txt or ".case(" in txt):
+                continue
+            for m in re.finditer(r"Route\s*\(\s*(?:\.case\s*\(\s*)?(?:([A-Z]\w*)\s*\.\s*)?([a-z]\w*)?", txt):
+                window = txt[m.start():m.start() + 400]
+                segs = re.findall(r'Path\s*\{([^}]*)\}', window)
+                parts = []
+                for block in segs:
+                    parts += re.findall(r'"([^"]+)"', block)
+                    if re.search(r"\b(Int|UUID|Digits)\b", block):
+                        parts.append("{id}")
+                if not parts:
+                    continue
+                path = "/" + "/".join(parts)
+                line = txt[:m.start()].count("\n") + 1
+                owner = next((x.id for x in self._fd.get(sf.rel, ()) if x.line <= line <= x.end
+                              and x.kind in ("function", "method", "class")), f"file:swift:{sf.rel}")
+                self.http.append({"src": owner, "method": "GET", "url": path, "client": "urlrouting",
+                                  "file": sf.rel, "line": line})
+                self.st["urlrouting_routes"] += 1
 
     def _fn_http(self, fn, sf: SFile, d: Decl):
         txt = self.t(fn)
@@ -2019,6 +2439,8 @@ class SwiftPlugin(LanguagePlugin):
             base = re.search(r"(\w+)\s*\.\s*appending(?:PathComponent|Path)?\s*\(\s*(?:path\s*:\s*)?(\"(?:[^\"\\]|\\.)*\")", txt)
             if base:
                 url = "{" + base.group(1) + "}/" + template(base.group(2)).lstrip("/")
+        if url is None:
+            url = self._helper_url(txt)
         if url is None:
             self.st["urlsession_url_unknown"] += 1
             return
@@ -2173,11 +2595,12 @@ class SwiftPlugin(LanguagePlugin):
         """The part of an availability requirement the deployment target does not already meet (#100): with iOS
         18.5 deployed, `@available(iOS 17, *)` / `if #available(iOS 17, *)` always hold, so the declaration or branch
         gets no attrs.available and the check is listed as `availability_always_true` in the index stats."""
-        if not av or not self.deploy:
+        deploy = self.deploy_by_file.get(rel) or self.deploy
+        if not av or not deploy:
             return av
         def ver(v):
             return tuple(int(x) for x in v.split("."))
-        out = {k: v for k, v in av.items() if k not in self.deploy or ver(v) > ver(self.deploy[k])}
+        out = {k: v for k, v in av.items() if k not in deploy or ver(v) > ver(deploy[k])}
         if len(out) < len(av):
             self.st["availability_checks_met_by_deployment"] += 1
             if not out:
@@ -2185,7 +2608,7 @@ class SwiftPlugin(LanguagePlugin):
                 if len(lst) < 50:
                     lst.append({"file": rel, "line": line, "check": what,
                                 "requires": ", ".join(f"{k} {v}" for k, v in av.items()),
-                                "deployment": ", ".join(f"{k} {self.deploy[k]}" for k in av if k in self.deploy)})
+                                "deployment": ", ".join(f"{k} {deploy[k]}" for k in av if k in deploy)})
         return out
 
     def _apply_available(self):
@@ -2990,6 +3413,16 @@ class SwiftPlugin(LanguagePlugin):
                     state = ("coll", et.fqn if et is not None and "extension-only" not in et.modifiers else coll_elem)
                     args = None
                     continue
+                if tn in _WRAP_HEADS:
+                    ea = args or (self._pargs.get((decl.fqn, ident)) if decl is not None else None) or \
+                        (self._pargs.get((cls.fqn, ident)) if cls is not None else None)
+                    inner = ea[0] if ea else None
+                    if inner:
+                        it = self._type(inner)
+                        state = ("type", it.fqn) if it is not None and "extension-only" not in it.modifiers else \
+                            ("sdk", inner)
+                        args = None
+                        continue
                 t = self._type(tn)
                 state = ("type", t.fqn) if t is not None and "extension-only" not in t.modifiers else \
                     ("sdk", tn) if t is not None else self._sdk_or_unknown(tn)
@@ -3149,9 +3582,34 @@ class SwiftPlugin(LanguagePlugin):
                                                                       [d for d in fit if d.name == "init"])
             if name == "Self" and cls is not None and "extension-only" not in cls.modifiers:
                 return [cls]                         # `Self(x: 0)` inside the type: its initializer (#108)
+            # generic parameter constrained to a protocol: `T(id: 1)` uses the protocol's init requirement (#108)
+            gp = None
+            if cls is not None and name in self._gparams(cls):
+                gp = name
+            if gp is None and decl is not None and name[:1].isupper():
+                src = self._srcs.get(decl.file, b"").decode("utf-8", "replace")
+                head = "\n".join(src.split("\n")[max(0, decl.line - 1):decl.line + 2])
+                gm = re.search(r"<([^>]+)>", head)
+                if gm and re.search(rf"\b{re.escape(name)}\b", gm.group(1)):
+                    gp = name
+            if gp:
+                src = self._srcs.get((decl.file if decl is not None else (cls.file if cls is not None else "")),
+                                     b"").decode("utf-8", "replace")
+                cm = re.search(rf"\b{re.escape(gp)}\s*:\s*([A-Z]\w*)", src)
+                proto = self._type(cm.group(1)) if cm else None
+                if proto is not None:
+                    return [proto]
             if name[:1].isupper():
                 t = self.types.get(name)
                 return [t] if t is not None else []
+            # unqualified call inside a closure still belongs to the enclosing type (#108)
+            if cls is not None:
+                own = [d for d in self._member(cls, name) if d.kind != "class"]
+                if own:
+                    fit = self._fitting(own, labels, trailing)
+                    if fit:
+                        self._recv = cls
+                        return fit
             cands = self._fitting([d for d in self.by_name.get(name, []) if d.kind == "function"], labels, trailing)
             if len(cands) > 1 and len({d.id.split("@")[0] for d in cands}) == 1:
                 # one function defined per `#if os(...)` branch: the call reaches the base definition, and the
@@ -3226,10 +3684,16 @@ class SwiftPlugin(LanguagePlugin):
             if ext and self.b.nodes[d.id].attrs.get("swift_kind") == "class":
                 # an SDK superclass (`NSPopover`, `UIImageView`): members and initializers it gives are not in the graph
                 self.b.nodes[d.id].attrs["external_supers"] = ext[:4]
+            marked_entry = False
+            ek = self._apple_entry_kind(d)
+            if ek:
+                self._entry_class(d, ek, "Apple entry conformance")
+                marked_entry = True
             for s, sc in sups:
                 if sc is None:
-                    if s in LIFECYCLE_BASES or s == "App":
+                    if not marked_entry and (s in LIFECYCLE_BASES or s == "App"):
                         self._entry_class(d, "ui_page" if s == "UIViewController" else "main", f"{s} conformance")
+                        marked_entry = True
                     continue
                 kind = "IMPLEMENTS" if self.b.nodes[sc.id].attrs.get("swift_kind") == "protocol" else "EXTENDS"
                 self.b.add_edge(d.id, sc.id, kind, d.file, d.line, HEURISTIC)
@@ -3240,11 +3704,29 @@ class SwiftPlugin(LanguagePlugin):
                                 ek = "IMPLEMENTED_BY" if kind == "IMPLEMENTS" else "OVERRIDDEN_BY"
                                 self.b.add_edge(base.id, m.id, ek, m.file, m.line, HEURISTIC)
 
+    def _apple_entry_kind(self, d: Decl, depth: int = 0) -> str | None:
+        """app_intent / widget / live_activity from a conformance, including a project protocol that refines one."""
+        if depth > 5:
+            return None
+        for s in d.supers:
+            if s in APPLE_ENTRY:
+                return APPLE_ENTRY[s]
+            sc = self.types.get(s)
+            if sc is not None and sc is not d:
+                hit = self._apple_entry_kind(sc, depth + 1)
+                if hit:
+                    return hit
+        return None
+
     def _entry_class(self, d: Decl, kind: str, why: str):
         n = self.b.nodes[d.id]
         if n.entry_kind == kind == "main":          # @main App: counted once
             self.st["entries_main"] -= 1
-        n.entry_kind = n.entry_kind or kind
+        if kind in ("app_intent", "widget", "live_activity") and n.entry_kind == "main":
+            self.st["entries_main"] = max(0, self.st.get("entries_main", 1) - 1)
+            n.entry_kind = kind
+        else:
+            n.entry_kind = n.entry_kind or kind
         n.attrs["entry_reason"] = why
         for nm, ms in self.members.get(d.fqn, {}).items():
             if LIFECYCLE.match(nm):
@@ -3294,15 +3776,33 @@ class SwiftPlugin(LanguagePlugin):
         return out, default
 
     def _moya_targets(self, sfiles):
-        """Moya `TargetType` enums: baseURL + per-case path / method -> endpoint templates per case."""
+        """Moya `TargetType` enums: baseURL + per-case path / method -> endpoint templates per case.
+        Subprotocols of TargetType, helper-built paths, configuration base URLs and MultiTarget (#108)."""
         self.moya: dict[str, dict] = {}            # enum name -> {"base", "cases": {case: (METHOD, path)}, decl}
-        texts = {sf.rel: sf.src.decode("utf-8", "replace") for sf in sfiles if b"TargetType" in sf.src}
+        all_txt = {sf.rel: sf.src.decode("utf-8", "replace") for sf in sfiles}
+        protocols = {"TargetType"}
+        changed = True
+        while changed:
+            changed = False
+            for txt in all_txt.values():
+                for m in re.finditer(r"\bprotocol\s+(\w+)\s*:[^{]*", txt):
+                    head = m.group(0)
+                    if any(re.search(rf"\b{re.escape(p)}\b", head) for p in protocols) and m.group(1) not in protocols:
+                        protocols.add(m.group(1))
+                        changed = True
         names = set()
-        for txt in texts.values():
-            names.update(re.findall(r"\b(?:enum|extension|struct)\s+(\w+)\s*:[^{]*\bTargetType\b", txt))
+        proto_rx = "|".join(re.escape(p) for p in sorted(protocols))
+        for txt in all_txt.values():
+            names.update(re.findall(rf"\b(?:enum|extension|struct)\s+(\w+)\s*:[^{{]*\b(?:{proto_rx})\b", txt))
+        helpers = {}
+        for txt in all_txt.values():
+            for hm in re.finditer(r"\bfunc\s+(\w+)\s*\([^)]*\)\s*(?:->\s*String)?\s*\{([^}]{0,200})\}", txt):
+                lit = re.search(r'("(?:[^"\\]|\\.)*")', hm.group(2))
+                if lit:
+                    helpers[hm.group(1)] = lit.group(1)
         for name in sorted(names):
             body = ""
-            for txt in texts.values():
+            for txt in all_txt.values():
                 for m in re.finditer(r"\b(?:enum|extension)\s+" + name + r"\b[^{]*\{", txt):
                     body += self._block(txt, m.start()) + "\n"
             d = self.types.get(name)
@@ -3317,8 +3817,36 @@ class SwiftPlugin(LanguagePlugin):
                 case_names += [re.match(r"\w+", x.strip()).group(0) for x in re.split(r",(?![^(]*\))", c) if x.strip()]
             bb = self._prop_block(body, "baseURL") or ""
             mb = re.search(r'URL\s*\(\s*string\s*:\s*("(?:[^"\\]|\\.)*")', bb)
-            base = template(mb.group(1)) if mb else "{baseURL}"
-            paths, pdef = self._per_case(self._prop_block(body, "path"), r'("(?:[^"\\]|\\.)*")')
+            if mb:
+                base = template(mb.group(1))
+            else:
+                cm = re.search(r"\b(?:([A-Z]\w*)\s*\.\s*)?([a-zA-Z_]\w*)\b", bb)
+                ident = cm.group(2) if cm else None
+                base = "{" + ident + "}" if ident and ident not in ("URL", "string", "return", "var", "baseURL") \
+                    else "{baseURL}"
+            pblock = self._prop_block(body, "path")
+            paths, pdef = self._per_case(pblock, r'("(?:[^"\\]|\\.)*")')
+            if pblock:
+                # paths returned from a helper: `case .zen: return makePath("zen")` / `makePath()`
+                parts = re.split(r"\n\s*(case\s+[^\n:]*?:|default\s*:)", pblock)
+                for head, pbod in zip(parts[1::2], parts[2::2]):
+                    hm = re.search(r"\b([a-z_]\w*)\s*\(([^)]*)\)", pbod)
+                    lit = None
+                    if hm and hm.group(1) in helpers:
+                        lit = helpers[hm.group(1)]
+                        arg = re.search(r'("(?:[^"\\]|\\.)*")', hm.group(2))
+                        if arg and lit:
+                            filled = template(lit)
+                            piece = template(arg.group(1))
+                            if "{" in filled:
+                                filled = re.sub(r"\{[^}]+\}", piece, filled, count=1)
+                            lit = '"' + filled + '"'
+                    elif not hm:
+                        inner = re.search(r'("(?:[^"\\]|\\.)*")', pbod)
+                        lit = inner.group(1) if inner else None
+                    if lit and head.startswith("case"):
+                        for c in re.findall(r"\.(\w+)", head.split("case", 1)[1]):
+                            paths.setdefault(c, lit)
             meths, mdef = self._per_case(self._prop_block(body, "method"), r"\.(get|post|put|delete|patch|head|options)\b")
             out = {}
             for c in dict.fromkeys(case_names or list(paths)):
@@ -3339,13 +3867,21 @@ class SwiftPlugin(LanguagePlugin):
         if not self.moya or name not in ("request", "requestPublisher", "requestWithProgress") or not al:
             return False
         arg = self.t(al[0][1]) if al[0][1] is not None else ""
-        m = re.match(r"\s*(?:(\w+))?\.(\w+)", arg)
+        # MultiTarget(GitHub.zen) / MultiTarget(target: .zen) / .target(GitHub.zen)
+        mt = re.search(r"(?:MultiTarget\s*\(\s*(?:target\s*:\s*)?|\.target\s*\(\s*)(?:([A-Z]\w*)\s*)?\.(\w+)", arg)
+        m = mt or re.match(r"\s*(?:(\w+))?\.(\w+)", arg)
         if not m:
-            return False
+            # MultiTarget(GitHub.zen) without a leading dot on the case: GitHub.zen
+            m2 = re.search(r"MultiTarget\s*\(\s*(?:target\s*:\s*)?([A-Z]\w*)\s*\.\s*(\w+)", arg)
+            if not m2:
+                return False
+            m = m2
         case, tname = m.group(2), m.group(1)
         if tname is None:
             rv = re.sub(r"\.(rx|reactive)$", "", recv or "").split(".")[-1]
             tname = self.moya_vars.get(rv)
+            if tname == "MultiTarget":
+                tname = None
         targets = [tname] if tname in self.moya else [t for t, v in self.moya.items() if case in v["cases"]]
         if len(targets) != 1 or case not in self.moya[targets[0]]["cases"]:
             return False
@@ -3393,16 +3929,68 @@ class SwiftPlugin(LanguagePlugin):
         if key not in cache:
             lines = sf.src.decode("utf-8", "replace").split("\n")[decl.line - 1:decl.end]
             out = {}
+            blob = "\n".join(lines)
             for m in re.finditer(r"\b(?:let|var)\s+(\w+)\s*(?::\s*(\w+))?\s*=\s*(?:try\s*[?!]?\s+)?(?:await\s+)?([A-Z]\w*)\s*[.(]",
-                                 "\n".join(lines)):
+                                 blob):
                 out.setdefault(m.group(1), m.group(2) or m.group(3))
+            # type from a call: `let todo = try await loadTodo()` / `fetch()` whose return type is a Fluent model
+            for m in re.finditer(r"\b(?:let|var)\s+(\w+)\s*=\s*(?:try\s*[?!]?\s+)?(?:await\s+)?(?:([A-Z]\w*)\s*\.\s*)?([a-z_]\w*)\s*\(",
+                                 blob):
+                if m.group(1) in out:
+                    continue
+                rt = self._returned(m.group(2), m.group(3))
+                if rt:
+                    out[m.group(1)] = rt.split(".")[-1]
             cache[key] = out
         return cache[key]
 
     def _fluent_call(self, name, recv, owner, decl, sf, line, c):
-        if not self.fluent or recv is None:
+        if not self.fluent:
+            return
+        # raw SQL: `db.raw("SELECT * FROM todos")` / `req.db.raw(...)`
+        if name == "raw" and recv is not None:
+            arg = ""
+            al = self._args(next((x for x in (next((s for s in c.children if s.type == "call_suffix"), None) or c).children
+                                  if getattr(x, "type", None) == "value_arguments"), None))
+            if al and al[0][1] is not None:
+                arg = self.t(al[0][1])
+            for tm in re.finditer(r"\b(?:from|into|update|join|table)\s+([A-Za-z_]\w*)", arg, re.I):
+                table = tm.group(1)
+                tid = f"table:{table}"
+                if tid in self.b.nodes or table in self.fluent.values():
+                    kind = "WRITES_TABLE" if re.search(r"\b(insert|update|delete|drop|alter)\b", arg, re.I) \
+                        else "READS_TABLE"
+                    self.b.add_node("table", table, lang="sql", attrs={"via": "fluent"})
+                    self.b.add_edge(owner, f"table:{table}", kind, sf.rel, line, RESOLVED, via="fluent raw")
+                    self.st["fluent_raw"] += 1
+            return
+        if recv is None:
             return
         rv = re.sub(r"[?!]|\(.*\)$", "", recv).split(".")[-1].strip()
+        # `$todo.$tags` / `todo.$tags.query(on:)`: siblings / parent / children (#108)
+        rels = re.findall(r"\$(\w+)", recv)
+        if rels:
+            model = None
+            head = re.sub(r"[?!]", "", recv).split(".")[0].lstrip("$")
+            ty = (decl.types.get(head) if decl is not None else None) or self._local_types(decl, sf).get(head)
+            if ty in self.fluent:
+                model = ty
+            elif head[:1].isupper() and head in self.fluent:
+                model = head
+            for rel in rels:
+                # relation property named like the related model's table or type
+                target = next((n for n, sch in self.fluent.items()
+                               if n.lower() == rel.lower() or sch == rel or sch == rel + "s"
+                               or n.lower() + "s" == rel.lower()), None)
+                if target:
+                    kind = "WRITES_TABLE" if name in ("attach", "detach", "create", "save", "delete") else "READS_TABLE"
+                    self.b.add_edge(owner, f"table:{self.fluent[target]}", kind, sf.rel, line, RESOLVED,
+                                    via=f"fluent ${rel}")
+                    self.st["fluent_relations"] += 1
+            if model and name in ("query", "get", "all"):
+                self.b.add_edge(owner, f"table:{self.fluent[model]}", "READS_TABLE", sf.rel, line, RESOLVED,
+                                via=f"{model} relation")
+            return
         if rv in self.fluent and name in ("query", "find"):                    # Todo.query(on:) / Todo.find(id, on:)
             whole = c
             while whole.parent is not None and whole.parent.type in ("navigation_expression", "call_expression",
@@ -3413,8 +4001,32 @@ class SwiftPlugin(LanguagePlugin):
             tid = f"table:{self.fluent[rv]}"
             self.b.add_edge(owner, tid, kind, sf.rel, line, RESOLVED, via=f"{rv}.{name}")
             self.st["fluent_queries"] += 1
+            # query builder stored: `let q = Todo.query(on:)`
+            if decl is not None:
+                self.__dict__.setdefault("_fluent_qb", {})[(decl.id, rv)] = rv
+            p = c.parent
+            # `let q = Todo.query(on: db)` — remember q
+            while p is not None and p.type not in ("property_declaration", "function_declaration", "source_file"):
+                if p.type == "property_declaration":
+                    break
+                p = p.parent
+            if p is not None and p.type == "property_declaration":
+                nm = self._name(p)
+                if nm and decl is not None:
+                    self.__dict__.setdefault("_fluent_qb_var", {})[(decl.id, nm)] = rv
+            return
+        # query builder split across variables: `q.filter(...).all()` / `q.delete()`
+        qb = (self.__dict__.get("_fluent_qb_var") or {}).get((decl.id, rv)) if decl is not None else None
+        if qb and name in ("all", "first", "filter", "sort", "with", "delete", "update", "set", "count", "paginate"):
+            kind = "WRITES_TABLE" if name in ("delete", "update", "set") else "READS_TABLE"
+            self.b.add_edge(owner, f"table:{self.fluent[qb]}", kind, sf.rel, line, RESOLVED, via=f"{qb} query builder")
+            self.st["fluent_queries"] += 1
             return
         if name in ("save", "create", "update", "delete", "forceDelete", "restore"):  # todo.save(on: req.db)
+            # migration schema builders: `database.schema("todos").create()` is not a model write of a controller
+            whole = self.t(c)
+            if ".schema(" in whole or (recv and "schema" in recv):
+                return
             ty = (decl.types.get(rv) if decl is not None else None) or self._local_types(decl, sf).get(rv)
             if ty in self.fluent:
                 self.b.add_edge(owner, f"table:{self.fluent[ty]}", "WRITES_TABLE", sf.rel, line, RESOLVED,
@@ -3490,20 +4102,119 @@ class SwiftPlugin(LanguagePlugin):
     def _link_navs(self):
         # NavigationLink(value: T.x(...)) / navigate(to: .x): the views navigationDestination(for: T.self) shows for
         # case x (an untyped `.x` only when exactly one destination type has that case)
-        for owner, tname, case, how, file, line in self.value_navs:
-            if tname is None:
+        for rec in self.value_navs:
+            owner, tname, case, how, file, line = rec[:6]
+            var = rec[6] if len(rec) > 6 else None
+            nav_recv = rec[7] if len(rec) > 7 else None
+            if var:
+                tname, case = self._nav_var(owner, var, file, line, nav_recv)
+            if tname is None and case:
+                hinted = self._nav_hint_type(owner, nav_recv, file)
                 def declares(t):        # the enum declares the case (shown by a `default:` branch)
                     ty = self.types.get(t)
                     return ty is not None and case in self.values.get(ty.fqn, {})
-                hits = [t for t, m in self.dest_map.items() if case in m] or \
-                    [t for t, m in self.dest_map.items() if None in m and declares(t)]
-                tname = hits[0] if len(hits) == 1 else None
+                pool = [hinted] if hinted and hinted in self.dest_map else list(self.dest_map)
+                hits = [t for t in pool if case in self.dest_map.get(t, {})] or \
+                    [t for t in pool if None in self.dest_map.get(t, {}) and declares(t)]
+                if hinted and hinted in hits:
+                    tname = hinted
+                else:
+                    tname = hits[0] if len(hits) == 1 else None
             m = self.dest_map.get(tname) if tname else None
             views = (m.get(case) or m.get(None) or []) if m else []
             for v, _f, _l in views:
                 self.navs.append((owner, v, how, file, line))
             if views:
                 self.st["navigations_by_value"] += 1
+        self._emit_pages()
+
+    def _nav_hint_type(self, owner: str, recv: str | None, file: str) -> str | None:
+        """Declared type of the path / router / state a navigation call is made on (#108)."""
+        d = self.decls.get(owner)
+        names = []
+        if recv:
+            names.append(re.sub(r"[?!]", "", recv).split(".")[-1])
+        if d is not None:
+            names.extend(d.types)
+            cls = self.types.get(d.cls) if d.cls else None
+            if cls is not None:
+                names.extend(cls.types)
+        sf = next((s for s in getattr(self, "_sfiles", ()) if s.rel == file), None)
+        prev_at = getattr(self, "_at", None)
+        if sf is not None:
+            self._at = (sf, 10**9)
+        for nm in names:
+            tn = None
+            if d is not None:
+                tn = d.types.get(nm) or (self.types.get(d.cls).types.get(nm) if d.cls and self.types.get(d.cls) else None)
+                if not tn and sf is not None:
+                    tn = self._local(d, nm)
+            if not tn:
+                continue
+            # `[RouterDestination]` / `NavigationPath` is not the route type; the element / dest type is
+            m = re.match(r"\[(\w+)\]", str(tn))
+            cand = m.group(1) if m else str(tn).split(".")[-1]
+            if cand in ("Array", "Set") and d is not None:
+                ea = (self._pargs.get((d.fqn, nm)) or
+                      (self._pargs.get((d.cls, nm)) if d.cls else None) or
+                      ([self._largs[0]] if getattr(self, "_largs", None) else None))
+                if ea:
+                    cand = str(ea[0]).split(".")[-1]
+            if cand in self.dest_map:
+                self._at = prev_at
+                return cand
+        # a stored `path: [Route]` on the enclosing type
+        cls = self._encl_type(d) if d is not None else None
+        if cls is not None:
+            for p, tn in cls.types.items():
+                m = re.match(r"\[(\w+)\]", str(tn) if tn else "")
+                cand = (m.group(1) if m else str(tn or "").split(".")[-1])
+                if cand in ("Array", "Set"):
+                    ea = self._pargs.get((cls.fqn, p))
+                    if ea:
+                        cand = str(ea[0]).split(".")[-1]
+                if cand in self.dest_map:
+                    self._at = prev_at
+                    return cand
+        self._at = prev_at
+        return None
+
+    def _nav_var(self, owner: str, var: str, file: str, line: int, recv: str | None):
+        """`NavigationLink(value: item)` / `path.append(route)`: the variable's declared type, and the case when
+        the local is initialised from `Route.x(...)`."""
+        d = self.decls.get(owner)
+        tname = None
+        case = None
+        if d is not None:
+            tn = d.types.get(var)
+            cls = self.types.get(d.cls) if d.cls else None
+            if not tn and cls is not None:
+                tn = cls.types.get(var)
+            if not tn:
+                sf = next((s for s in getattr(self, "_sfiles", ()) if s.rel == file), None)
+                prev_at = getattr(self, "_at", None)
+                if sf is not None:
+                    self._at = (sf, line)
+                    try:
+                        tn = self._local(d, var)
+                    finally:
+                        self._at = prev_at
+            if tn:
+                tname = str(tn).split(".")[-1].strip("[]?")
+        src = self._srcs.get(file)
+        if src:
+            txt = src.decode("utf-8", "replace")
+            m = re.search(rf"\b(?:let|var)\s+{re.escape(var)}\s*(?::\s*([A-Z]\w*))?\s*=\s*(?:([A-Z]\w*)\s*\.\s*)?\.?([a-z]\w*)",
+                          txt)
+            if m:
+                tname = tname or m.group(1) or m.group(2)
+                if m.group(3) not in ("init", "self"):
+                    case = m.group(3)
+        if tname is None:
+            tname = self._nav_hint_type(owner, recv, file)
+        return tname, case
+
+    def _emit_pages(self):
         pages = {}
         for nav in self.navs:
             owner, tname, how, file, line = nav[:5]

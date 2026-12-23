@@ -107,7 +107,7 @@ Tagging walks forward from each entry over propagating edges. `reaches` then lab
 
 | group | kinds |
 |---|---|
-| Runtime | `http_route`, `channel_auth`, `websocket`, `scheduled`, `queue_job`, `listener`, `message_handler`, `llm_tool` |
+| Runtime | `http_route`, `channel_auth`, `websocket`, `scheduled`, `queue_job`, `listener`, `message_handler`, `llm_tool`, `app_intent`, `widget`, `live_activity` |
 | Operator | `artisan_command`, `management_command`, `cli_command`, `admin_panel` |
 | Other | `observer` |
 | Program | `main`, `ffi_export` |

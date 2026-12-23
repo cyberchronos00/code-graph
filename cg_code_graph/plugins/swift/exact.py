@@ -8,11 +8,16 @@ the `calledBy` / `containedBy` relation).
 
 Where the store comes from, in order:
   CG_SWIFT_INDEX_STORE=/path/to/store    an existing store (CI, Xcode DerivedData, a previous build)
+  CG_SWIFT_INDEX_ROOT=/build/checkout    the checkout path recorded in that store, when it differs from this
+                                                project's root (Xcode / macOS CI hand-off). Unset: the prefix is
+                                                inferred from the store paths that suffix-match project files
   CG_SWIFT_INDEX=1                       run `swift build --enable-index-store` for a SwiftPM package (the build
                                                 runs the package manifest and plugins, hence opt-in), with the build
                                                 directory under the cg cache and a source fingerprint so an
                                                 unchanged package is not rebuilt
 Without one of those (or without a toolchain / libIndexStore) the heuristic layer stays and coverage says why.
+A store that covers only some files (a partial Xcode build of the platform-neutral modules) replaces those files'
+call edges; the rest stay heuristic.
 """
 from __future__ import annotations
 
@@ -38,6 +43,70 @@ ACCESSOR_ATTR = {"getter": "get", "setter": "set", "willSet": "willSet", "didSet
                  "_modify": "modify"}
 
 CALL_KINDS = ("CALLS", "INSTANTIATES")
+
+
+def _norm_path(p: str) -> str:
+    return str(p).replace("\\", "/").rstrip("/")
+
+
+def infer_index_root(store_paths: list[str], files: list[str]) -> str | None:
+    """The checkout prefix shared by store paths that suffix-match a project file, when it is unique."""
+    votes: dict[str, int] = defaultdict(int)
+    files_n = [_norm_path(f) for f in files]
+    for raw in store_paths:
+        p = _norm_path(raw)
+        for f in files_n:
+            if p == f or p.endswith("/" + f):
+                prefix = p[: len(p) - len(f)].rstrip("/")
+                if prefix:
+                    votes[prefix] += 1
+                break
+    if not votes:
+        return None
+    best = max(votes.values())
+    hits = sorted(k for k, v in votes.items() if v == best)
+    return hits[0] if len(hits) == 1 else None
+
+
+def map_store_paths(occ_by_path: dict, root: Path, files: list[str], index_root: str | None = None
+                    ) -> tuple[dict, dict]:
+    """Map index-store absolute paths onto project-relative files.
+
+    `index_root` is the build machine's checkout (`CG_SWIFT_INDEX_ROOT`). When it is unset, a unique
+    common prefix of suffix-matching store paths is inferred. Paths that match neither the project
+    root nor that prefix fall back to the longest project-relative suffix."""
+    rootr = _norm_path(Path(root).resolve()) + "/"
+    fset = set(files)
+    by_name = defaultdict(list)
+    for f in files:
+        by_name[f.rsplit("/", 1)[-1]].append(f)
+    explicit = _norm_path(index_root) + "/" if index_root else None
+    inferred = None if explicit else infer_index_root(list(occ_by_path), files)
+    prefix = explicit or ((inferred + "/") if inferred else None)
+    how = "index_root" if explicit else ("inferred_prefix" if inferred else "suffix")
+    out = {}
+    remapped = 0
+    for raw, occs in occ_by_path.items():
+        p = _norm_path(raw)
+        rel = None
+        if p.startswith(rootr) and p[len(rootr):] in fset:
+            rel = p[len(rootr):]
+        elif prefix and p.startswith(prefix) and p[len(prefix):] in fset:
+            rel = p[len(prefix):]
+            remapped += 1
+        else:
+            cands = [f for f in by_name.get(p.rsplit("/", 1)[-1], []) if p.endswith("/" + f)]
+            rel = max(cands, key=len) if cands else None
+            if rel is not None and not p.startswith(rootr):
+                remapped += 1
+        if rel is not None:
+            out[rel] = occs
+    info = {"how": how, "mapped": len(out), "remapped": remapped}
+    if explicit:
+        info["index_root"] = index_root
+    elif inferred:
+        info["index_root"] = inferred
+    return out, info
 
 
 def find_swift() -> str | None:
@@ -71,7 +140,11 @@ def find_store(project, files: list[str]) -> tuple[Path | None, dict]:
         if not lib:
             return None, {"status": "libIndexStore not found (a Swift toolchain or CG_LIBINDEXSTORE is needed "
                                     "to read the index store)"}
-        return Path(pre), {"source": "CG_SWIFT_INDEX_STORE", "path": pre, "lib": lib}
+        info = {"source": "CG_SWIFT_INDEX_STORE", "path": pre, "lib": lib}
+        root_env = cg_env("SWIFT_INDEX_ROOT")
+        if root_env:
+            info["index_root"] = root_env
+        return Path(pre), info
     root = Path(project.root)
     if not (root / "Package.swift").is_file():
         return None, {"status": "no Package.swift at the project root (Xcode projects: set CG_SWIFT_INDEX_STORE "
@@ -166,8 +239,12 @@ class ExactLayer:
 
     def apply(self, store: Path, lib: str, root: Path, files: list[str], st: dict) -> bool:
         occ_by_path = ix.load(store, None, lib)
-        rels = self._map_paths(occ_by_path, root, files)
+        rels, remap = self._map_paths(occ_by_path, root, files)
         st["index_files"] = len(rels)
+        st["index_path_remap"] = remap
+        uncovered = [f for f in files if f not in rels]
+        if uncovered:
+            st["index_files_heuristic"] = len(uncovered)
         if not rels:
             st["index_units_outside_project"] = len(occ_by_path)
             return False
@@ -335,25 +412,13 @@ class ExactLayer:
             "candidate_edges": len(self.candidates), "candidate_agree": len(self.candidates & exact)}
         return True
 
-    def _map_paths(self, occ_by_path: dict, root: Path, files: list[str]) -> dict:
-        """Index-store source paths -> project-relative paths: under the project root, else by the longest
-        project path suffix (a store built in another checkout or on another machine)."""
-        rootr = str(Path(root).resolve()) + os.sep
-        fset = set(files)
-        by_name = defaultdict(list)
-        for f in files:
-            by_name[f.rsplit("/", 1)[-1]].append(f)
-        out = {}
-        for p, occs in occ_by_path.items():
-            rel = None
-            if p.startswith(rootr) and p[len(rootr):] in fset:
-                rel = p[len(rootr):]
-            else:
-                cands = [f for f in by_name.get(p.rsplit("/", 1)[-1], []) if p.endswith("/" + f)]
-                rel = max(cands, key=len) if cands else None
-            if rel is not None:
-                out[rel] = occs
-        return out
+    def _map_paths(self, occ_by_path: dict, root: Path, files: list[str]) -> tuple[dict, dict]:
+        """Index-store source paths -> project-relative paths.
+
+        Order: under the project root; under `CG_SWIFT_INDEX_ROOT` (the build machine's checkout);
+        an inferred common prefix when the store was built elsewhere; else the longest project path suffix.
+        Returns (mapped, remap info)."""
+        return map_store_paths(occ_by_path, root, files, cg_env("SWIFT_INDEX_ROOT"))
 
     @staticmethod
     def _runs(accessor: str, how: str) -> bool:
