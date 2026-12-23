@@ -73,7 +73,7 @@ def test_membership_reads_platform_conditions(tmp_path):
     assert _on(m, "src/win/clock.c") == ["windows"]
     assert "windows" not in _on(m, "src/unix/clock.c") and "linux" in _on(m, "src/unix/clock.c")
     assert _on(m, "src/unix/linux.c") == ["linux", "android"]
-    assert _on(m, "src/unix/fallback.c") == ["macos", "ios", "web", "tvos", "watchos", "visionos"]
+    assert _on(m, "src/unix/fallback.c") == ["macos", "ios", "web", "tvos", "watchos", "visionos", "jvm"]
     assert m["src/unix/linux.c"]["mentions"] == 2 and not m["src/unix/linux.c"]["elsewhere"]
     assert m["src/unix/kq.c"]["elsewhere"]           # FreeBSD builds it too
 

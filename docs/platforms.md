@@ -18,7 +18,7 @@ $ cg platforms divergence --db out/app.db
 ## Targets
 
 Known targets: `windows`, `linux`, `macos`, `ios`, `android`, `web`, `tvos`, `watchos`,
-`visionos`. `--platform` also takes aliases (`win32`, `darwin`, `wasm`, `xros`, …). A
+`visionos`, `jvm`. `--platform` also takes aliases (`win32`, `darwin`, `wasm`, `xros`, `java`, …). A
 project's targets come from the first source that names them:
 
 | source | targets |
@@ -27,7 +27,7 @@ project's targets come from the first source that names them:
 | Flutter folders next to `pubspec.yaml` | one per `android/` `ios/` `web/` `macos/` `windows/` `linux/` |
 | Expo `app.json` `expo.platforms` | listed (default ios, android) |
 | React Native | ios, android, plus web / windows / macos when `react-native-web` / `-windows` / `-macos` is a dependency |
-| Kotlin Multiplatform `kotlin { }` | `androidTarget` android, `ios*` ios, `tvos*` / `watchos*` / `macos*` / `linuxX64` / `mingwX64`, `js` / `wasmJs` web, Compose Desktop windows+linux+macos |
+| Kotlin Multiplatform `kotlin { }` | `androidTarget` android, `ios*` ios, `tvos*` / `watchos*` / `macos*` / `linuxX64` / `mingwX64`, `js` / `wasmJs` web, Compose Desktop / `jvm("desktop")` windows+linux+macos, plain `jvm()` the `jvm` target (`platforms.jvm: desktop` maps it to windows+linux+macos) |
 | Xcode `*.xcodeproj` | `SUPPORTED_PLATFORMS`, else `SDKROOT`; `SUPPORTS_MACCATALYST = YES` adds macos |
 | SwiftPM `platforms:` | the listed ones (macCatalyst counts as macos) |
 | Tauri 2 `src-tauri/gen/android` or `gen/apple` | desktop plus android / ios |
@@ -64,7 +64,7 @@ not lower the app's version. `cg platforms` prints `deployment targets` and
 | Dart | `Platform.isIOS`, `kIsWeb`, `TargetPlatform`, `switch` / `?:` | `import 'stub.dart' if (dart.library.io) 'io.dart'` |
 | TS / JS | `Platform.OS`, `Platform.select`, `process.platform`, `os.platform()` | `.ios.ts` / `.android.ts` / `.native.ts` / `.web.ts` (`moduleSuffixes`) |
 | Swift | `#if os(iOS)`, `canImport`, `targetEnvironment(macCatalyst)`, `@available(*, unavailable)` | one type or method per `#if` branch (`class:Toolbar`, `class:Toolbar@7`) |
-| Kotlin | `iosMain`, `androidMain`, … | `expect` links to each `actual` ([Kotlin](kotlin.md)) |
+| Kotlin | `iosMain`, `androidMain`, `jvmMain`, … | `expect` links to each `actual` ([Kotlin](kotlin.md)). `jvmMain` is `jvm`, or desktop when `platforms.jvm: desktop` |
 
 C / C++ files in CMake source lists: a file that `CMakeLists.txt` (or a `.cmake` include) adds only
 under platform conditions (`if(WIN32)`, `if(APPLE OR CMAKE_SYSTEM_NAME MATCHES "Android|Linux")`,
@@ -103,6 +103,14 @@ One compile database per target build is the exact answer for C / C++ membership
 database compiles it, not on the other listed targets, and unknown on targets without a
 database (kept live). Headers are left out. It wins over the CMake lists and the path guess.
 Databases for Apple or Windows targets need a build on that system; cg only reads them.
+Exact mode runs scip-clang once per listed database (or reads `platforms.c_scip` prebuilt
+indexes) and tags edges with `exact_target`. Heuristic `-D` macros are the union of those
+databases; a flag whose value disagrees across targets stays unknown.
+
+Swift exact mode takes one index store per SDK (`platforms.swift_index_stores`: `ios`,
+`macos`, …). Kotlin exact mode takes one SCIP index per KMP target (`platforms.kotlin_scip`:
+`android`, `jvm`, …). A missing store or index leaves that target heuristic. `CG_SWIFT_INDEX_STORE`
+and `--scip` / `CG_KOTLIN_SCIP_FILE` still name a single index and win over the per-target map.
 
 A guard (`if (Platform.OS !== 'ios') return`) tags the rest of the block with the negated
 condition. A JS branch without braces ends at its line. Electron and Tauri process roles are
@@ -191,6 +199,15 @@ platforms:
   cmake_membership: true       # per-platform CMake source lists
   compile_commands:            # one compile database per target build
     linux: build-linux/compile_commands.json
+  c_scip:                      # optional prebuilt scip-clang index per target
+    linux: build-linux/index.scip
+  swift_index_stores:          # one index store per SDK
+    ios: idx/ios
+    macos: idx/macos
+  kotlin_scip:                 # one SCIP index per KMP target
+    android: idx/android.scip
+    jvm: idx/jvm.scip
+  jvm: jvm                     # plain KMP jvm(): jvm (default) or desktop
   processes:                   # Electron / Tauri process roles (bridges.md)
     "src/main/**": main
   xcode_membership: true

@@ -311,7 +311,11 @@ kotlin {
     assert PF.declared_targets(kmp.parent, {}, [], {"kotlin"})[0] == ["windows", "linux", "macos", "ios"]
     (kmp / "build.gradle.kts").write_text('plugins { alias(libs.plugins.kotlin.multiplatform) }\nkotlin { jvm()\n'
                                           'androidNativeArm64(); mingwX64() }\n')
-    assert PF.declared_targets(kmp.parent, {}, [], {"kotlin"})[0] == ["windows", "android"]
+    t, src = PF.declared_targets(kmp.parent, {}, [], {"kotlin"})
+    assert t == ["windows", "android", "jvm"], t
+    assert "jvm()" in src["jvm"]
+    t, src = PF.declared_targets(kmp.parent, {"platforms": {"jvm": "desktop"}}, [], {"kotlin"})
+    assert t == ["windows", "linux", "macos", "android"], t
     ta = tmp_path / "tauri"
     (ta / "src-tauri" / "gen" / "android").mkdir(parents=True)
     (ta / "src-tauri" / "tauri.conf.json").write_text("{}")

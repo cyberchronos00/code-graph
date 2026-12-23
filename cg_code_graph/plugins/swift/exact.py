@@ -129,6 +129,34 @@ def _store_dirs(build: Path) -> list[Path]:
             + sorted(glob.glob(str(build / "debug" / "index" / "store")))]
 
 
+def find_target_stores(project, files: list[str]) -> list[tuple[str | None, Path | None, dict]]:
+    """Per-SDK index stores from `.cg.yaml` platforms.swift_index_stores, else the single store."""
+    pc = ((project.options.get("config") or {}).get("platforms") or {})
+    per = pc.get("swift_index_stores")
+    if per and not cg_env("SWIFT_INDEX_STORE"):
+        from ...platforms import resolve_under
+        swift = find_swift()
+        lib = ix.find_lib(swift)
+        out = []
+        for target, raw in per.items():
+            path = resolve_under(project.root, raw)
+            if not path.is_dir():
+                out.append((target, None, {"status": f"platforms.swift_index_stores {target}: {path} is not a directory",
+                                           "target": target}))
+            elif not lib:
+                out.append((target, None, {"status": "libIndexStore not found (a Swift toolchain or CG_LIBINDEXSTORE is needed "
+                                                     "to read the index store)", "target": target}))
+            else:
+                info = {"source": "platforms.swift_index_stores", "path": str(path), "lib": lib, "target": target}
+                root_env = cg_env("SWIFT_INDEX_ROOT")
+                if root_env:
+                    info["index_root"] = root_env
+                out.append((target, path, info))
+        return out
+    store, info = find_store(project, files)
+    return [(None, store, info)]
+
+
 def find_store(project, files: list[str]) -> tuple[Path | None, dict]:
     """(index store directory or None, info); info["status"] explains a missing store."""
     pre = cg_env("SWIFT_INDEX_STORE")

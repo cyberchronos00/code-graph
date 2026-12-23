@@ -75,7 +75,7 @@ SET_PLATFORM = {"android": "android", "androidHost": "android", "androidDevice":
                 "iosArm64": "ios", "iosX64": "ios", "iosSimulatorArm64": "ios",
                 "apple": "ios", "macos": "macos", "macosArm64": "macos", "macosX64": "macos", "js": "web",
                 "wasmJs": "web", "wasm": "web", "linux": "linux", "linuxX64": "linux", "mingw": "windows",
-                "mingwX64": "windows"}
+                "mingwX64": "windows", "jvm": "jvm"}
 TEMPLATE = re.compile(r"\$\{([^{}]*)\}|\$([A-Za-z_]\w*)")
 # Ktor path parameters `{id}` / `{id:regex}` normalized to `{id}` for route keys
 _KTOR_PARAM_RE = re.compile(r"\{(\w+)(?::[^{}]*)?\}")
@@ -337,6 +337,7 @@ class KotlinPlugin(LanguagePlugin):
         t0 = time.time()
         p = parser()
         self.b = builder
+        self.project = project
         files = getattr(self, "_files", None)
         if files is None:
             files = source_files(project.root, project)
@@ -466,23 +467,39 @@ class KotlinPlugin(LanguagePlugin):
 
     def _exact(self, project: Project, files: list[str]) -> str:
         """The scip-java layer when an index is available (cg_code_graph/plugins/kotlin/exact.py), else heuristic."""
-        from .exact import ExactLayer, find_index, skipped_modules
+        from .exact import ExactLayer, find_target_indexes, skipped_modules
+        from ...platforms import snapshot_confidence, tag_exact_target
         t1 = time.time()
-        path, info = find_index(project, [f for f in files if f.endswith(EXTS)])
+        indexes = find_target_indexes(project, [f for f in files if f.endswith(EXTS)])
         mode = "heuristic"
-        if path is not None:
+        info: dict = {}
+        per_target = []
+        layer = ExactLayer(self)
+        for target, path, one in indexes:
+            info = dict(one)
+            if path is None:
+                if target:
+                    per_target.append({"target": target, "status": one.get("status")})
+                continue
             sst: dict = {}
+            before = snapshot_confidence(self.b)
             try:
-                layer = ExactLayer(self)
                 if layer.apply(path, sst):
                     mode = "scip"
-                    sk = skipped_modules(info.get("android_modules"), layer.doc_paths)
+                    tag_exact_target(self.b, before, target)
+                    sk = skipped_modules(one.get("android_modules"), layer.doc_paths)
                     if sk:
                         info["skipped_modules"] = sk
+                    if target:
+                        per_target.append({"target": target, "path": str(path), "mode": "scip"})
                 else:
                     info["status"] = "the SCIP index has no Kotlin documents"
+                    if target:
+                        per_target.append({"target": target, "status": info["status"]})
             except Exception as e:          # a corrupt / foreign index must not lose the heuristic graph
                 info["status"] = f"SCIP import failed ({type(e).__name__}: {e})"
+                if target:
+                    per_target.append({"target": target, "status": info["status"]})
             for k in ("exact_vs_heuristic", "scip_documents", "scip_files", "scip_defs_matched", "scip_defs_unmatched",
                       "scip_defs_unmatched_samples", "scip_property_edges",
                       "scip_references", "scip_refs_external", "java"):
@@ -490,6 +507,10 @@ class KotlinPlugin(LanguagePlugin):
                     self.st[k] = sst[k]
             if sst.get("scip_warning"):
                 info["warning"] = sst["scip_warning"]
+        if per_target:
+            info["per_target"] = per_target
+            if mode == "scip":
+                info["source"] = "platforms.kotlin_scip"
         info["seconds"] = round(time.time() - t1, 2)
         self.st["scip"] = info
         return mode
@@ -1772,10 +1793,13 @@ class KotlinPlugin(LanguagePlugin):
         return pid
 
     def _mark_platform(self, kf: KFile):
-        from ...platforms import Cond, _plat_atom, mark
+        from ...platforms import Cond, _plat_atom, jvm_platforms, mark
         plat = SET_PLATFORM[kf.source_set]
+        plats = jvm_platforms((getattr(self, "project", None) and self.project.options.get("config")) or {}) \
+            if plat == "jvm" else (plat,)
+        tree = ("any", [_plat_atom(p) for p in plats]) if len(plats) > 1 else _plat_atom(plats[0])
         lines = kf.src.count(b"\n") + 1
-        mark(self.b, kf.rel, 1, lines, Cond("tree", _plat_atom(plat), f"source set {kf.source_set_dir}"))
+        mark(self.b, kf.rel, 1, lines, Cond("tree", tree, f"source set {kf.source_set_dir}"))
         self.st["platform_source_set_files"] += 1
 
     # ------------------------------------------------------------------ resolution

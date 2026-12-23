@@ -21,7 +21,7 @@ from pathlib import Path
 from . import presets
 
 SYSTEM_NAME = {"windows": "Windows", "linux": "Linux", "macos": "Darwin", "ios": "iOS", "android": "Android",
-               "web": "Emscripten", "tvos": "tvOS", "watchos": "watchOS", "visionos": "visionOS"}
+               "web": "Emscripten", "tvos": "tvOS", "watchos": "watchOS", "visionos": "visionOS", "jvm": "JVM"}
 # operating systems outside the known targets, to tell whether a source list also builds the file there
 OTHER = tuple("other:" + n for n in ("FreeBSD", "OpenBSD", "NetBSD", "DragonFly", "AIX", "SunOS", "OS390", "QNX",
                                      "Haiku", "CYGWIN", "MSYS", "GNU", "OS400"))
@@ -89,7 +89,7 @@ def _var(name: str, p: str):
     if u == "APPLE":
         return p in ("macos", "ios", "tvos", "watchos", "visionos")
     if u == "UNIX":
-        return p != "windows"
+        return p not in ("windows", "jvm")
     if u == "ANDROID":
         return p == "android"
     if u == "IOS":

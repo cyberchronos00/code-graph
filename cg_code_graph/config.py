@@ -66,7 +66,8 @@ SCHEMA: dict[str, set | None] = {     # top-level key -> allowed sub-keys (None:
     "frameworks": {"add", "remove"}, "auth": {"extra_patterns"}, "secret": {"extra_patterns"}, "gates": None,
     "plans": {"dir", "text_mention_dirs"}, "viz": {"presets"}, "generated": {"paths", "vendored", "keep", "include"},
     "platforms": {"targets", "paths", "file_suffixes", "path_conventions", "xcode_membership", "cmake_membership",
-                  "processes", "compile_commands"}, "include": None, "apps": None,
+                  "processes", "compile_commands", "jvm", "swift_index_stores", "kotlin_scip", "c_scip"},
+    "include": None, "apps": None,
     "rust": {"targets"}, "go": {"scip"}, "protocols": {"external", "contracts"}, "jobs": {"wrappers"}, "lossy": None, "surface": {"ignore"},
     "diff_impact": {"deep_paths", "siblings", "siblings_limit", "duplicates"},
     "dbs": None, "default_db": None, "settings": None, "http_wrappers": None, "stale": None,
@@ -248,6 +249,21 @@ def _platforms(pf: dict, fname: str) -> dict:
                               f"(e.g. linux: build-linux/compile_commands.json)")
         out["compile_commands"] = {_platform_names([str(k)], f"{fname}: platforms.compile_commands")[0]: str(v)
                                    for k, v in cc.items()}
+    if pf.get("jvm") is not None:
+        # plain KMP jvm(): `jvm` (own target, default) or `desktop` (windows+linux+macos)
+        jv = str(pf["jvm"]).strip().lower()
+        if jv not in ("jvm", "desktop"):
+            raise ConfigError(f"{fname}: platforms.jvm: expected 'jvm' or 'desktop', got {pf['jvm']!r}")
+        out["jvm"] = jv
+    for key, example in (("swift_index_stores", "ios: build/ios/Index.noindex/DataStore"),
+                         ("kotlin_scip", "android: build/android.scip"),
+                         ("c_scip", "linux: build-linux/index.scip")):
+        if pf.get(key) is not None:
+            raw = pf[key]
+            if not isinstance(raw, dict) or not raw:
+                raise ConfigError(f"{fname}: platforms.{key}: expected a mapping of target -> path "
+                                  f"(e.g. {example})")
+            out[key] = {_platform_names([str(k)], f"{fname}: platforms.{key}")[0]: str(v) for k, v in raw.items()}
     for k in ("file_suffixes", "path_conventions", "xcode_membership", "cmake_membership"):
         if pf.get(k) is not None:
             if not isinstance(pf[k], bool):
@@ -759,6 +775,11 @@ def effective(root: str | Path, python_roots: list[str] | None = None, gates: st
     if pc.get("compile_commands"):
         row("platforms.compile_commands", [f"{t}: {p}" for t, p in pc["compile_commands"].items()],
             f"{fname} platforms.compile_commands")
+    if pc.get("jvm"):
+        row("platforms.jvm", pc["jvm"], f"{fname} platforms.jvm")
+    for key in ("swift_index_stores", "kotlin_scip", "c_scip"):
+        if pc.get(key):
+            row(f"platforms.{key}", [f"{t}: {p}" for t, p in pc[key].items()], f"{fname} platforms.{key}")
     if pc.get("processes"):
         row("platforms.processes", [f"{g}: {r}" for g, r in pc["processes"].items()], f"{fname} platforms.processes")
     if pc.get("paths"):

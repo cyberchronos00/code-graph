@@ -874,20 +874,41 @@ class SwiftPlugin(LanguagePlugin):
         """Exact layer from the Swift index store (exact.py); the heuristic graph stays when there is none or it
         cannot be read."""
         from . import exact
+        from ...platforms import snapshot_confidence, tag_exact_target
         t0 = time.time()
         try:
-            store, info = exact.find_store(project, files)
+            stores = exact.find_target_stores(project, files)
         except Exception as e:  # noqa: BLE001 - a toolchain problem must not lose the heuristic graph
-            store, info = None, {"status": f"index store lookup failed: {e}"}
+            stores = [(None, None, {"status": f"index store lookup failed: {e}"})]
         mode = "heuristic"
-        if store is not None:
+        info: dict = {}
+        per_target = []
+        layer = exact.ExactLayer(self)
+        for target, store, one in stores:
+            info = dict(one)
+            if store is None:
+                if target:
+                    per_target.append({"target": target, "status": one.get("status")})
+                continue
+            before = snapshot_confidence(self.b)
             try:
-                if exact.ExactLayer(self).apply(store, info["lib"], project.root, files, self.st):
+                if layer.apply(store, one["lib"], project.root, files, self.st):
                     mode = "indexstore"
+                    tag_exact_target(self.b, before, target)
+                    if target:
+                        per_target.append({"target": target, "path": str(store), "mode": "indexstore"})
                 else:
                     info["status"] = "the index store has no units for this project's files"
+                    if target:
+                        per_target.append({"target": target, "status": info["status"]})
             except Exception as e:  # noqa: BLE001
                 info["status"] = f"index store import failed: {type(e).__name__}: {e}"
+                if target:
+                    per_target.append({"target": target, "status": info["status"]})
+        if per_target:
+            info["per_target"] = per_target
+            if mode == "indexstore":
+                info["source"] = "platforms.swift_index_stores"
         info["seconds"] = round(time.time() - t0, 2)
         self.st["index"] = info
         return mode

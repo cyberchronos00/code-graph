@@ -79,7 +79,7 @@
 | `--no-paths` | the `--max-depth` commands, plus `routes` | omit evidence chains |
 | `--gate GATE` | the `--max-depth` commands except `tests` | live/gated split; default the scenario that was indexed (`auto`); `none` disables |
 | `--connection NAME` | `reaches`, `writers`, `readers` | only table / column edges on that database connection (`attrs.connection`; a dynamic name by its pattern, `legacy_{store.id}`). [connections](#database-connections) |
-| `--platform TARGET` | `reaches`, `impact`, `downstream`, `path`, `routes`, `search` | one build: `windows`, `linux`, `macos`, `ios`, `android`, `web`. The first line names the filter and how many conditions could not be evaluated. [platforms](platforms.md#queries) |
+| `--platform TARGET` | `reaches`, `impact`, `downstream`, `path`, `routes`, `search` | one build: `windows`, `linux`, `macos`, `ios`, `android`, `web`, `jvm`. The first line names the filter and how many conditions could not be evaluated. [platforms](platforms.md#queries) |
 | `--max-items N` | list commands (`routes`, `protocols`, `tools`, `external`, `parity`, `platforms`, `plan`, …) | cap listed rows |
 | `--compact` | `search`, `snippet`, `impact` | short agent summary; also `CG_OUTPUT=compact`. Does not change the default text. `--json` stays the full document. A capped search says how many more rows `--limit` would show. The footer names `cg explore --budget` for a token cap |
 | `--budget N` | `explore` | token budget (default 3000, clamped to 500..20000). `search`, `snippet` and `impact` help, and their `--compact` footer, point here |
