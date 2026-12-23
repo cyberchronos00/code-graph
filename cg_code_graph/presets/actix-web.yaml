@@ -1,0 +1,15 @@
+name: actix-web
+kind: framework
+docs: https://docs.rs/actix-web/latest/actix_web/middleware/index.html
+# App / scope `.wrap(...)` middleware and `.guard(...)` route guards.
+auth:
+  guards:
+    - {name: HttpAuthentication, source: "actix-web-httpauth HttpAuthentication::bearer / basic"}
+    - {name: RequireAuth, source: "common actix-web middleware name"}
+    - {name: Auth, source: "common actix-web middleware name"}
+    - {name: Identity, source: "actix-identity Identity extractor"}
+    - {name: AuthUser, source: "extractor convention: authenticated user as a handler argument"}
+  extractors: [Identity, AuthUser, Claims]
+middleware:
+  wrappers: [wrap, wrap_fn]
+  guards: [guard]

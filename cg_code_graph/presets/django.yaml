@@ -28,3 +28,22 @@ access:
 view_registry:
   decorators: [register_model_view]
   expanders: [get_model_urls]
+# non-route entry points (file pattern + class / method, or a decorator). `cg config show` lists them.
+entry_points:
+  - id: management_command
+    files: "**/management/commands/*.py"
+    class: Command
+    method: handle
+    skip_underscore: true
+    name_from: filename
+    entry_kind: management_command
+    node_kind: command
+    framework: django
+  - id: celery_periodic
+    decorator: periodic_task
+    entry_kind: scheduled
+    framework: django
+  - id: celery_db_periodic
+    decorator: db_periodic_task
+    entry_kind: scheduled
+    framework: django

@@ -40,7 +40,7 @@ GraphBuilder  →  SQLite (core/store.py)
 | finish | `indexer.py` | completeness, entry tags, the SQLite write |
 
 Marker files include `composer.json`, `package.json`, `Cargo.toml`, `pyproject.toml`, and `Package.swift`. Swift is also detected from a nested `Package.swift`, an `.xcodeproj` or `.xcworkspace`, and `.swift` sources, using the Swift plugin's skip list. Kotlin and Java are detected from `.kt` and `.java` sources the same way, so `cg detect` lists a language `cg index` will index.
-Presets in `presets/` supply guard names and skip lists (common, then language, then framework) and are stored in graph meta. `routes` reads them back.
+Presets in `presets/` supply guard names, skip lists and non-route entry-point conventions (common, then language, then framework) and are stored in graph meta. `routes` reads them back. `.cg.yaml` `entry_points` adds project conventions; `cg config show` lists both.
 
 `core/paths.py` is the one skip list and `.cg.yaml` exclude set.
 Every plugin and the coverage scan use it, so the same rules decide what is indexed and what `cg coverage` counts.
@@ -107,7 +107,7 @@ Specs: [query targets](cli.md#query-targets-specs).
 
 `cg link` copies every repo graph into one SQLite DB ([workspace](cli.md#workspace)).
 `file` gains a repo prefix and `attrs.repo` is set. An id that occurs in more than one repo is stored as `<repo>:<id>` and its edges are rewritten, except `external:` and `endpoint:` ids, which stay one node (one system, one protocol name). Other ids are unchanged, so two repos with no shared ids keep the same ids.
-The command adds `MATCHES_ROUTE` from each repo's `http:` endpoints to routes of every other server (a backend may be the client), then runs channels, protocols, payload checks and entry tagging once over the union.
+The command adds `MATCHES_ROUTE` from each repo's `http:` endpoints to routes of every other server (a backend may be the client), then runs channels, protocols, payload checks and entry tagging once over the union, and records starter queries for the combined graph (input starters plus cross-app page-to-table and unmatched-endpoint queries).
 A Laravel app is a client when it calls `Http`, an injected `Factory` / `PendingRequest`, or Guzzle. The PHP plugin writes the same `http:` endpoints as the TypeScript and Kotlin clients, including a base URL read from a container binding through `config()` and `env()`, so `cg link --repo api=…:both --repo payments=…:both` matches those calls to the other backend. See [PHP](php.md#outbound-http).
 `impact`, `downstream`, and `path` then cross the whole workspace, including a chain of three or more repos.
 A frontend `links:` list limits which servers that repo is matched against ([apps and workspace](configuration.md#apps-and-workspace)).
