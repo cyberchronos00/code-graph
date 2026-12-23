@@ -1,0 +1,6 @@
+<section>
+  @for (b of books; track b.id) {
+    <app-book-card [book]="b"></app-book-card>
+    <a [routerLink]="['/books', b.id]">{{ b.title }}</a>
+  }
+</section>

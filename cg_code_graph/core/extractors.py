@@ -47,8 +47,8 @@ class Spec:
 
 
 SPECS = {
-    "typescript": Spec("typescript", PLUGINS / "ts" / "extractor", ("extract.mjs", "fw.mjs", "rr.mjs", "package.json",
-                                                                  "package-lock.json"),
+    "typescript": Spec("typescript", PLUGINS / "ts" / "extractor", ("extract.mjs", "fw.mjs", "rr.mjs", "angular.mjs",
+                                                                  "package.json", "package-lock.json"),
                        "package-lock.json", ("node_modules/typescript/package.json",), "npm", "TypeScript / JavaScript"),
     "php": Spec("php", PLUGINS / "php" / "extractor", ("extract.php", "composer.json", "composer.lock"), "composer.lock",
                 ("vendor/autoload.php",), "composer", "PHP"),
