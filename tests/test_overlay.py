@@ -136,7 +136,7 @@ def test_no_marks_without_commit(repo, tmp_path):
     plain = tmp_path / "plain.db"
     shutil.copy(db, plain)
     st = GraphStore(plain)
-    st.db.execute("DELETE FROM meta WHERE key='commit'")
+    st.db.execute("DELETE FROM meta WHERE key IN ('commit', 'git_head')")
     st.db.commit()
     for stamp in (tmp_path / ".cg-head", Path(str(plain) + ".cg-head")):
         if stamp.exists():

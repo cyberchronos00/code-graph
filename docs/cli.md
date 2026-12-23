@@ -6,7 +6,8 @@
 
 | Command | One line | Detail |
 |---|---|---|
-| `index ROOT --db DB` | Build the graph. Stats JSON on stdout; coverage on stderr. `--name`, `--gates`, `--scip` (repeatable), `--profile [PATH]`, `--json`. Missing toolchain skips that language. Invalid `.cg.yaml` exits 2. `stats.timings` records per-stage and per-plugin seconds. `CG_JOBS` sets extraction workers. | [configuration](configuration.md#project-file) |
+| `index ROOT --db DB` | Build the graph. Stats JSON on stdout; coverage on stderr. `--name`, `--gates`, `--scip` (repeatable), `--profile [PATH]`, `--json`, `--incremental`. Missing toolchain skips that language. Invalid `.cg.yaml` exits 2. `stats.timings` records per-stage and per-plugin seconds. `CG_JOBS` sets extraction workers. | [configuration](configuration.md#project-file) |
+| `status --db DB` | Fresh or stale versus the working tree: indexed git HEAD, current HEAD, dirty files, changed / added / deleted / untracked counts. `--root`, `--json`. Exit 0 fresh, 1 stale, 2 missing DB. | [status](#status) |
 | `detect ROOT` | Languages and frameworks under ROOT, no index. Swift includes Xcode projects and nested packages; `modes.swift` says when exact calls are unavailable. | [detect](#detect) |
 | `doctor [ROOT]` | Versions, extractors, and exact / heuristic / unavailable per language. ROOT limits this to the project. `--scip FILE` checks an index (repeatable). `--ci` prints the CI / cloud-agent image profile (exact vs heuristic vs unavailable, supported fallback, bootstrap). `--json` includes a `ci` object when `--ci` is set. A module that fails to import exits 1. Says when a newer release is on PyPI (one request with a 2 s timeout, cached for a day; silent offline; off with `CG_NO_UPDATE_CHECK=1` and under CI). `cg --version` repeats that notice from the cache and never connects. | [install](install.md) |
 | `setup [LANG]...` | Install TypeScript / PHP / Dart extractors now (`--quiet`). Default: every language whose toolchain is present. `java` prints the JDK 17+ / scip-java hint; `go` installs scip-go; `ci` prints the CI / cloud-agent Linux bootstrap recipe (`cg setup ci swift php` limits it). | [install](install.md) |
@@ -89,6 +90,14 @@
 ## index
 
 `cg index ROOT --db DB` writes the graph and prints the stats JSON (`--json` is accepted and does the same). `--profile` runs `cProfile` over that index, prints the `stats.timings` breakdown and the top hotspots on stderr, and keeps stdout as JSON. `--profile PATH` also writes that report to PATH.
+
+`--incremental` updates an existing DB by re-extracting only changed, added and deleted files (git diff plus untracked / dirty files, or mtime and content hash outside git). The live DB is replaced with an atomic rename. A large change set or a failed incremental pass falls back to a full index. The graph records `git_head`, `git_ref`, `indexed_at` and a per-file snapshot in the DB.
+
+## status
+
+`cg status --db DB` compares the recorded snapshot with the checkout. Text output lists `status` (`fresh` / `stale` / `missing` / `unknown`), indexed `git_head`, current `head`, `ref`, `indexed_at`, `dirty`, and file counts. `--json` prints the same fields. `--root` names the checkout when it is not the indexed root. Exit 0 when fresh, 1 when stale, 2 when the DB is missing.
+
+Query commands (`search`, `snippet`, `impact`, …) accept `--auto-refresh` to run the same incremental update before answering. `CG_AUTO_REFRESH=1` and `.cg.yaml` `auto_refresh: true` do the same.
 
 `CG_JOBS` is the worker count for per-file extraction (Python parse in fresh interpreter workers; Kotlin / Swift / Java / Go parse in a thread pool; PHP and Dart extractors on file shards). Unset: `min(CPU count, 8)`. `1` is sequential in-process work. Trees with fewer than 24 files stay sequential. The TypeScript extractor builds one program, so it stays on one worker. Rust module-tree discovery stays sequential because each file names the next modules. The removed `CODEGRAPH_JOBS` name is ignored; set `CG_JOBS`. See [environment variables](configuration.md#environment-variables).
 
@@ -449,9 +458,9 @@ Restore checks the sidecar checksum when present, the manifest checksum, schema 
 
 ## watch
 
-`cg watch ROOT --db DB` runs the same refresh as the git hooks, once at start and again when sources change. A small change set is re-indexed incrementally. Install the optional backend with `pip install "cg-code-graph[watch]"`. Without it, cg polls the git fingerprint (`--poll` forces that path). Polling needs a git repository and exits 2 otherwise.
+`cg watch ROOT --db DB` runs the same refresh as the git hooks, once at start and again when sources change. A small change set is re-indexed incrementally. Install the optional backend with `pip install "cg-code-graph[watch]"`. Without it, cg polls a file fingerprint (`--poll` forces that path): `git ls-files` in a checkout, or a directory walk of source files outside git.
 
-`.gitignore` applies because a refresh runs only when the `git ls-files` fingerprint changes. Both backends ignore `.git`, `node_modules`, `vendor`, `build`, `dist`, `target`, `out`, `.next`, `.nuxt` and `.dart_tool`, and the database and its sidecars. Polling waits until two checks `--debounce` seconds apart see the same fingerprint (at most 30s) and then refreshes once. Before each refresh, cg waits while `index.lock`, `HEAD.lock`, `MERGE_HEAD` or a HEAD transition is in progress, so a branch switch is one refresh rather than a rebuild storm. If files change while a refresh runs, one more refresh follows, then cg waits for the next change. The run shares `<db>.refresh.lock` with `cg hooks`. Ctrl-C or SIGTERM prints `watch stopped` and exits 0.
+In a checkout, `.gitignore` applies because a refresh runs only when the `git ls-files` fingerprint changes. Outside git, the fingerprint is the source-file walk. Both backends ignore `.git`, `node_modules`, `vendor`, `build`, `dist`, `target`, `out`, `.next`, `.nuxt` and `.dart_tool`, and the database and its sidecars. Polling waits until two checks `--debounce` seconds apart see the same fingerprint (at most 30s) and then refreshes once. Before each refresh, cg waits while `index.lock`, `HEAD.lock`, `MERGE_HEAD` or a HEAD transition is in progress, so a branch switch is one refresh rather than a rebuild storm. If files change while a refresh runs, one more refresh follows, then cg waits for the next change. The run shares `<db>.refresh.lock` with `cg hooks`. Ctrl-C or SIGTERM prints `watch stopped` and exits 0.
 
 | Flag | Meaning |
 |---|---|
@@ -459,7 +468,7 @@ Restore checks the sidecar checksum when present, the manifest checksum, schema 
 | `--name` | project name when the database is new |
 | `--debounce` | seconds to let writes settle (default 1) |
 | `--interval` | polling interval in seconds (default 2, minimum 0.2) |
-| `--poll` | poll with git instead of `watchfiles` |
+| `--poll` | poll the file fingerprint instead of `watchfiles` |
 | `--quiet` | pass `--quiet` through to each refresh |
 
 ## clean

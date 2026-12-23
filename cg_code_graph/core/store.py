@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS node_entry_live(scenario TEXT, node_id TEXT, entry_ki
   PRIMARY KEY(scenario, node_id, entry_kind));
 -- guard predicates found by the evaluator: method -> constant value under a scenario
 CREATE TABLE IF NOT EXISTS gate_predicates(scenario TEXT, method TEXT, value TEXT, how TEXT, PRIMARY KEY(scenario, method));
+-- per-file freshness snapshot recorded at index time (issue #304)
+CREATE TABLE IF NOT EXISTS files(
+  path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL, hash TEXT NOT NULL);
 """
 
 SCHEMA_INDEXES = """
@@ -96,6 +99,13 @@ class GraphStore:
 
     def meta(self) -> dict:
         return {r["key"]: json.loads(r["value"]) for r in self.db.execute("SELECT * FROM meta")}
+
+    def ensure_files_table(self) -> None:
+        """Create the per-file freshness table on graphs built before issue #304."""
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS files("
+            "path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL, hash TEXT NOT NULL)")
+        self.db.commit()
 
     def node(self, nid: str):
         return self.db.execute("SELECT * FROM nodes WHERE id=?", (nid,)).fetchone()

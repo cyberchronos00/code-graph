@@ -71,7 +71,7 @@ SCHEMA: dict[str, set | None] = {     # top-level key -> allowed sub-keys (None:
     "rust": {"targets"}, "go": {"scip"}, "protocols": {"external", "contracts"}, "jobs": {"wrappers"}, "lossy": None, "surface": {"ignore"},
     "diff_impact": {"deep_paths", "siblings", "siblings_limit", "duplicates"},
     "dbs": None, "default_db": None, "settings": None, "http_wrappers": None, "stale": None,
-    "entry_points": None,
+    "entry_points": None, "auto_refresh": None,
 }
 APP_KEYS = ("name", "root", "role", "links")
 APP_ROLES = ("backend", "frontend")
@@ -431,6 +431,10 @@ def parse(data: Any, fname: str = ".cg.yaml") -> dict:
     for k in ("settings", "http_wrappers", "stale"):
         if data.get(k) is not None:
             out[k] = data[k]
+    if data.get("auto_refresh") is not None:
+        if not isinstance(data["auto_refresh"], bool):
+            raise ConfigError(f"{fname}: auto_refresh: expected true or false, got {data['auto_refresh']!r}")
+        out["auto_refresh"] = data["auto_refresh"]
     ignored = sorted(str(k) for k in set(data) - KNOWN_KEYS)
     if ignored:
         out["ignored_keys"] = ignored

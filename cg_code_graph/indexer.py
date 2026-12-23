@@ -566,6 +566,11 @@ def _index_project(root: str | Path, db_path: str | Path, name: str | None = Non
     extra = {"commit": head} if head else {}
     store.set_meta(project=project.name, root=str(project.root), stats=stats,
                    indexed_at=time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), **extra)
+    try:
+        from .freshness import record
+        record(store, project.root, str(db_path))
+    except Exception:  # noqa: BLE001 - freshness metadata must never fail an index
+        pass
     store.db.close()
     if head:
         try:

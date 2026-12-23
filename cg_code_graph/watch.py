@@ -1,9 +1,10 @@
 """`cg watch`: re-index a checkout when files change (issue #145, part 2).
 
 Uses `watchfiles` when it is installed (`pip install "cg-code-graph[watch]"`), otherwise polls
-`hooks._fingerprint` (git only). Both backends refresh only when that fingerprint changes, so
-`.gitignore` applies, and both call `hooks.refresh` (the same lock as the git hooks). Changed
-files are re-indexed incrementally when that is safe.
+`hooks._fingerprint` (git `ls-files` in a checkout, a directory walk otherwise). Both backends
+refresh only when that fingerprint changes, so `.gitignore` applies in a checkout, and both call
+`hooks.refresh` (the same lock as the git hooks). Changed files are re-indexed incrementally
+when that is safe.
 
 `.git`, `node_modules`, `vendor` and build directories are ignored. During a branch switch
 (`index.lock`, `HEAD.lock`, or a HEAD change) the watcher pauses and then runs one refresh.
@@ -222,8 +223,7 @@ def watch(root, db, name=None, debounce=1.0, interval=2.0, backend="auto", quiet
             _emit(out, 'cg watch: watchfiles is not installed; pip install "cg-code-graph[watch]" or pass --poll')
             return 2
     elif hooks._fingerprint(rootp, db) is None:
-        _emit(out, f'cg watch: {root} is not a git repository; install watchfiles '
-              f'(pip install "cg-code-graph[watch]") or use git')
+        _emit(out, f"cg watch: cannot fingerprint {root}")
         return 2
     mode = "watchfiles" if chosen == "watchfiles" else f"polling every {interval:g}s"
     own_stop = stop is None

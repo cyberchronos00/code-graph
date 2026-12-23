@@ -89,6 +89,8 @@ HEADS: dict[str, tuple[str, str]] = {
                  'coverage(path="app/Services")'),
     "starters": ("Use when you do not know where to start: ready-made queries for this graph.", 'starters()'),
     "stats": ("Use for index metadata and node / edge counts.", 'stats()'),
+    "status": ("Use to see whether the graph matches the working tree: indexed git HEAD, dirty files, freshness.",
+               'status()'),
     "platforms": ("Use to list platform targets and platform-specific code.", 'platforms()'),
     "platform_divergence": ("Use when per-platform implementations may differ.",
                             'platform_divergence(kind="variants")'),

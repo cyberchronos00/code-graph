@@ -337,6 +337,43 @@ def _miss_hint(text: str) -> str:
     return h + "\n" if h else ""
 
 
+_AUTO_REFRESH_SKIP = frozenset({
+    "index", "detect", "config", "doctor", "clean", "setup", "hooks", "refresh",
+    "pack", "fetch", "watch", "status", "install", "uninstall", "rules", "agents", "how",
+})
+
+
+def _maybe_auto_refresh(a) -> None:
+    """Refresh a stale graph before a query when --auto-refresh, CG_AUTO_REFRESH=1 or .cg.yaml asks."""
+    if getattr(a, "cmd", None) in _AUTO_REFRESH_SKIP:
+        return
+    db = getattr(a, "db", None)
+    if not db or not os.path.isfile(db):
+        return
+    from .freshness import auto_refresh_enabled, inspect
+    root = getattr(a, "root", None)
+    if not root:
+        try:
+            from .core.store import GraphStore
+            st = GraphStore(db)
+            try:
+                root = (st.meta() or {}).get("root")
+            finally:
+                st.db.close()
+        except Exception:  # noqa: BLE001
+            root = None
+    if not auto_refresh_enabled(getattr(a, "auto_refresh", False), root):
+        return
+    try:
+        report = inspect(db, root)
+        if report.get("status") != "stale":
+            return
+        from .incremental import update as incremental_update
+        incremental_update(root or ".", db)
+    except Exception as ex:  # noqa: BLE001 - a failed refresh must not block the query
+        print(f"cg {a.cmd}: auto-refresh skipped ({ex})", file=sys.stderr)
+
+
 def _main(argv=None):
     from . import __version__
     ap = _CgParser(prog="cg")
@@ -356,6 +393,12 @@ def _main(argv=None):
                    help="index ROOT as one project although its .cg.yaml lists monorepo apps")
     p.add_argument("--include-generated", action="store_true",
                    help="also index generated, copied and vendored files (labelled attrs.generated); default: excluded and listed by `cg coverage`")
+    p.add_argument("--incremental", action="store_true",
+                   help="re-extract only changed, added or deleted files when DB already exists")
+    p = sub.add_parser("status", help="whether the graph matches the working tree: git HEAD, dirty files, freshness")
+    p.add_argument("--db", default="out/graph.db")
+    p.add_argument("--root", help="checkout to compare (default: the root recorded in the DB)")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("detect", help="the languages and frameworks detected under ROOT, without indexing"); p.add_argument("root")
     p = sub.add_parser("config", help="project config: `show` the effective configuration and where each value comes from, "
                                       "`validate` a .cg.yaml")
@@ -459,6 +502,8 @@ def _main(argv=None):
     p.add_argument("name"); p.add_argument("--db", required=True); p.add_argument("--kind"); p.add_argument("--limit", type=int, default=30)
     p.add_argument("--json", action="store_true"); p.add_argument("--platform", help="only code built for this target (windows, linux, macos, ios, android, web; see docs/platforms.md)")
     p.add_argument("--compact", action="store_true", help=_COMPACT_HELP)
+    p.add_argument("--auto-refresh", action="store_true",
+                   help="incrementally refresh stale files before answering")
     p = sub.add_parser("channels", help="broadcast channels: who can join (auth callback + checks), which events publish on it, which client code / pages listen")
     p.add_argument("pattern", nargs="?", help="channel pattern or concrete name (orders.{id}, orders.42, orders.*); omit to list all")
     p.add_argument("--db", required=True); p.add_argument("--json", action="store_true"); p.add_argument("--no-source", action="store_true")
@@ -657,6 +702,8 @@ def _main(argv=None):
     p.add_argument("--max-lines", type=int, default=200, help="cap the printed body (default 200); extra lines are noted")
     p.add_argument("--json", action="store_true")
     p.add_argument("--compact", action="store_true", help=_COMPACT_HELP)
+    p.add_argument("--auto-refresh", action="store_true",
+                   help="incrementally refresh stale files before answering")
     p = sub.add_parser("explore", help="question or spec → source, entry points, call paths and blast radius")
     p.add_argument("query", help="a free-text question, a source file, or a symbol spec")
     p.add_argument("--db", required=True)
@@ -777,6 +824,8 @@ def _main(argv=None):
             p.add_argument("--since", help="only usage rows at or after this UTC timestamp (ISO 8601)")
         p.add_argument("--min-confidence", default="heuristic", choices=["heuristic", "resolved", "exact"])
         p.add_argument("--no-paths", action="store_true")
+        p.add_argument("--auto-refresh", action="store_true",
+                       help="incrementally refresh stale files before answering")
         if name in OVERLAY_CMDS:
             _add_overlay(p)
         p.add_argument("--max-depth", type=int, default=30)
@@ -792,6 +841,7 @@ def _main(argv=None):
             p.add_argument("--exclude-pk", "--no-pk", dest="exclude_pk", action="store_true",
                            help="on a table target, omit callers that only read the primary key column")
     a = ap.parse_args(_db_args(ap, args_in))
+    _maybe_auto_refresh(a)
     if a.cmd in OVERLAY_CMDS:
         _use_overlay(a, a.cmd)
 
@@ -804,6 +854,13 @@ def _main(argv=None):
         res = H(q)
         print(json.dumps(res, indent=1) if a.json else HR(res))
         return 0
+    if a.cmd == "status":
+        from .freshness import inspect, render as render_fresh
+        report = inspect(a.db, a.root)
+        print(json.dumps(report, indent=2, default=str) if a.json else render_fresh(report))
+        if report.get("status") == "missing":
+            return 2
+        return 0 if report.get("status") == "fresh" else 1
     if a.cmd == "index":
         try:
             from .indexer import index_project
@@ -815,6 +872,15 @@ def _main(argv=None):
         from .config import ConfigError, load as load_config
         try:
             cfg = load_config(a.root) if not a.no_apps else {}
+            if getattr(a, "incremental", False) and not cfg.get("apps"):
+                from .incremental import IncrementalError, update as incremental_update
+                try:
+                    info = incremental_update(a.root, a.db, a.name)
+                except IncrementalError as ex:
+                    print(f"cg index: {ex}", file=sys.stderr)
+                    return 2
+                print(json.dumps(info, indent=2, default=str))
+                return 0
             if cfg.get("apps"):        # workspace: index each app into one combined graph
                 from .apps import index_apps, render as render_apps
                 if getattr(a, "profile", None) is not None:

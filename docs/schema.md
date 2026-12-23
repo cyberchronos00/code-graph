@@ -9,7 +9,8 @@ nodes(id PK, kind, name, fqn, file, line, end_line, module, doc, lang, entry_kin
 edges(id, src, dst, kind, file, line, confidence, conf_rank, attrs JSON)  -- file:line is the evidence
 edge_kinds(kind PK, propagates, description)  -- propagates=1: src depends on dst (reaches / impact)
 node_entry(node_id, entry_kind, entry_count, sample_entry)
-meta(key, value)  -- corpus, commit, stats, redact_salt (per-graph HMAC salt, 32 hex; see surface)
+meta(key, value)  -- corpus, commit, git_head, git_ref, indexed_at, stats, redact_salt (per-graph HMAC salt, 32 hex; see surface)
+files(path PK, mtime_ns, size, hash)  -- per-file snapshot recorded at index time
 ```
 
 On a combined DB only, `payload_checks(endpoint, route, kind, severity, message, client_at, server_at, details JSON)` holds the request/response field check ([payload / field check](architecture.md#payload--field-check)).

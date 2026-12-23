@@ -49,7 +49,11 @@ def _member_commit(st, db, root) -> str | None:
 
 def graph_commit(st, db=None, root_hint=None) -> str | None:
     """The commit recorded at index time: meta `commit` (one repo of a linked DB when it has one), else `.cg-head`."""
-    c = (st.meta() or {}).get("commit")
+    meta = st.meta() or {}
+    gh = meta.get("git_head")
+    if isinstance(gh, str) and gh:
+        return gh
+    c = meta.get("commit")
     if isinstance(c, dict):
         vals = [v for v in c.values() if v]
         c = vals[0] if len(vals) == 1 else None
@@ -151,6 +155,19 @@ def freshness(st, db=None, root=None) -> dict:
     files = changed_since(root, g) if not meta.get("repos") else None
     ov = meta.get("overlay") or {}
     stale = stale_set(st, db, root)
-    return {"graph": g, "head": head or None, "status": "unknown" if files is None else ("ok" if not stale else "behind"),
-            "changed_files": len(files or ()), "stale_files": len(stale or ()),
-            **({"overlay_files": len(ov.get("files") or [])} if ov else {})}
+    out = {"graph": g, "head": head or None, "status": "unknown" if files is None else ("ok" if not stale else "behind"),
+           "changed_files": len(files or ()), "stale_files": len(stale or ()),
+           **({"overlay_files": len(ov.get("files") or [])} if ov else {})}
+    if db:
+        try:
+            from .freshness import concise, inspect
+            extra = concise(inspect(db, root))
+            for k in ("git_head", "git_ref", "indexed_at", "dirty", "added", "deleted", "untracked"):
+                if extra.get(k) is not None:
+                    out[k] = extra[k]
+            if extra.get("status") in ("fresh", "stale") and out["status"] == "unknown":
+                out["status"] = "ok" if extra["status"] == "fresh" else "behind"
+                out["changed_files"] = extra.get("changed_files") or 0
+        except Exception:  # noqa: BLE001
+            pass
+    return out
