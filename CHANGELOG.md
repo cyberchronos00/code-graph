@@ -8,6 +8,8 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-23
+
 ### Added
 - Sockets part 2 (#129): Boost.Asio, Winsock, ENet, libcoap, oscpack, quinn, `coap-lite`, `rosc`, `mdns-sd`, renet, WebRTC data channels and `iceServers`, node-osc client ports, JS CoAP servers, aioquic, Netty / SwiftNIO bootstraps, ReactPHP, Swoole, and Go `net.Listen` / `net.Dial` / quic-go are protocol endpoints. Custom QUIC is `endpoint:quic:<alpn>@<port>`. ENet / renet channel and packet ids, and first-byte / `type` framing on a socket, are heuristic. `NSBonjourServices` is an mDNS browse. Unix-socket paths are `bind_address`. `redis.conf` and indexed `.ini` / `.conf` files supply server ports. `cg link` matches `env:<KEY>` socket endpoints across repositories. See [protocols](docs/protocols.md#raw-tcp--udp-sockets).
 - Message brokers part 2 (#137): SQS / SNS / EventBridge, Google Pub/Sub, Azure Service Bus / Event Hubs, STOMP and Spring `@MessageMapping` / `SimpMessagingTemplate`, ZeroMQ `bind` / `connect` and PUB/SUB topics, and NATS JetStream `js.publish` / `subscribe` / `pull_subscribe` are protocol endpoints. Clients now include Java kafka-clients, Spring Kafka / Spring AMQP and the RabbitMQ Java client; Go sarama, kafka-go, confluent-kafka-go, amqp091-go, nats.go and paho.mqtt.golang; Rust amqprs argument builders; Dart `mqtt_client` / `dart_amqp`; Swift CocoaMQTT / NATS; C++ librdkafka, cppzmq and paho.mqtt.cpp. Topic and queue names resolve from `application.yml` / `application.properties`, Helm `values.yaml` and `.env.example`. Bindings come from `serverless.yml`, SAM, CDK, Terraform event source mappings / subscriptions and KEDA `ScaledObject` triggers. Broker `external:` nodes `CONNECTS_TO` the endpoints they carry. Repository wrappers that prefix a topic, and Nest `@MessagePattern` / `@EventPattern` over Kafka / RMQ / MQTT / NATS, follow through to the caller. Kotlin top-level functions in the default package keep the file in the node id (`function:Send.kt#main`), so two `fun main` declarations stay distinct. See [protocols](docs/protocols.md).
@@ -17,6 +19,9 @@ commands, output and the graph schema; such changes are listed under **Changed**
 - Guard presets for axum (`route_layer`, `from_fn` middleware, extractor auth such as `Claims` / `AuthUser`) and actix-web (`wrap`, `guard`). Detection from `Cargo.toml` applies them, and `cg routes` lists those guards. See [native](docs/native.md).
 - `cg link` and a workspace `apps` index record starter queries on the combined graph: each input graph's starters, plus cross-app starters for a frontend page that reaches a backend table and for unmatched client endpoints. `cg starters` on that graph lists them. See [configuration](docs/configuration.md#viz-presets-and-starter-queries).
 - Workspace `apps` merge the root `.cg.yaml` (`exclude`, `auth.extra_patterns`, `entry_points`, and the other shared keys) into every app, together with that app's own `.cg.yaml`. A frontend linked to two backends is one combined graph. See [apps and workspace](docs/configuration.md#apps-and-workspace).
+
+### Fixed
+- Rust axum / actix-web extractor guards are listed in the order they appear in the handler signature, so route `middleware` no longer depends on the Python hash seed.
 
 ## [0.45.0] - 2026-12-22
 
