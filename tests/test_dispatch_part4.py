@@ -41,9 +41,11 @@ class BaseClass {
   void ping() {}
 }
 class SubClass extends BaseClass {}
+class OtherClass extends BaseClass {}
 class Other {
   void helper() {}
 }
+Shop makeShop() => Shop();
 
 class Driver {
   final Shop shop;
@@ -56,6 +58,9 @@ class Driver {
   void f() { Box(TurboEngine()).get().run(); }
   void g() { helper(); }
   void h() { SubClass.ping(); }
+  void i() { OtherClass.helper(); }
+  void j() { BaseClass.helper(); }
+  void k() { final s = makeShop(); s.engine().run(); }
 }
 """
 
@@ -96,9 +101,19 @@ class Maker {
     public function make($cls) { return new $cls(); }
 }
 
+class Base {
+    public static function make(): static { return new static(); }
+    public static function shared() {}
+    public function ping() {}
+}
+class Sub extends Base { public function ping() {} }
+class Other extends Base {}
+function makeShop(): Shop { return new Shop(); }
+
 class Driver {
     private Shop $shop;
-    public function __construct(Shop $shop) { $this->shop = $shop; }
+    private $made;
+    public function __construct(Shop $shop) { $this->shop = $shop; $this->made = makeShop(); }
     public function a() { $this->shop->engine()->run(); }
     public function b() { $e = $this->shop->engine(); $e->run(); }
     public function c() { $s = new SubFluent(); $s->selfed()->ping(); }
@@ -109,6 +124,12 @@ class Driver {
     public function g() { $box = new Box(new TurboEngine()); $box->get()->run(); }
     public function h() { $box = new Box($unknown); $box->get()->run(); }
     public function i() { $s = new Fluent(); $s->selfed()->ping(); }
+    public function j() { Sub::make()->ping(); }
+    public function k() { Sub::shared(); }
+    public function l() { Other::shared(); }
+    public function m() { Base::shared(); }
+    public function n() { $this->made->engine()->run(); }
+    public function o() { $s = makeShop(); $s->engine()->run(); }
 }
 '''
 
@@ -271,6 +292,10 @@ def test_dart_generic_chain_and_inherited_static():
         assert not _has(calls, fn, "method:lib/main.dart#Engine.run")
     assert _has(calls, "e", "method:lib/main.dart#BaseClass.helper")
     assert not _has(calls, "e", "method:lib/main.dart#Other.helper")
+    assert '"recv": ["class:lib/main.dart#SubClass"]' in (calls["e"].get("method:lib/main.dart#BaseClass.helper") or "")
+    assert '"recv": ["class:lib/main.dart#OtherClass"]' in (calls["i"].get("method:lib/main.dart#BaseClass.helper") or "")
+    assert "recv" not in (calls["j"].get("method:lib/main.dart#BaseClass.helper") or "")
+    assert _has(calls, "k", "method:lib/main.dart#TurboEngine.run")
     # no type argument: T is unknown, so get().run() does not bind
     assert not _has(calls, "f", "method:lib/main.dart#TurboEngine.run")
     assert not _has(calls, "f", "method:lib/main.dart#Engine.run")
@@ -297,6 +322,15 @@ def test_php_static_templates_and_chains():
     # `@return static` on a Fluent receiver stays Fluent
     assert _has(calls, "i", "method:Fluent::ping")
     assert not _has(calls, "i", "method:SubFluent::ping")
+    assert _has(calls, "j", "method:Sub::ping")
+    assert not _has(calls, "j", "method:Base::ping")
+    assert '"recv": ["class:Sub"]' in (calls["j"].get("method:Base::make") or "")
+    assert '"recv": ["class:Sub"]' in (calls["k"].get("method:Base::shared") or "")
+    assert '"recv": ["class:Other"]' in (calls["l"].get("method:Base::shared") or "")
+    assert "recv" not in (calls["m"].get("method:Base::shared") or "")
+    for fn in ("n", "o"):
+        assert _has(calls, fn, "method:TurboEngine::run"), (fn, calls.get(fn))
+        assert not _has(calls, fn, "method:Engine::run")
 
 
 def test_php_resolver_without_extractor():

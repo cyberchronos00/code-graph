@@ -504,6 +504,25 @@ class PhpProgram:
     def run_inference(self, iterations=3):
         self._infer(self.all_funcs, iterations)
         self._infer(self.test_funcs, iterations)   # after the application, so tests see its inferred return types
+        self._infer_prop_types()
+
+    def _infer_prop_types(self):
+        """An untyped property assigned from a factory or a typed call (`$this->shop = makeShop()`) takes that type (#109)."""
+        for fn in list(self.all_funcs) + list(self.test_funcs):
+            if not fn.cls:
+                continue
+            env = fn.env or {}
+            for f in fn.facts:
+                if f.get("t") != "fetch" or not f.get("write"):
+                    continue
+                if (f.get("recv") or {}).get("k") != "this":
+                    continue
+                p = self.find_prop(fn.cls, f.get("prop"))
+                if not p or p.get("types"):
+                    continue
+                ts = [php_head(t) or t for t in self.type_of(f.get("expr"), fn, env) if t and self.cls(t)]
+                if ts:
+                    p["types"] = sorted(set(ts))
 
     def _infer(self, funcs, iterations):
         for _ in range(iterations):
@@ -804,9 +823,14 @@ class PhpProgram:
         kind = f["kind"]
         if kind == "static":
             c = f.get("class")
-            if c and self.cls(c):
+            cl = self.cls(c) if c else None
+            if cl:
                 m = self.find_method(c, f.get("m"))
                 if m:
+                    # inherited static / class call through a subclass: `Sub::make()` lands on `Base::make` (#109)
+                    owner = self.cls(m.cls) if m.cls else None
+                    if owner is not None and owner.fqcn != cl.fqcn:
+                        self.last_recv = [f"{cl.kind}:{cl.fqcn}"]
                     return [(m, EXACT)], "resolved"
             return [], "unresolved_static"
         if kind == "func":

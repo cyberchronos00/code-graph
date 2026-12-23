@@ -1895,6 +1895,34 @@ class KotlinPlugin(LanguagePlugin):
                     return r
         return []
 
+    def _type_members(self, cls: Decl | None, name: str) -> list[Decl]:
+        """Instance members of `cls`, then companion members of `cls` and its superclasses (`Sub.make()` -> `Base.make`)."""
+        if cls is None:
+            return []
+        r = [d for d in self._member(cls, name) if d.kind != "class"]
+        if r:
+            return r
+        seen, c = set(), cls
+        while c is not None and c.fqn not in seen:
+            seen.add(c.fqn)
+            host = c
+            if c.name == "Companion" and c.cls:
+                host = self.classes.get(c.cls) or c
+            else:
+                comp = self.classes.get(f"{c.fqn}.Companion")
+                if comp is not None:
+                    hit = [d for d in self._member(comp, name) if d.kind != "class"]
+                    if hit:
+                        return hit
+            nxt = None
+            for s in host.supers:
+                sc = self.classes.get(s) or (self.class_short.get(s) or [None])[0]
+                if sc is not None and sc is not host:
+                    nxt = sc
+                    break
+            c = nxt
+        return []
+
     def _resolve_calls(self):
         self._default_edges, self._default_sites = defaultdict(list), []
         for owner, name, recv, line, kf, decl, acc in self.calls:
@@ -2293,7 +2321,10 @@ class KotlinPlugin(LanguagePlugin):
         m = re.search(r"\b(?:val|var)\s+" + re.escape(name) +
                       r"\s*(?::\s*([A-Z][\w.]*(?:<[^=\n]*?>)?))?\s*=\s*([A-Z][\w.]*(?:<[^=\n(){}]*?>)?)\s*\(", src)
         if m:
-            return m.group(1) or m.group(2)
+            tn = m.group(1) or m.group(2)
+            last = re.sub(r"[<(].*", "", tn or "").split(".")[-1]
+            if last[:1].isupper():          # `Cart(...)` / `Outer.Inner(...)`, not `Base.make()` (#109)
+                return tn
         m = re.search(r"\b(?:val|var)\s+" + re.escape(name) + r"\s*(?::\s*([A-Z][\w.]*(?:<[^=\n]*?>)?)\s*\??)?\s*="
                       r"\s*([^\n;]*)", src)
         if not m:
@@ -2301,7 +2332,8 @@ class KotlinPlugin(LanguagePlugin):
         if m.group(1):
             return m.group(1)
         rhs = m.group(2).strip()
-        if depth > 2 or not re.fullmatch(r"[a-z_][\w]*(?:\([^()]*\))?(?:\s*[?!]*\.\s*\w+(?:\([^()]*\))?)*", rhs) \
+        if depth > 2 or not re.fullmatch(
+                r"(?:[a-z_][\w]*|[A-Z][\w.]*)(?:\([^()]*\))?(?:\s*[?!]*\.\s*\w+(?:\([^()]*\))?)*", rhs) \
                 or rhs.split(".")[0].split("(")[0] == name:
             return None
         if "(" not in rhs and "." not in rhs:
@@ -2493,7 +2525,7 @@ class KotlinPlugin(LanguagePlugin):
                     cur = self._class_of(ident, kf)
                     args = self._split_type(ident + (ga or ""))[1]
                 elif called:
-                    ds = [x for x in self._member(cls, ident) if x.kind != "class"] if cls is not None else []
+                    ds = self._type_members(cls, ident) if cls is not None else []
                     if not ds:
                         ds = [x for x in self.by_name.get(ident, []) if x.kind == "function"]
                     rets = {self.rets.get(x.id) for x in ds}
@@ -2510,7 +2542,7 @@ class KotlinPlugin(LanguagePlugin):
                 continue
             owner = cur
             if called:
-                ds = [x for x in self._member(cur, ident) if x.kind != "class"]
+                ds = self._type_members(cur, ident)
                 rets = {self.rets.get(x.id) for x in ds}
                 if len(rets) != 1 or not next(iter(rets)):
                     return None, []
@@ -2577,10 +2609,7 @@ class KotlinPlugin(LanguagePlugin):
         if tyname:
             tc = self._class_of(tyname, kf)
             if tc is not None:
-                r = self._member(tc, name)
-                if not r:
-                    comp = self.classes.get(f"{tc.fqn}.Companion")
-                    r = self._member(comp, name) if comp else []
+                r = self._type_members(tc, name)
                 if r:
                     self._recv = tc
                     return self._same_set(r, kf)

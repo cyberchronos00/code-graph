@@ -209,7 +209,7 @@ are not seen.
 
 ## Receivers, `@return static`, and `@template`
 
-A method call is typed from the receiver: `$this->engine()->run()` and `$e = $this->engine(); $e->run()` use each step's declared return type. `@return static` and `@return $this` are the receiver's class, so `SubFluent` calling an inherited fluent method then `ping()` lands on `SubFluent::ping`.
+A method call is typed from the receiver: `$this->engine()->run()` and `$e = $this->engine(); $e->run()` use each step's declared return type. A local or untyped property assigned from a factory (`$s = makeShop()`, `$this->shop = makeShop()`) takes the factory's return type. `@return static` and `@return $this` are the receiver's class, so `SubFluent` calling an inherited fluent method then `ping()` lands on `SubFluent::ping`. `Sub::shared()` lands on an inherited `Base::shared` and records `attrs.recv` as `Sub`.
 
 `@template T` on a class or method is substituted when the argument is known: `@var Box<TurboEngine>`, a constructor `@param T $item` with `new Box(new TurboEngine())`, or `@param class-string<T> $cls` with `TurboEngine::class` and `@return T`. An unbound `T` does not type the next call.
 
