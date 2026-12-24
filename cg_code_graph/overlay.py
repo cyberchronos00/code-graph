@@ -366,6 +366,11 @@ def _build(st, meta, db, root: Path, graph_sha, head, head_sha, files, out_dir: 
     context = context[:MAX_CONTEXT]
     src = out_dir / "src"
     wanted = list(dict.fromkeys(present + context + [m for m in MANIFESTS]))
+    from .l10n import catalog_rels, looks_like_i18n_source
+    if any(looks_like_i18n_source(f) for f in files):
+        for rel in catalog_rels(root):
+            if rel not in wanted:
+                wanted.append(rel)
     for rel in list(wanted):
         if rel.endswith(".py"):                       # Python packages resolve imports through their __init__.py
             parent = Path(rel).parent

@@ -43,7 +43,7 @@ Calls (`CALLS`) bind in this order:
 
 Field reads and writes are `READS_PROP` / `WRITES_PROP` on `field:Type.name` (`x`, `this.x`, `v.x` when `v`'s type is known). A type named in the method body is `USES_TYPE`.
 
-`R.string.name` in Java is `USES_I18N` to the `i18n:<name>` node of `res/values*/strings.xml`, the same edge Kotlin emits.
+`R.string.name` and `R.plurals.name` in Java are `USES_I18N` to the `i18n:<name>` node of `res/values*/strings.xml`, the same edge Kotlin emits.
 
 ## Exact mode
 

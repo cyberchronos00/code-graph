@@ -199,6 +199,10 @@ Sanic, Litestar, and Bottle decorators stay the `python_decorator_routes` blind 
 A pluggy-style registry that returns views, and a route added by an unknown library call, stay unmodelled.
 Django `include()` targets and `urlpatterns` built in a loop are blind spots `django_unresolved_include` and `django_dynamic_urlpatterns` ([blind spots](completeness.md#blind-spots)).
 
+## Localization keys
+
+When the repo has locale catalogs, `gettext("key")`, `ngettext("key", ...)`, `pgettext(ctx, "key")`, and `_("key")` are `USES_I18N` to `i18n:<key>`. `_("key")` is recorded only in a file that imports `gettext`, Django translation, or Flask-Babel, so a local `_` helper is not treated as i18n. See [Localization](schema.md#node-kinds).
+
 ## Validation
 
 Public-corpus counts for source roots, references, tests, and these routes are in [How we validate](validation.md).

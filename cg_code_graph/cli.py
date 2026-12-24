@@ -1690,11 +1690,17 @@ def render_node(d: dict) -> str:
         unk = at.get("platform_unknown") or []
         ps = ", ".join(p + ("?" if p in unk else "") for p in at["platforms"]) or "none of the targets"
         out.append(f"  platforms: {ps}" + (f"  ({at['platform_expr']})" if at.get("platform_expr") else ""))
-    if n.get("kind") == "i18n" and at.get("definitions"):
-        out.append("  definitions: " + ", ".join(f"{x.get('locale') or '-'} {x['file']}:{x['line']}" for x in at["definitions"]))
+    if n.get("kind") == "i18n":
+        if at.get("definitions"):
+            out.append("  definitions: " + ", ".join(f"{x.get('locale') or '-'} {x['file']}:{x['line']}" for x in at["definitions"]))
         if at.get("missing_locales"):
             out.append("  missing locales: " + ", ".join(at["missing_locales"]))
-        at = {k: v for k, v in at.items() if k not in ("definitions", "defined_in", "missing_locales")}
+        if at.get("missing"):
+            out.append("  missing: referenced in code, not defined in the default locale")
+        if at.get("orphaned"):
+            out.append("  orphaned: defined in locale files, unreferenced in code")
+        at = {k: v for k, v in at.items() if k not in (
+            "definitions", "defined_in", "missing_locales", "missing", "orphaned")}
     rest = {k: v for k, v in at.items() if k not in ("platforms", "platform_unknown", "platform_expr", "platform_at", "platforms_other")}
     if rest:
         out.append("  attrs: " + ", ".join(f"{k}={v if isinstance(v, str) else json.dumps(v, default=str, ensure_ascii=False)}"
