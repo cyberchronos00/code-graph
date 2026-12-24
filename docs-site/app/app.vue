@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ContentNavigationItem } from '@nuxt/content'
 import { docGroups } from '~/utils/docs-nav'
-import { toDocsSearchQuery } from '~/utils/docs-search'
+import { rankDocsSearchHits, toDocsSearchQuery, type DocsSearchHit } from '~/utils/docs-search'
 
 const { seo } = useAppConfig()
 const route = useRoute()
@@ -23,7 +23,8 @@ async function searchDocs(term: string, opts?: Parameters<typeof searchSections>
   if (!query) {
     return []
   }
-  return searchSections(query, opts)
+  const results = await searchSections(query, { ...opts, limit: opts?.limit ?? 20 })
+  return rankDocsSearchHits(term, results as DocsSearchHit[])
 }
 
 const navigation = computed<ContentNavigationItem[]>(() => {

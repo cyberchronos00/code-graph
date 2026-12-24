@@ -71,7 +71,7 @@ async function copySnippet() {
           Explore docs
         </p>
         <h2 class="mt-2 text-3xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
-          The pages live in docs/
+          Browse the docs
         </h2>
         <div class="mt-5 grid gap-3 sm:grid-cols-2">
           <article

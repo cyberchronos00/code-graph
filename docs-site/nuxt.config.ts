@@ -1,14 +1,26 @@
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import cgDark from './shiki/cg-dark.json'
 import cgLight from './shiki/cg-light.json'
 import { rewriteDocLinks } from './rewrite-doc-links'
 import { docRoutes } from './app/utils/docs-nav'
+
+const rootDir = dirname(fileURLToPath(import.meta.url))
+
+function readPackageVersion(): string {
+  const source = readFileSync(resolve(rootDir, '../cg_code_graph/__init__.py'), 'utf8')
+  return source.match(/__version__\s*=\s*"([^"]+)"/)?.[1] || '0.0.0'
+}
 
 export default defineNuxtConfig({
   modules: ['@nuxt/ui', '@nuxt/content', '@tresjs/nuxt'],
 
   runtimeConfig: {
     public: {
-      siteUrl: 'https://code-graph.cyberchronos00.workers.dev'
+      siteUrl: 'https://code-graph.cyberchronos00.workers.dev',
+      version: readPackageVersion(),
+      changelogUrl: 'https://github.com/cyberchronos00/code-graph/blob/main/CHANGELOG.md'
     }
   },
 
@@ -64,14 +76,29 @@ export default defineNuxtConfig({
             light: cgLight,
             dark: cgDark
           },
-          langs: ['python', 'sql', 'json', 'yaml', 'console', 'shell']
+          langs: [
+            'python',
+            'sql',
+            'json',
+            'yaml',
+            'console',
+            'shell',
+            'bash',
+            'toml',
+            'typescript',
+            'go',
+            'csharp',
+            'php',
+            // Shiki has no `text` grammar; register a plain alias for ```text fences.
+            { name: 'text', scopeName: 'text.plain', patterns: [] }
+          ]
         }
       }
     }
   },
 
   routeRules: {
-    '/docs': { redirect: '/docs/install' }
+    '/docs': { redirect: '/docs/quickstart' }
   },
 
   nitro: {
@@ -82,7 +109,7 @@ export default defineNuxtConfig({
     },
     prerender: {
       crawlLinks: true,
-      routes: ['/', ...docRoutes]
+      routes: ['/', '/llms.txt', '/llms-full.txt', '/sitemap.xml', ...docRoutes]
     }
   },
 

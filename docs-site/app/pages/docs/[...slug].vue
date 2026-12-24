@@ -3,6 +3,7 @@ import type { ContentNavigationItem } from '@nuxt/content'
 import { findPageHeadline } from '@nuxt/content/utils'
 import { withoutTrailingSlash } from 'ufo'
 import { stripDocChrome } from '~/utils/doc-page'
+import { surroundForDocPath } from '~/utils/docs-nav'
 
 definePageMeta({
   layout: 'docs'
@@ -23,11 +24,7 @@ if (!page.value) {
 
 stripDocChrome(page.value)
 
-const { data: surround } = await useAsyncData(`${routePath.value}-surround`, () => {
-  return queryCollectionItemSurroundings('docs', routePath.value, {
-    fields: ['description']
-  })
-})
+const surround = computed(() => surroundForDocPath(routePath.value))
 
 const title = page.value.seo?.title || page.value.title
 const description = page.value.seo?.description || page.value.description
@@ -70,7 +67,7 @@ const links = computed(() => {
     <UPageBody>
       <ContentRenderer :value="page" />
 
-      <USeparator v-if="surround?.length" />
+      <USeparator v-if="surround?.some(Boolean)" />
 
       <UContentSurround :surround="surround" />
     </UPageBody>
@@ -82,6 +79,11 @@ const links = computed(() => {
       <UContentToc
         :title="toc?.title"
         :links="page.body.toc.links"
+        :highlight="false"
+        :ui="{
+          link: 'items-start',
+          linkText: 'whitespace-normal leading-snug'
+        }"
       >
         <template
           v-if="toc?.bottom"
