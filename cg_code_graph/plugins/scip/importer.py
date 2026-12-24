@@ -1,5 +1,5 @@
 """SCIP import path: any SCIP-producing indexer (scip-php, scip-typescript, scip-clang,
-rust-analyzer scip, scip-go, scip-python, scip-java) can feed the same graph.
+rust-analyzer scip, scip-go, scip-python, scip-java, scip-dotnet) can feed the same graph.
 
 Mapping
   definition occurrence -> node (kind from the SCIP descriptor suffix: '#' type, '().' method,
@@ -23,7 +23,8 @@ from ...core.model import HEURISTIC, RESOLVED  # noqa: E402
 from ...core.plugin import GraphBuilder  # noqa: E402
 from ..native.scipread import has_position, health_warning, occ_enclosing, occ_range  # noqa: E402
 
-NS_SEP = {"php": "\\", "go": "/", "rust": "::", "c_cpp": "::", "typescript": "/", "python": ".", "java": "."}
+NS_SEP = {"php": "\\", "go": "/", "rust": "::", "c_cpp": "::", "typescript": "/", "python": ".", "java": ".",
+          "csharp": "."}
 
 
 def parse_symbol(sym: str):
@@ -65,13 +66,15 @@ def to_node(sym: str, lang: str):
         return "class", sep.join(ns + types), names[-1][0]
     if kind == "method":
         owner = sep.join(ns + types) if types else sep.join(ns)
-        if lang == "java" and types:
+        if lang in ("java", "csharp") and types:
             return "method", f"{owner}.{names[-1][0]}", names[-1][0]
         return "method", f"{owner}::{names[-1][0]}" if types else f"{owner}{sep}{names[-1][0]}", names[-1][0]
     if kind == "term" and types:
         n = names[-1][0]
         if lang == "java":
             return "field", f"{sep.join(ns + types)}.{n}", n
+        if lang == "csharp":
+            return "property", f"{sep.join(ns + types)}.{n}", n
         if n.startswith("$"):
             return "property", f"{sep.join(ns + types)}::{n}", n
         return "const", f"{sep.join(ns + types)}::{n}", n

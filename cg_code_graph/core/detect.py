@@ -21,6 +21,7 @@ MARKERS = {
     "java": ["pom.xml", "build.gradle", "build.gradle.kts"],
     "kotlin": ["settings.gradle.kts", "build.gradle.kts"],
     "swift": ["Package.swift"],
+    "csharp": [],
 }
 
 
@@ -99,6 +100,7 @@ def detect(root: Path) -> dict:
         fw["spring"] = {}
     fw.update(_rust_frameworks(root))
     fw.update(_go_frameworks(root))
+    fw.update(_aspnet_frameworks(root))
     _file_languages(root, langs, fw)
     out = {"languages": langs, "frameworks": fw}
     if "swift" in langs:
@@ -182,6 +184,31 @@ def _go_frameworks(root: Path) -> dict:
                     r'(?m)^\s*import\s+"net/http"', text):
                 found["net/http"] = {}
                 return found
+    return found
+
+
+def _aspnet_frameworks(root: Path) -> dict:
+    """ASP.NET Core from a Web SDK / Microsoft.AspNetCore package in a `.csproj` at the root or one down."""
+    found = {}
+    paths = list(root.glob("*.csproj"))
+    try:
+        paths += [p / n for p in root.iterdir() if p.is_dir() for n in
+                  ([x.name for x in p.glob("*.csproj")] if p.is_dir() else [])]
+        paths += list(root.glob("*/*.csproj"))
+    except OSError:
+        pass
+    seen = set()
+    for p in paths:
+        if p in seen or not p.is_file():
+            continue
+        seen.add(p)
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if "Microsoft.NET.Sdk.Web" in text or "Microsoft.AspNetCore" in text:
+            found["aspnetcore"] = {}
+            return found
     return found
 
 
@@ -286,8 +313,14 @@ def _file_languages(root: Path, langs: dict, fw: dict) -> None:
         if plug.detect(project):
             langs.setdefault("swift", []).append("*.swift")
     from ..plugins.go.plugin import GoPlugin
+    from ..plugins.csharp.plugin import CsharpPlugin
+    from ..plugins.csharp.projects import marker_files
+    marks = marker_files(root)
+    if marks:
+        langs["csharp"] = marks
     for lang, plug, token in (("kotlin", KotlinPlugin(), "*.kt"), ("java", JavaPlugin(), "*.java"),
-                              ("objc", ObjcPlugin(), "*.m"), ("go", GoPlugin(), "*.go")):
+                              ("objc", ObjcPlugin(), "*.m"), ("go", GoPlugin(), "*.go"),
+                              ("csharp", CsharpPlugin(), "*.cs")):
         if lang in langs:
             continue
         if plug.detect(project):

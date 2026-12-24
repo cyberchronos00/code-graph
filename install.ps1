@@ -2,7 +2,7 @@
 # sets up the Node / PHP / Dart extractor dependencies in the user cache. Never elevates; prints each step.
 #
 #   irm https://raw.githubusercontent.com/cyberchronos00/code-graph/main/install.ps1 | iex
-#   .\install.ps1 [-Update] [-Version vX.Y.Z] [-Source PATH|URL] [-With rust,c,kotlin,java,swift] [-NoExtractors] [-Uninstall]
+#   .\install.ps1 [-Update] [-Version vX.Y.Z] [-Source PATH|URL] [-With rust,c,kotlin,java,swift,go,csharp] [-NoExtractors] [-Uninstall]
 #
 # Untested on Windows so far (written alongside install.sh, which is tested); report problems as issues.
 [CmdletBinding()]
@@ -155,7 +155,17 @@ foreach ($w in ($With.Split(",") | Where-Object { $_ })) {
             Install-ScipJavaLauncher "0.14.2" "Kotlin 2.2.20+"
         }
         "swift" { Say "swift: install the Swift toolchain (https://www.swift.org/install/windows/); opt in with CG_SWIFT_INDEX=1" }
-        default { Say "-With: unknown '$w' (rust, c, kotlin, java, swift)" }
+        "go" { Say "go: install Go (https://go.dev/dl/) and scip-go; exact mode is on when both are on PATH (CG_GO_SCIP=0 turns it off)" }
+        "csharp" {
+            if (Have "dotnet") {
+                Say "csharp: installing scip-dotnet with dotnet tool install --global scip-dotnet"
+                Run "dotnet" @("tool", "install", "--global", "scip-dotnet")
+                Say "csharp: exact mode stays opt-in (scip-dotnet runs dotnet restore): CG_CSHARP_SCIP=1"
+            } else {
+                Say "csharp: install the .NET 8+ SDK (https://dotnet.microsoft.com/download), then: dotnet tool install --global scip-dotnet. Heuristic C# indexing does not need it."
+            }
+        }
+        default { Say "-With: unknown '$w' (rust, c, kotlin, java, swift, go, csharp)" }
     }
 }
 & $cg doctor

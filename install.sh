@@ -4,7 +4,7 @@
 # Never uses sudo; every step that installs something prints what it does first. Safe to run again.
 #
 #   curl -fsSL https://raw.githubusercontent.com/cyberchronos00/code-graph/main/install.sh | sh
-#   sh install.sh [--update] [--version vX.Y.Z] [--source PATH|URL] [--with rust,c,kotlin,java,swift,go]
+#   sh install.sh [--update] [--version vX.Y.Z] [--source PATH|URL] [--with rust,c,kotlin,java,swift,go,csharp]
 #                 [--no-extractors] [--uninstall] [--dry-run]
 set -eu
 
@@ -32,7 +32,7 @@ while [ $# -gt 0 ]; do
     --version=*) VERSION="${1#*=}" ;;
     --source) [ $# -ge 2 ] || die "--source needs a path or URL"; SOURCE="$2"; shift ;;
     --source=*) SOURCE="${1#*=}" ;;
-    --with) [ $# -ge 2 ] || die "--with needs a list (rust,c,kotlin,java,swift,go)"; WITH="$2"; shift ;;
+    --with) [ $# -ge 2 ] || die "--with needs a list (rust,c,kotlin,java,swift,go,csharp)"; WITH="$2"; shift ;;
     --with=*) WITH="${1#*=}" ;;
     --no-extractors) EXTRACTORS=0 ;;
     --dry-run) DRY=1 ;;
@@ -258,6 +258,22 @@ with_go() {
   say "go: exact mode is on by default when go and scip-go are installed; turn it off with CG_GO_SCIP=0"
 }
 
+with_csharp() {
+  if command -v dotnet >/dev/null 2>&1; then say "csharp: $(dotnet --version 2>/dev/null | head -1)"
+  else say "csharp: no .NET SDK found. Install .NET 8+ (https://dotnet.microsoft.com/download) for exact mode; heuristic indexing does not need it"
+  fi
+  if command -v scip-dotnet >/dev/null 2>&1 || [ -x "$HOME/.dotnet/tools/scip-dotnet" ]; then
+    say "csharp: scip-dotnet already installed"; return
+  fi
+  if command -v dotnet >/dev/null 2>&1; then
+    say "csharp: installing scip-dotnet with dotnet tool install --global scip-dotnet"
+    run dotnet tool install --global scip-dotnet
+    say "csharp: exact mode stays opt-in (scip-dotnet runs dotnet restore): CG_CSHARP_SCIP=1"
+  else
+    say "csharp: scip-dotnet not installed. Heuristic mode uses tree-sitter-c-sharp; exact mode needs the .NET SDK and scip-dotnet"
+  fi
+}
+
 with_swift() {
   if command -v swift >/dev/null 2>&1; then say "swift: $(swift --version 2>&1 | head -1)"
   elif [ "$(uname -s)" = Darwin ]; then say "swift: install the Xcode command line tools: xcode-select --install"
@@ -280,8 +296,8 @@ fi
 for w in $(printf '%s' "$WITH" | tr ',' ' '); do
   case "$w" in
     rust) with_rust ;; c|cpp|c_cpp) with_c ;; kotlin) with_kotlin kotlin ;; java) with_kotlin java ;; swift) with_swift ;;
-    go) with_go ;;
-    "") ;; *) say "--with: unknown '$w' (rust, c, kotlin, java, swift, go)" ;;
+    go) with_go ;; csharp) with_csharp ;;
+    "") ;; *) say "--with: unknown '$w' (rust, c, kotlin, java, swift, go, csharp)" ;;
   esac
 done
 cg_bin_dir="$(dirname "$CG")"; [ "$cg_bin_dir" = . ] && cg_bin_dir="$BIN_DIR"

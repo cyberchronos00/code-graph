@@ -1,0 +1,11 @@
+name: aspnetcore
+kind: framework
+docs: docs/csharp.md#aspnet-core
+# Guard names on controllers, actions, and minimal-API endpoints.
+auth:
+  guards:
+    - {name: Authorize, source: "ASP.NET Core [Authorize] / RequireAuthorization"}
+    - {name: RequireAuthorization, source: "endpoint / group RequireAuthorization"}
+    - {name: AllowAnonymous, source: "ASP.NET Core [AllowAnonymous]: recorded so a class [Authorize] can be overridden"}
+  not_auth:
+    - {name: AllowAnonymous, source: "[AllowAnonymous] opens the action"}

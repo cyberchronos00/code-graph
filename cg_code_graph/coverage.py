@@ -26,12 +26,13 @@ SUPPORTED = {
     "swift": (".swift",),
     "objc": (".m", ".mm"),
     "go": (".go",),
+    "csharp": (".cs",),
 }
 # source types without a native plugin. A generic "looks like source" rule:
 # text source extensions of programming / scripting languages, plus a shebang for extensionless scripts (SHEBANGS).
 # Data, markup, config and asset extensions are not listed, so they never count as unsupported source.
 UNSUPPORTED = {
-    ".rb": "ruby", ".cs": "csharp",
+    ".rb": "ruby",
     ".scala": "scala", ".ex": "elixir", ".exs": "elixir", ".lua": "lua",
     ".pl": "perl", ".pm": "perl", ".clj": "clojure", ".erl": "erlang", ".hrl": "erlang", ".hs": "haskell", ".fs": "fsharp",
     ".fsx": "fsharp", ".groovy": "groovy", ".r": "r", ".jl": "julia", ".zig": "zig", ".sol": "solidity",
@@ -56,7 +57,8 @@ BUCKET_TEXT = {"parse_failed": "parse failed", "skipped_oversize": "over size li
 BUCKET_SHORT = {"parse_failed": "parse failed", "skipped_oversize": "over size limit", "unmapped": "unmapped",
                 "excluded": "excluded"}
 LANG_LABEL = {"php": "PHP", "typescript": "TypeScript / JavaScript", "python": "Python", "dart": "Dart", "rust": "Rust",
-              "c_cpp": "C / C++", "kotlin": "Kotlin", "java": "Java", "swift": "Swift", "objc": "Objective-C", "go": "Go"}
+              "c_cpp": "C / C++", "kotlin": "Kotlin", "java": "Java", "swift": "Swift", "objc": "Objective-C", "go": "Go",
+              "csharp": "C#"}
 MAX_PATHS = 500      # file paths stored per bucket in the index (counts are always exact)
 SHOW_PATHS = 5       # shown per bucket by default (`cg coverage --all-files` / coverage(all_files=true) for all)
 HINTS = {
@@ -82,13 +84,18 @@ HINTS = {
             "For compiler-resolved references set CG_JAVA_SCIP=1 (or CG_KOTLIN_SCIP=1; one scip-java run serves both) "
             "or pass `--scip index.scip`. install.sh --with java installs scip-java (JDK 17, 21 or 25). "
             "docs/java.md#exact-mode",
+    "csharp": "heuristic mode (tree-sitter syntax layer, receiver-type call resolution){layer}. "
+              "For compiler-resolved references set CG_CSHARP_SCIP=1 (scip-dotnet runs dotnet restore) "
+              "or pass `--scip index.scip`. `cg setup csharp` / `install.sh --with csharp` install scip-dotnet. "
+              "docs/csharp.md#exact-mode",
     "objc": "heuristic mode (regex method / call layer over .m / .mm; no compiler index){layer}",
 }
 # tree-sitter modules of the syntax layer per language: the hint names the ones missing (none: no install hint, #75)
 LAYER_MODULES = {"rust": ("tree_sitter", "tree_sitter_rust"), "c_cpp": ("tree_sitter", "tree_sitter_c", "tree_sitter_cpp"),
                  "kotlin": ("tree_sitter", "tree_sitter_kotlin"), "java": ("tree_sitter", "tree_sitter_java"),
                  "swift": ("tree_sitter", "tree_sitter_swift"),
-                 "go": ("tree_sitter", "tree_sitter_go")}
+                 "go": ("tree_sitter", "tree_sitter_go"),
+                 "csharp": ("tree_sitter", "tree_sitter_c_sharp")}
 
 
 def hint(lang: str) -> str | None:
@@ -318,6 +325,15 @@ def _status(lang: str, st: dict | None) -> tuple[str, str | None]:
         n, k = st.get("scip_files"), st.get("files")
         part = f"; {k - n} of {k} Go files not in the index keep heuristic calls" if n is not None and k and n < k else ""
         return "exact", f"scip-go index ({sc.get('source', 'scip')}){part}"
+    if lang == "csharp" and mode == "heuristic":
+        why = (st.get("scip") or {}).get("status") if isinstance(st.get("scip"), dict) else None
+        return "heuristic", ("tree-sitter syntax layer with receiver-type call resolution; no compiler index"
+                             + (f": {why}" if why else ""))
+    if lang == "csharp" and mode == "scip":
+        sc = st.get("scip") if isinstance(st.get("scip"), dict) else {}
+        n, k = st.get("scip_files"), st.get("files")
+        part = f"; {k - n} of {k} C# files not in the index keep heuristic calls" if n is not None and k and n < k else ""
+        return "exact", f"scip-dotnet index ({sc.get('source', 'scip')}){part}"
     if lang == "typescript" and st.get("program_files") == 0 and not st.get("nodes"):
         return "not_indexed", "the TypeScript plugin ran but found no source files (tsconfig include / source dirs)"
     return "exact", None

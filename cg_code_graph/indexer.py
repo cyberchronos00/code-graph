@@ -52,11 +52,13 @@ from .plugins.swift.plugin import SwiftPlugin
 from .plugins.objc.plugin import ObjcPlugin
 from .plugins.go.plugin import GoPlugin
 from .plugins.goweb.plugin import GoWebPlugin
+from .plugins.csharp.plugin import CsharpPlugin
+from .plugins.aspnetcore.plugin import AspNetCorePlugin
 
 LANGUAGE_PLUGINS = [PhpPlugin(), TypeScriptPlugin(), PythonPlugin(), DartPlugin(), RustPlugin(), CFamilyPlugin(),
-                    KotlinPlugin(), JavaPlugin(), SwiftPlugin(), ObjcPlugin(), GoPlugin(),
+                    KotlinPlugin(), JavaPlugin(), SwiftPlugin(), ObjcPlugin(), GoPlugin(), CsharpPlugin(),
                     *SCIP_PLUGINS]
-FRAMEWORK_PLUGINS = [LaravelPlugin(), NuxtPlugin(), DjangoPlugin(), FastAPIPlugin(), FlaskPlugin(), FlutterPlugin(), NestPlugin(), NextPlugin(), ExpressPlugin(), AstroPlugin(), SvelteKitPlugin(), GoWebPlugin()]
+FRAMEWORK_PLUGINS = [LaravelPlugin(), NuxtPlugin(), DjangoPlugin(), FastAPIPlugin(), FlaskPlugin(), FlutterPlugin(), NestPlugin(), NextPlugin(), ExpressPlugin(), AstroPlugin(), SvelteKitPlugin(), GoWebPlugin(), AspNetCorePlugin()]
 
 
 def _crash_site(ex: BaseException) -> str | None:

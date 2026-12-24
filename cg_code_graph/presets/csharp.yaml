@@ -1,0 +1,5 @@
+name: csharp
+kind: language
+docs: docs/csharp.md
+# Build output and IDE state. ASP.NET Core guard names are in presets/aspnetcore.yaml.
+skip_dirs: [bin, obj, .vs]

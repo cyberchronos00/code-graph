@@ -441,9 +441,9 @@ def _main(argv=None):
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("setup", help="install the Node / PHP / Dart extractor dependencies (into the user cache; "
                                      "otherwise done on the first index). `java` prints the JDK 17+ / scip-java hint; "
-                                     "`go` installs scip-go; `ci` prints the CI / cloud-agent Linux bootstrap recipe")
+                                     "`go` installs scip-go; `csharp` installs scip-dotnet; `ci` prints the CI / cloud-agent Linux bootstrap recipe")
     p.add_argument("languages", nargs="*", metavar="LANG",
-                   help="typescript, php, dart, java, go, ci (default: typescript, php, dart whose toolchain is installed). "
+                   help="typescript, php, dart, java, go, csharp, ci (default: typescript, php, dart whose toolchain is installed). "
                         "`ci` may be followed by languages to limit the recipe")
     p.add_argument("--quiet", action="store_true")
     p.add_argument("--prune", action="store_true",
@@ -1105,9 +1105,9 @@ def _main(argv=None):
         langs = list(a.languages or [])
         if langs and langs[0] == "ci":
             return setup_ci(langs[1:] or None, quiet=a.quiet)
-        bad = [x for x in langs if x not in ("typescript", "php", "dart", "java", "go", "ci")]
+        bad = [x for x in langs if x not in ("typescript", "php", "dart", "java", "go", "csharp", "ci")]
         if bad:
-            print(f"cg setup: unknown language {bad[0]!r} (typescript, php, dart, java, go, ci)", file=sys.stderr)
+            print(f"cg setup: unknown language {bad[0]!r} (typescript, php, dart, java, go, csharp, ci)", file=sys.stderr)
             return 2
         if "ci" in langs:
             print("cg setup: put `ci` first (`cg setup ci` or `cg setup ci swift php`)", file=sys.stderr)
