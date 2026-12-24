@@ -299,7 +299,7 @@ def setup_kotlin(quiet: bool = False, label: str = "kotlin") -> int:
         if home:
             os.environ["JAVA_HOME"] = str(home)
             os.environ["PATH"] = str(home / "bin") + os.pathsep + os.environ.get("PATH", "")
-            print(f"{label}: JDK installed ({home})")
+            print(f"{label}: JDK installed ({home}). scip-java needs JDK 17+ (17, 21 or 25).")
         else:
             print(f"{label}: could not install a user-directory JDK. Install JDK 17+ (https://adoptium.net) "
                   "into ~/tools or set JAVA_HOME. Heuristic indexing does not need a JDK.", file=sys.stderr)

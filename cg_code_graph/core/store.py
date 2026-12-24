@@ -49,8 +49,9 @@ SCHEMA = SCHEMA_TABLES + SCHEMA_INDEXES
 def _attrs_json(attrs) -> str | None:
     if not attrs:
         return None
-    # Compact + sorted keys: cheaper writes and a stable encoding across runs / worker counts.
-    return json.dumps(attrs, default=str, sort_keys=True, separators=(",", ":"))
+    # Compact encoding: cheaper writes. Key order is kept, because some attrs (e.g. a table's
+    # `connections`) are stored most-used first.
+    return json.dumps(attrs, default=str, separators=(",", ":"))
 
 
 class GraphStore:
@@ -77,12 +78,10 @@ class GraphStore:
         return s
 
     def write(self, nodes: Iterable[Node], edges: Iterable[Edge]) -> None:
-        node_list = sorted(nodes, key=lambda n: n.id)
-        edge_list = sorted(edges, key=lambda e: (e.src, e.dst, e.kind, e.file or "", e.line or 0, e.gate or ""))
         node_rows = [(n.id, n.kind, n.name, n.fqn, n.file, n.line, n.end_line, n.module, n.doc, n.lang,
-                      n.entry_kind, _attrs_json(n.attrs)) for n in node_list]
+                      n.entry_kind, _attrs_json(n.attrs)) for n in nodes]
         edge_rows = [(e.src, e.dst, e.kind, e.file, e.line, e.confidence, CONFIDENCE_RANK[e.confidence],
-                      _attrs_json(e.attrs), e.gate) for e in edge_list]
+                      _attrs_json(e.attrs), e.gate) for e in edges]
         with self.db:
             self.db.executemany(
                 "INSERT INTO nodes VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", node_rows)
