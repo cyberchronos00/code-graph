@@ -98,7 +98,8 @@ def stable(txt: str) -> str:
     txt = re.sub(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC", "<indexed_at>", txt)
     txt = re.sub(r"index_seconds=[\d.]+", "index_seconds=<s>", txt)
     txt = re.sub(r"merge-base=[0-9a-f]{7,40}", "merge-base=<sha>", txt)
-    return re.sub(r"\bin [\d.]+s\b", "in <s>s", txt)
+    txt = re.sub(r"\bin [\d.]+s\b", "in <s>s", txt)
+    return re.sub(r"\bsha=(\S+)", lambda m: "sha=" + re.sub(r":[0-9a-f]{7,40}\b", ":<sha>", m.group(1)), txt)
 
 
 def write_samples(outs: dict, name="sample_outputs.md") -> Path:

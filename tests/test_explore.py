@@ -149,6 +149,9 @@ def test_mcp_explore_stale_note(db, monkeypatch):
         M.STATE["root"] = str(ROOT / "examples" / "bookstore-django")
         monkeypatch.delenv("CG_NO_STALE_CHECK", raising=False)
         monkeypatch.setattr(hooks, "staleness", lambda *a, **k: True)
+        # the native freshness check (#304) decides first; report the tree as stale there too
+        from cg_code_graph import freshness
+        monkeypatch.setattr(freshness, "inspect", lambda *a, **k: {"status": "stale"})
         M._STALE["key"] = None
         assert "files changed since this graph was built" in M.explore("how does placing an order work")
         assert M.explore.structured("how does placing an order work")["stale"] is True

@@ -298,11 +298,11 @@ sites: 2  catch-all: 1
 
 structured `completeness`: `{"complete": true, "languages": {"bookstore-api/php": {"complete": true, "discovered": 32, "indexed": 32, "mode": "exact"}, "bookstore-web/typescript": {"complete": true, "discovered": 13, "excluded": 1, "indexed": 12, "mode": "exact"}}}`
 
-## `onboard {'budget': 1200}`  (2569 chars)
+## `onboard {'budget': 1200}`  (2555 chars)
 
 ```
 # onboard
-stack: env,javascript,php,sql,ts  frameworks: -  files=44  symbols=255  sha=bookstore-api:4dc5ccc6858d,bookstore-web:4dc5ccc6858d  freshness=unknown
+stack: env,javascript,php,sql,ts  frameworks: -  files=44  symbols=255  sha=bookstore-api:<sha>,bookstore-web:<sha>  freshness=unknown
 ## modules
 bookstore-api/  data  files=32  symbols=170
 bookstore-web/  ui  files=12  symbols=33

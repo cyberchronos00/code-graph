@@ -220,7 +220,7 @@ def test_graph_unknown(tmp_path):
     db = tmp_path / "g.db"
     index_project(repo, db, "r")
     st = GraphStore(db)
-    st.db.execute("DELETE FROM meta WHERE key='commit'")
+    st.db.execute("DELETE FROM meta WHERE key IN ('commit', 'git_head')")
     st.db.commit()
     for stamp in (tmp_path / ".cg-head", Path(str(db) + ".cg-head")):
         if stamp.exists():
