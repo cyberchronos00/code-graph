@@ -36,6 +36,9 @@ class Timings:
         stages["total"] = round(time.perf_counter() - self.t0, 4)
         plugins = {name: {k: round(v, 4) for k, v in row.items()}
                    for name, row in sorted(self.plugins.items())}
+        # Aliases used by issue #123 wording; existing keys stay for compatibility.
+        stages["extract"] = stages.get("parse_extract", 0.0)
+        stages["edge_insert"] = stages.get("db_write", 0.0)
         out = {**stages, "plugins": plugins}
         if jobs is not None:
             out["jobs"] = jobs
@@ -49,6 +52,9 @@ def render_timings(timings: dict | None) -> str:
     lines = ["timings:"]
     for key in STAGES:
         if key in timings:
+            lines.append(f"  {key:14} {timings[key]:.4f} s")
+    for key in ("extract", "edge_insert"):
+        if key in timings and key not in STAGES:
             lines.append(f"  {key:14} {timings[key]:.4f} s")
     if timings.get("jobs") is not None:
         lines.append(f"  {'jobs':14} {timings['jobs']}")

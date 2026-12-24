@@ -169,7 +169,21 @@ def rules(project, preset: str = "common", *keys: str, base: Iterable[str] | Non
     return PathRules(names, s["exclude"], paths, generated=gen, include=s["include"], keep=s["keep"])
 
 
+_REL_DIR_CACHE: dict[tuple[str, str], str] = {}
+
+
 def rel_dir(root: str, dp: str) -> str:
     import os
+    key = (root, dp)
+    hit = _REL_DIR_CACHE.get(key)
+    if hit is not None:
+        return hit
     r = os.path.relpath(dp, root)
-    return "" if r == "." else r.replace(os.sep, "/")
+    out = "" if r == "." else r.replace(os.sep, "/")
+    if len(_REL_DIR_CACHE) < 65536:
+        _REL_DIR_CACHE[key] = out
+    return out
+
+
+def clear_path_cache() -> None:
+    _REL_DIR_CACHE.clear()

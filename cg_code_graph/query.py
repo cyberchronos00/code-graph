@@ -1911,7 +1911,7 @@ def prop_fields(st: GraphStore, spec: str) -> list[str]:
     cls, _, prop = spec.replace("::$", "::").replace("::", ".").rpartition(".")
     php = f"{cls}::${prop.lstrip('$')}"
     return [r["id"] for r in st.q("""SELECT id FROM nodes WHERE kind IN ('field', 'property')
-                                     AND (attrs LIKE '%"property": "stored"%' OR attrs LIKE '%"property": "state"%')
+                                     AND (attrs LIKE '%"property": "stored"%' OR attrs LIKE '%"property":"stored"%' OR attrs LIKE '%"property": "state"%' OR attrs LIKE '%"property":"state"%')
                                      AND (fqn=? OR fqn LIKE ? OR fqn=? OR fqn LIKE ?) ORDER BY id""",
                                   (spec, f"%.{spec}", php, f"%\\{php}"))]
 
@@ -1954,8 +1954,8 @@ def prop_access(st: GraphStore, spec: str, kind: str) -> list[dict]:
     q = ",".join("?" * len(fids))
     rows = st.q(f"""SELECT e.src, e.kind, e.dst, e.file, e.line, e.confidence, e.attrs, n.module, n.fqn
                     FROM edges e JOIN nodes n ON n.id = e.src
-                    WHERE (e.kind=? OR (e.kind='TEST_USES' AND e.attrs LIKE ?)) AND e.dst IN ({q})
-                    ORDER BY e.kind='TEST_USES', n.module, n.fqn, e.line""", (kind, f'%"orig": "{kind}"%', *fids))
+                    WHERE (e.kind=? OR (e.kind='TEST_USES' AND (e.attrs LIKE ? OR e.attrs LIKE ?))) AND e.dst IN ({q})
+                    ORDER BY e.kind='TEST_USES', n.module, n.fqn, e.line""", (kind, f'%"orig": "{kind}"%', f'%"orig":"{kind}"%', *fids))
     ents = entry_info(st, list({r["src"] for r in rows}))
     out = []
     for r in rows:
@@ -2029,7 +2029,7 @@ def const_access(st: GraphStore, ids: list[str]) -> list[dict]:
     rows = st.q(f"""SELECT e.src, e.kind, e.dst, e.file, e.line, e.confidence, e.attrs, n.module, n.fqn, n.kind AS src_kind
                     FROM edges e JOIN nodes n ON n.id = e.src
                     WHERE e.dst IN ({q}) AND (e.kind IN ('READS_CONST', 'USES_VALUE')
-                          OR (e.kind = 'TEST_USES' AND (e.attrs LIKE '%"orig": "READS_CONST"%' OR e.attrs LIKE '%"orig": "USES_VALUE"%')))
+                          OR (e.kind = 'TEST_USES' AND (e.attrs LIKE '%"orig": "READS_CONST"%' OR e.attrs LIKE '%"orig":"READS_CONST"%' OR e.attrs LIKE '%"orig": "USES_VALUE"%' OR e.attrs LIKE '%"orig":"USES_VALUE"%')))
                     ORDER BY e.kind IN ('TEST_USES'), n.module, n.fqn, e.line, e.kind <> 'READS_CONST'""", tuple(ids))
     ents = entry_info(st, list({r["src"] for r in rows}))
     out, seen = [], set()

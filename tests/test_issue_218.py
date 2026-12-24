@@ -97,7 +97,7 @@ def test_one_visible_declaring_type_binds_by_name(edges):
     # BadgeCache is private and BadgeStore.syncBadges fileprivate, both in another file: only BadgeCounter is visible
     got = [(d, a) for d, a in edges.get("function:syncAll", []) if d.endswith(".syncBadges")]
     assert [d for d, _ in got] == ["method:BadgeCounter.syncBadges"]
-    assert '"binding": "name"' in got[0][1]
+    assert '"binding":"name"' in got[0][1] or '"binding": "name"' in got[0][1]
 
 
 def test_same_file_still_sees_private_members(edges):

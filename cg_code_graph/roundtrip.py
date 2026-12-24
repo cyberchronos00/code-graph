@@ -333,13 +333,13 @@ def roundtrip_all(st: GraphStore, include_tests: bool = False) -> dict:
     globs, lsrc = lossy_names(st, root)
     src = _Src(root)
     stored = {r["id"]: r["fqn"] or r["name"] or r["id"] for r in st.q(
-        """SELECT id, fqn, name FROM nodes WHERE kind IN ('field', 'property') AND attrs LIKE '%"property": "stored"%'""")}
+        """SELECT id, fqn, name FROM nodes WHERE kind IN ('field', 'property') AND (attrs LIKE '%"property": "stored"%' OR attrs LIKE '%"property":"stored"%')""")}
 
     def rows(kind):
         by: dict = {}
         for r in st.q("""SELECT e.src, e.dst, e.kind, e.file, e.line, n.fqn FROM edges e JOIN nodes n ON n.id = e.src
-                         WHERE e.kind = ? OR (e.kind = 'TEST_USES' AND e.attrs LIKE ?) ORDER BY e.dst, e.file, e.line""",
-                      (kind, f'%"orig": "{kind}"%')):
+                         WHERE e.kind = ? OR (e.kind = 'TEST_USES' AND (e.attrs LIKE ? OR e.attrs LIKE ?)) ORDER BY e.dst, e.file, e.line""",
+                      (kind, f'%"orig": "{kind}"%', f'%"orig":"{kind}"%')):
             if r["dst"] in stored and r["file"] and (include_tests or r["kind"] != "TEST_USES"):
                 d = dict(r)
                 d["test"] = r["kind"] == "TEST_USES"

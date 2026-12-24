@@ -96,7 +96,7 @@ def test_copy_guesses_are_heuristic_in_db_and_viz():
     from cg_code_graph.core.store import GraphStore
     from cg_code_graph.viz import graph as G
     rows = sqlite3.connect(db()).execute(
-        "select line, confidence, attrs from edges where kind='WRITES_PROP' and attrs like '%\"via\": \"copy\"%'").fetchall()
+        "select line, confidence, attrs from edges where kind='WRITES_PROP' and (attrs like '%\"via\": \"copy\"%' or attrs like '%\"via\":\"copy\"%')").fetchall()
     conf = {ln: c for ln, c, a in rows}
     assert conf == {39: "resolved", 40: "heuristic"}
     assert all(("binding" in json.loads(a)) == (c == "heuristic") for _, c, a in rows)

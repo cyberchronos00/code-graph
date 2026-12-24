@@ -705,7 +705,8 @@ class TypeScriptPlugin(LanguagePlugin):
                    "config_base_urls": {k: f"{v['value']} ({v['from']})" for k, v in sorted(base_hits.items())},
                    "config_base_urls_unresolved": sorted(base_unresolved), "http_url_unknown": n_url_unknown})
         st.update({"extract_seconds": round(t_extract, 2), "http_edges": n_http, "http_endpoints": len(ctx.http_nodes),
-                   "api_origins": self.api_origins})
+                   "api_origins": self.api_origins,
+                   "timings": {"parse_extract": round(t_extract, 4), "resolve": 0.0}})
         if ctx.synthesized_js:
             # no tsconfig / jsconfig: the file set comes from these directories (#136)
             st["program"] = {"synthesized": True, "reason": "no tsconfig.json / jsconfig.json", "src_dirs": ctx.synthesized_js}
