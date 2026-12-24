@@ -41,23 +41,36 @@ name only, so a generic `Keys` does not meet an unrelated type.
 
 ## Structure (`--structure`)
 
-Off by default. With it, symbols still missing after the name rules are paired by what they use
-(`cg_code_graph/parity_structure.py`).
+Off by default. `--name-only` forces the same name-based report even if `--structure` is also
+passed. With `--structure`, symbols still missing after the name rules are paired by what they
+use (`cg_code_graph/parity_structure.py`). Name matches stay in `matched` with their original
+confidence; inferred rows are listed separately (`== INFERRED`, JSON `inferred`) and never
+overwrite a name match.
 
 | feature | from |
 |---|---|
-| `l10n:<key>` | `Localizations`, `L10n`, `R.string`, `CommonStrings` (case and `_` folded) |
+| `l10n:<key>` | `USES_I18N` / `i18n:<key>` nodes, plus `Localizations`, `L10n`, `R.string`, `CommonStrings` (case and `_` / `.` folded) |
 | `str:<text>` | string literals of 5–80 characters |
+| `scheme:<s>` | deep-link URL schemes other than `http` / `https` |
+| `event:<name>` | analytics calls (`track`, `logEvent`, `capture`) |
+| `chan:<name>` | notification / channel name literals |
 | `res:<name>` | image and raw resources: `Image("ic_lock")`, `UIImage(named:)`, `Asset.Images.x`, `Image(.x)`, `R.drawable.x`, `Res.drawable.x` (case and `_` folded) |
-| `http:<path>` | HTTP paths, parameters folded |
+| `http:<method> <path>` | `HTTP_CALLS` / `http:` nodes, origin stripped, parameters folded |
+| `route:<method> <path>` | `route:` nodes and `MATCHES_ROUTE` |
+| `endpoint:<id>` | other `endpoint:` protocol nodes |
+| `table:<name>` | `READS_TABLE` / `WRITES_TABLE` |
+| `config:<key>` | `READS_CONFIG` / `WRITES_CONFIG` / `READS_SETTING` |
+| `nav:<screen>` / `render:<ui>` | `NAVIGATES_TO` / `RENDERS`, UI suffixes folded |
 | `sym:<target>` | calls already paired, renamed to the target's name |
 | `call:<name>` | member names it calls (two words or more) |
 | `w:<stem>` | stemmed words of its own name |
 
-Two symbols pair when they share a use and either two uses or two name words, the cosine of
-their features is at least 0.3, each is the other's best candidate, and the runner-up is below
-0.8 of the best. Category and UI-ness must agree. A `Coordinator` does not meet a `State`;
-`Processor` meets `ViewModel`. Compose previews are left out.
+Two symbols pair when they share a use and either two uses, two name words, or one specific
+high-signal use (a unique HTTP / route / table / config target, or a localization / resource
+key unique to that pair). The cosine of their features is at least 0.3, each is the other's
+best candidate, and the runner-up is below 0.8 of the best. Category and UI-ness must agree.
+A `Coordinator` does not meet a `State`; `Processor` meets `ViewModel`. Compose previews are
+left out. A symbol with no such overlap stays missing.
 
 A use found in more than three files on either side is generic (`l10n:cancel`, `l10n:yes`). A
 pair whose shared uses are all generic needs two shared name words as well.
@@ -112,9 +125,17 @@ overrides and files with syntax errors are left out (`target_only_hidden`). It w
 without `--structure`, and without the flag the output is unchanged.
 
 A word rewrite seen at least twice, and in two thirds of the pairs with that tail (
-`Coordinator` → `Navigator`), is applied to the rest (`learned`). `--no-learn` turns that
-off. Inferred matches are an `== INFERRED` section (`summary.inferred`), never name matches.
-`--write-map FILE` writes a `--map` to review; fed back, those rows become `explicit`.
+`Coordinator` → `Navigation`), is learned from high-confidence name and inferred pairs and
+applied to the rest (`learned`, with a score). `--no-learn` turns that off. Inferred matches
+are an `== INFERRED` section (`summary.inferred`, JSON `inferred`), never name matches; each
+row carries `evidence` and `score`. `--write-map FILE` (alias `--save-map`) writes a `--map`
+to review; fed back, those rows become `explicit`.
+
+The hermetic fixtures in `tests/test_parity_structure.py` and `tests/test_parity_graph.py`
+cover a shared HTTP endpoint, a shared localization key, a learned rewrite, a truly missing
+symbol, evidence in text and JSON, and name-only output. Bitwarden and Element X trees were
+not re-indexed for this change, so the false-missing rates in the tables stay the earlier
+hand-checked samples.
 
 ## Buckets
 

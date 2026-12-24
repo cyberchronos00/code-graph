@@ -394,6 +394,8 @@ def _parity(source_db: str, target_db: str, mapping: dict | None, fuzzy: bool, s
                       "platform_only": len(out["platform_only"])}
     if structure:
         out["summary"]["inferred"] = sum(1 for r in out["matched"] if r["confidence"] in INFERRED)
+        out["name_matched"] = [r for r in out["matched"] if r.get("confidence") not in INFERRED]
+        out["inferred"] = [r for r in out["matched"] if r.get("confidence") in INFERRED]
     if both_sides:
         _target_only(T, out, t_nested)
         out["summary"]["target_only"] = len(out["target_only"])

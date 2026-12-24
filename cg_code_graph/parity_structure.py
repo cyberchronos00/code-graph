@@ -4,12 +4,22 @@ rename rules from the pairs found. See docs/parity.md, "Matching by structure".
 Each still-missing source symbol and each unmatched target symbol gets a feature set from its declaration span and
 its outgoing edges:
 
-  l10n:<key>   localization keys (`Localizations.creatingAccount`, `L10n.actionCancel`, `R.string.creating_account`,
-               `BitwardenString.x`, `CommonStrings.x`), case and `_` folded so the two platforms' keys meet
+  l10n:<key>   localization / resource keys from `USES_I18N` (`i18n:<key>` nodes) and from source lookups
+               (`Localizations.x`, `L10n.x`, `R.string.x`, `String(localized:)`, …), case and `_` / `.` folded
   str:<text>   string literals of 5 to 80 characters (URL paths, analytics events, keys), leading `/` dropped
-  http:<path>  HTTP endpoints the code calls (HTTP_CALLS), path parameters folded to `{}`
-  sym:<target> symbols it calls / instantiates / navigates to that are already paired (the source side is
-               rewritten to the target's name, so a call to a paired API on both sides is a shared feature)
+  scheme:<s>   deep-link URL schemes (`ridge://…`)
+  event:<name> analytics event names (`track("…")`, `logEvent("…")`)
+  chan:<name>  notification / channel names
+  http:<m> <p> HTTP endpoints the code calls (`HTTP_CALLS` / `http:` nodes), method + path, origin stripped,
+               path parameters folded
+  route:<m> <p> routes the code handles or matches (`route:` nodes, `MATCHES_ROUTE`)
+  endpoint:<id> other protocol endpoints (`endpoint:` nodes)
+  table:<name> tables the code reads or writes (`READS_TABLE` / `WRITES_TABLE`)
+  config:<key> config / setting keys (`READS_CONFIG` / `WRITES_CONFIG` / `READS_SETTING`)
+  nav:<screen> screens / pages it navigates to (`NAVIGATES_TO`), UI suffixes folded
+  render:<ui>  screens / components it renders (`RENDERS`)
+  sym:<target> symbols it calls / instantiates / navigates to / renders that are already paired (the source side
+               is rewritten to the target's name, so a call to a paired API on both sides is a shared feature)
   call:<name>  the names of the members it calls (two words or more)
   res:<name>   image and raw resources it uses (`Image("ic_lock")`, `UIImage(named:)`, `Asset.Images.icLock`,
                `Image(.icLock)`, `R.drawable.ic_lock`, `Res.drawable.x`), case and `_` folded; colors are design
@@ -33,12 +43,13 @@ of nested local sub-state is flattened so inner fields contribute. A UI-state pa
 are not generic (`id`, `title`, `name`, …). Once one member of a screen's State / Action / Effect (or Event) trio is
 paired, the remaining sibling roles in that family pair when each side has exactly one unmatched type of that role.
 
-A pair is accepted when it shares a use (any feature but w:) and either two uses or two name words, its IDF-weighted
-cosine is at least MIN_SCORE, both symbols are each other's best candidate, the runner-up scores below MARGIN times
-the best, and category, UI-ness and architecture role agree (`compatible`). Learned rules come from the
-non-exact type pairs: a word tail (`Coordinator` -> `Navigation`) or head (`BW` -> `Bitwarden`) rewrite seen at least
-MIN_SUPPORT times, two thirds of the time for that source tail, is applied to the remaining missing types and
-top-level symbols. Every match carries its evidence; name matches are left as they are."""
+A pair is accepted when it shares a use (any feature but w:) and either two uses, two name words, or one specific
+high-signal use (HTTP / route / table / config, or a unique localization / resource key), its IDF-weighted cosine is
+at least MIN_SCORE, both symbols are each other's best candidate, the runner-up scores below MARGIN times the best,
+and category, UI-ness and architecture role agree (`compatible`). Learned rules come from the high-confidence type
+pairs (name matches and inferred pairs): a word tail (`Coordinator` -> `Navigation`) or head (`BW` -> `Bitwarden`)
+rewrite seen at least MIN_SUPPORT times, two thirds of the time for that source tail, is applied to the remaining
+missing types and top-level symbols. Every match carries its evidence; name matches are left as they are."""
 from __future__ import annotations
 
 import json
@@ -64,8 +75,13 @@ FIELD_TYPE = re.compile(r"\b(?:var|let|val)\s+`?(\w+)`?\s*:\s*([A-Z][\w.]*)")
 FIELD_INIT = re.compile(r"\b(?:var|let)\s+`?(\w+)`?\s*=\s*([A-Z][\w.]*)\s*\(")
 PROP_KINDS = {"computed", "observed", "lazy", "custom", "delegated", "abstract"}
 PREVIEW = re.compile(r"Preview")           # Compose @Preview functions / PreviewParameterProviders, SwiftUI previews                  # features shared by more symbols than this do not propose candidates
-L10N = re.compile(r"\b(?:Localizations|L10n|R\.string|BitwardenString|CommonStrings|[A-Z]\w*Strings)\.([A-Za-z_]\w*)")
+L10N = re.compile(r"\b(?:Localizations|L10n|R\.string|R\.plurals|BitwardenString|CommonStrings|[A-Z]\w*Strings)\.([A-Za-z_]\w*)")
 STR = re.compile(r'"((?:[^"\\\n]|\\.){5,80})"')
+SCHEME = re.compile(r"\b([a-z][a-z0-9+.-]{1,32})://", re.I)
+EVENT = re.compile(r"""\b(?:track|logEvent|log_event|capture|analyticsTrack)\s*\(\s*["']([^"']{2,80})["']""", re.I)
+CHANNEL = re.compile(r"""\b(?:channel(?:Id|Name)?|notificationChannel)\s*[:=]\s*["']([^"']{2,80})["']""", re.I)
+HIGH_SIGNAL = ("http:", "route:", "endpoint:", "table:", "config:")
+UI_TAIL = ("viewcontroller", "controller", "fragment", "activity", "screen", "sheet", "page", "view", "vc")
 RES = re.compile(r"""\b(?:UI|NS)?Image\(\s*(?:named:\s*)?"([^"\n]+)"|\bAsset\.(?:Images|Assets)\.(\w+)|"""
                  r"""\bImage\(\s*\.(\w+)\s*\)|\b(?:R|Res)\.(?:drawable|mipmap|raw)\.(\w+)""")
 WIRE = re.compile(r'@(?:SerialName|SerializedName|JsonProperty|Json\(\s*name\s*=)\s*\(?\s*(?:value\s*=\s*)?"([^"\n]+)"')
@@ -75,7 +91,10 @@ DISPATCH = {"receive", "perform", "handle", "handleaction", "onaction", "reduce"
 MIN_MEMBER_SCORE = 0.35
 MIN_NAME_SCORE = 0.45
 MIN_BOTH_SCORE = 0.25
-EDGE_KINDS = ("CALLS", "INSTANTIATES", "NAVIGATES_TO", "HTTP_CALLS", "USES_VALUE", "REFERENCES_FN", "USES_TYPE")
+EDGE_KINDS = ("CALLS", "INSTANTIATES", "NAVIGATES_TO", "RENDERS", "HTTP_CALLS", "MATCHES_ROUTE", "USES_VALUE",
+              "REFERENCES_FN", "USES_TYPE", "USES_I18N", "READS_TABLE", "WRITES_TABLE", "READS_CONFIG",
+              "WRITES_CONFIG", "READS_SETTING", "WRITES_SETTING", "USES_COMPOSABLE")
+FACT_KINDS = ("http", "route", "endpoint", "table", "config", "i18n", "page", "setting")
 
 
 UI_WORDS = {"view", "screen", "sheet", "page", "fragment", "activity", "controller", "vc", "content", "dialog", "card",
@@ -137,6 +156,43 @@ def name_words(fq: str) -> set:
 
 def _fold(s: str) -> str:
     return re.sub(r"[_\W]", "", s).lower()
+
+
+def _norm_path(path: str) -> str:
+    """HTTP / route path: origin stripped, `{id}` / `:id` / `<id>` folded to `{}`."""
+    p = (path or "/").strip()
+    if "://" in p:
+        from urllib.parse import urlparse
+        p = urlparse(p).path or "/"
+    p = p.split("?")[0]
+    p = re.sub(r"\{[^}]*\}|(?<=/):\w+|<\w+>", "{}", p)
+    if not p.startswith("/"):
+        p = "/" + p
+    return (p.rstrip("/") or "/").lower()
+
+
+def _http_key(name: str, attrs: dict | None = None) -> str:
+    """`GET /v1/ridges` from a node name (`GET https://host/v1/ridges`) and optional method / path attrs."""
+    a = attrs or {}
+    method = (a.get("method") or "").upper()
+    path = a.get("path") or ""
+    raw = name or ""
+    if not method or not path:
+        parts = raw.split(" ", 1)
+        if len(parts) == 2 and parts[0].isalpha() and len(parts[0]) <= 8:
+            method = method or parts[0].upper()
+            path = path or parts[1]
+        else:
+            path = path or raw
+    return f"{method or 'GET'} {_norm_path(path)}"
+
+
+def _ui_stem(name: str) -> str:
+    s = _fold(name or "")
+    for suf in UI_TAIL:
+        if s.endswith(suf) and len(s) > len(suf) + 1:
+            return s[: -len(suf)]
+    return s
 
 
 def _words(name: str) -> list[str]:
@@ -208,11 +264,19 @@ class Side:
             self.span[r["id"]] = (r["file"], r["line"], r["end_line"] or r["line"])
         self.out = defaultdict(list)
         self.out_at = defaultdict(list)        # src -> [(line, dst, kind)]
+        self.inc = defaultdict(list)           # dst -> [(src, kind)] for navigation / render overlap
         q = f"SELECT src, dst, kind, line FROM edges WHERE kind IN ({','.join('?' * len(EDGE_KINDS))})"
         for r in c.execute(q, EDGE_KINDS):
             self.out[r["src"]].append((r["dst"], r["kind"]))
             self.out_at[r["src"]].append((r["line"] or 0, r["dst"], r["kind"]))
+            if r["kind"] in ("NAVIGATES_TO", "RENDERS"):
+                self.inc[r["dst"]].append((r["src"], r["kind"]))
         self.http = {r["id"]: (r["name"] or r["id"]) for r in c.execute("SELECT id, name FROM nodes WHERE kind='http'")}
+        self.fact = {}                         # resource / route / page nodes, including those with no file span
+        fq = f"SELECT id, kind, name, fqn, attrs FROM nodes WHERE kind IN ({','.join('?' * len(FACT_KINDS))})"
+        for r in c.execute(fq, FACT_KINDS):
+            self.fact[r["id"]] = {"kind": r["kind"], "name": r["name"] or r["id"], "fqn": r["fqn"],
+                                  "attrs": json.loads(r["attrs"] or "{}")}
         self.decl = defaultdict(list)          # owner fqn -> [(name, kind, file, line)] of stored fields / enum cases
         for r in c.execute("SELECT kind, fqn, file, line, attrs FROM nodes WHERE kind IN ('field', 'enum_case') "
                            "AND fqn IS NOT NULL AND file IS NOT NULL"):
@@ -355,17 +419,83 @@ class Side:
             for m in STR.findall(src):
                 s = m.strip().lstrip("/")
                 if len(s) >= 5 and re.search(r"[A-Za-z]{3}", s) and not re.search(r"\\\(|\$\{|%[@sd]", s):
-                    f.add("str:" + re.sub(r"\s+", " ", s.lower()))
+                    low = re.sub(r"\s+", " ", s.lower())
+                    if "://" in low:
+                        continue          # the HTTP node already records method + path
+                    f.add("str:" + low)
+            for m in SCHEME.findall(src):
+                if m.lower() not in ("http", "https", "ws", "wss", "file"):
+                    f.add("scheme:" + m.lower())
+            for m in EVENT.findall(src):
+                f.add("event:" + _fold(m))
+            for m in CHANNEL.findall(src):
+                f.add("chan:" + _fold(m))
+            seen = set()
             for la, lb, nid in self.by_file.get(file, ()):
                 if a <= la <= b:
-                    for dst, kind in self.out.get(nid, ()):
-                        self._edge(f, dst, kind, rename)
+                    seen.add(nid)
+                    for dst, ek in self.out.get(nid, ()):
+                        self._edge(f, dst, ek, rename)
+                    for src, ek in self.inc.get(nid, ()):
+                        self._incoming(f, src, ek, rename)
+            # page nodes for this view sit outside the type span; still collect who navigates here
+            for pid, fact in self.fact.items():
+                if fact["kind"] != "page":
+                    continue
+                view = (fact["attrs"] or {}).get("view") or fact["name"]
+                if _short(str(view)).split(":")[-1] == _short(sym.get("fqn") or sym.get("name") or ""):
+                    for src, ek in self.inc.get(pid, ()):
+                        self._incoming(f, src, ek, rename)
         return f
 
+    def _incoming(self, f: set, src: str, kind: str, rename) -> None:
+        dq = self.fqn_of.get(src)
+        owner = dq.rsplit(".", 1)[0] if dq and "." in dq else dq
+        t = rename(owner) or rename(dq)
+        label = _ui_stem(_short(t or owner or ""))
+        if not label:
+            return
+        f.add(("navfrom:" if kind == "NAVIGATES_TO" else "renderfrom:") + label)
+
     def _edge(self, f: set, dst: str, kind: str, rename) -> None:
-        if kind == "HTTP_CALLS" or dst in self.http:
-            p = re.sub(r"\{[^}]*\}|(?<=/):\w+", "{}", self.http.get(dst, dst).split(" ")[-1])
-            f.add("http:" + p.lstrip("/").lower())
+        fact = self.fact.get(dst) or {}
+        fkind = fact.get("kind")
+        if kind == "USES_I18N" or fkind == "i18n" or (dst or "").startswith("i18n:"):
+            key = fact.get("name") or (dst.split(":", 1)[-1] if dst else "")
+            if key:
+                f.add("l10n:" + _fold(key))
+            return
+        if kind == "HTTP_CALLS" or fkind == "http" or dst in self.http:
+            f.add("http:" + _http_key(fact.get("name") or self.http.get(dst, dst), fact.get("attrs")))
+            return
+        if kind == "MATCHES_ROUTE" or fkind == "route":
+            a = fact.get("attrs") or {}
+            f.add("route:" + _http_key(fact.get("name") or dst, a))
+            return
+        if fkind == "endpoint" or (dst or "").startswith("endpoint:"):
+            f.add("endpoint:" + _fold(fact.get("name") or dst.split(":", 1)[-1]))
+            return
+        if kind in ("READS_TABLE", "WRITES_TABLE") or fkind == "table":
+            f.add("table:" + _fold(fact.get("name") or dst.split(":")[-1]))
+            return
+        if kind in ("READS_CONFIG", "WRITES_CONFIG", "READS_SETTING", "WRITES_SETTING") or fkind in ("config", "setting"):
+            f.add("config:" + _fold(fact.get("name") or dst.split(":", 1)[-1]))
+            return
+        if kind == "NAVIGATES_TO" or fkind == "page":
+            a = fact.get("attrs") or {}
+            view = a.get("view") or a.get("route") or fact.get("name") or self.fqn_of.get(dst) or dst
+            view = str(view).split(":")[-1]
+            t = rename(view) or rename(self.fqn_of.get(dst))
+            f.add("nav:" + _ui_stem(_short(t or view)))
+            if t:
+                f.add("sym:" + t)
+            return
+        if kind in ("RENDERS", "USES_COMPOSABLE"):
+            dq = self.fqn_of.get(dst) or fact.get("name") or dst
+            t = rename(dq)
+            f.add("render:" + _ui_stem(_short(t or dq)))
+            if t:
+                f.add("sym:" + t)
             return
         dq = self.fqn_of.get(dst)
         t = rename(dq)
@@ -429,10 +559,13 @@ def _short(fq: str) -> str:
 
 
 def _learn(matched: list, cat_of: dict) -> list:
-    """Word tail / head rewrites from the non-exact type and top-level pairs."""
+    """Word tail / head rewrites from high-confidence type and top-level pairs (name matches and inferred)."""
     seen, total = Counter(), Counter()
     for r in matched:
-        if r.get("confidence") in ("exact", "moved", None) or cat_of.get(r["symbol"]) not in ("type", "func", "const"):
+        conf = r.get("confidence")
+        if conf in ("moved", None) or cat_of.get(r["symbol"]) not in ("type", "func", "const"):
+            continue
+        if conf in ("structure", "fields") and (r.get("score") or 0) < 0.45:
             continue
         if r["symbol"].count(".") != r["target"].count(".") and "." in r["symbol"]:
             continue
@@ -485,7 +618,8 @@ def _apply_rules(rules, out, sym_of, cat_of, t_syms, t_cat, used):
         if hit:
             used.add(hit[0])
             r = hit[1]
-            out["matched"].append(dict(row, target=hit[0], confidence="learned",
+            sc = round(min(0.95, 0.55 + 0.1 * r["support"]), 2)
+            out["matched"].append(dict(row, target=hit[0], confidence="learned", score=sc,
                                        evidence=[f"rule {r['at']} {r['from']!r} -> {r['to']!r} (seen {r['support']}x)"]))
         else:
             keep.append(row)
@@ -684,12 +818,21 @@ def _structure(S, T, out, sym_of, cat_of, t_syms, t_cat, used):
     def score(a, b):
         sh = a & b
         nw = sum(1 for f in sh if not f.startswith("w:"))
-        # what they use must carry the match: two shared uses, or one use and two shared name words
-        if nw < 1 or (nw < MIN_SHARED and len(sh) - nw < 2):
+        words = len(sh) - nw
+        high = any(f in specific and f.startswith(HIGH_SIGNAL) for f in sh)
+        unique_key = any(f in specific and f.startswith(("l10n:", "res:", "event:", "scheme:", "chan:", "nav:", "render:"))
+                         and df[f] <= 2 for f in sh)
+        # what they use must carry the match: two shared uses, one use and two name words, or one specific
+        # high-signal / unique resource use (a shared endpoint or a localization key unique to the pair)
+        if nw < 1:
             return 0.0, sh
-        if len(sh) - nw < 2 and not any(f in specific for f in sh if not f.startswith("w:")):
+        if nw < MIN_SHARED and words < 2 and not high and not unique_key:
+            return 0.0, sh
+        if words < 2 and not any(f in specific for f in sh if not f.startswith("w:")):
             return 0.0, sh                      # only generic uses (`l10n:cancel`, `l10n:yes`) and one name word
-        return sum(w[f] for f in sh) / math.sqrt(sum(w[f] for f in a) * sum(w[f] for f in b)), sh
+        sc = sum(w[f] for f in sh) / math.sqrt(sum(w[f] for f in a) * sum(w[f] for f in b))
+        floor = 0.22 if high or unique_key else MIN_SCORE
+        return (sc if sc >= floor else 0.0), sh
 
     best_s = {}
     for fq, fs in src_f.items():
@@ -698,7 +841,7 @@ def _structure(S, T, out, sym_of, cat_of, t_syms, t_cat, used):
                  if (t_cat.get(t) == cat_of.get(fq) if member else
                      compatible(fq, cat_of.get(fq), t, t_cat.get(t), S["_ui"].get(fq), T["_ui"].get(t)))}
         scored = sorted(((score(fs, tgt_f[t]), t) for t in cands), key=lambda x: -x[0][0])
-        if scored and scored[0][0][0] >= MIN_SCORE and (len(scored) == 1 or scored[1][0][0] < MARGIN * scored[0][0][0]):
+        if scored and scored[0][0][0] > 0 and (len(scored) == 1 or scored[1][0][0] < MARGIN * scored[0][0][0]):
             best_s[fq] = (scored[0][1], scored[0][0][0], scored[0][0][1])
     # mutual best: no other source symbol scores higher for the same target
     by_t = defaultdict(list)
