@@ -24,20 +24,20 @@ MAX_BUDGET = 100_000
 _NEIGHBOR_OUT = tuple(dict.fromkeys(
     list(Q.CALL_LIKE) + [
         "IMPLEMENTS", "EXTENDS", "USES_TRAIT", "USES_TYPE", "REFERENCES_TYPE",
-        "INSTANTIATES", "USES_SCHEMA", "DEFINES",
+        "INSTANTIATES", "USES_SCHEMA", "DEFINES", "USES_I18N",
     ]
 ))
 _NEIGHBOR_IN = tuple(dict.fromkeys(
-    list(Q.CALL_LIKE) + ["IMPLEMENTS", "EXTENDS", "USES_TRAIT", "INSTANTIATES"]
+    list(Q.CALL_LIKE) + ["IMPLEMENTS", "EXTENDS", "USES_TRAIT", "INSTANTIATES", "USES_I18N"]
 ))
 _TYPE_EDGES = frozenset({"IMPLEMENTS", "EXTENDS", "USES_TRAIT", "USES_TYPE", "REFERENCES_TYPE"})
 _CONTRACT_EDGES = frozenset({
     "ROUTES_TO", "HANDLED_BY", "HTTP_CALLS", "MATCHES_ROUTE", "USES_SCHEMA", "DEFINES",
-    "SENDS_TO", "RECEIVED_BY",
+    "SENDS_TO", "RECEIVED_BY", "USES_I18N",
 })
 _HELPER_KINDS = frozenset({"function", "method", "class", "component", "composable"})
 _SKIP_KINDS = frozenset({"module", "file", "field"})
-_CONTRACT_KINDS = frozenset({"route", "http", "schema", "endpoint", "page"})
+_CONTRACT_KINDS = frozenset({"route", "http", "schema", "endpoint", "page", "i18n"})
 
 
 def estimate_tokens(text: str | None) -> int:

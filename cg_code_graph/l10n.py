@@ -1,19 +1,30 @@
 """Localization keys: catalogs become `i18n` nodes, literal uses become `USES_I18N` edges.
 
-Catalogs: Apple `.xcstrings` and `.strings`, Android `res/values*/strings.xml`, and JSON locale
-files under a `locales` / `locale` / `i18n` / `lang` / `langs` / `translations` / `messages`
-directory whose file or parent name is a locale code (`en`, `pt-BR`).
+Catalogs: Apple `.xcstrings` and `.strings`, Android `res/values*/strings.xml` (`<string>` and
+`<plurals>`), JSON / YAML locale files under a `locales` / `locale` / `i18n` / `lang` / `langs` /
+`translations` / `messages` directory, Flutter `.arb`, and PHP / Laravel `lang/**/*.php` /
+`resources/lang/**/*.php` arrays.
 
 Uses, only when the key is a literal (a template or a variable is not a key):
 
-* Swift `String(localized:)`, `NSLocalizedString`, `LocalizedStringResource`
+* Swift `String(localized:)`, `NSLocalizedString`, `LocalizedStringResource`, `LocalizedStringKey`
 * SwiftUI `Text("key")` when that key is defined in an Apple catalog
-* Android `R.string.name` and `@string/name`
-* JavaScript / TypeScript `t("key")`, `$t("key")`, and the same names `te`, `tm`, `rt`
+* Android `R.string.name`, `R.plurals.name`, `@string/name`, `stringResource(R.string.name)`
+* JavaScript / TypeScript `t("key")`, `$t("key")`, `i18n.t("key")`, `useTranslations()("key")`,
+  `formatMessage({ id: "key" })`, and the same names `te`, `tm`, `rt`
+* Flutter / Dart `AppLocalizations.of(...)!.key`, `l10n.key` (when the key is in an `.arb`),
+  `'key'.tr()`
+* PHP / Laravel `__('key')`, `trans('key')`, `@lang('key')`
+* Python `gettext` / `ngettext` / `pgettext`, and `_('key')` only in a file that imports a
+  translation helper
 
 Nuxt already emits `i18n` nodes for its locale files. Definitions already on a node are kept;
 this pass adds catalogs that pass does not know and does not add a second edge at the same
 file and line.
+
+When the tree has at least one catalog, a used key with no definition in the default / primary
+locale is marked `attrs.missing`, and a defined key with no remaining use is marked
+`attrs.orphaned`. A tree with no catalogs does not invent missing-key nodes from `t()` calls.
 """
 from __future__ import annotations
 
@@ -25,25 +36,54 @@ from pathlib import Path
 
 from .core.model import EXACT
 from .core.paths import rel_dir
-from .plugins.nuxt.plugin import flatten, json_key_lines
+from .plugins.nuxt.plugin import flatten, json_key_lines, yaml_key_lines
 from .presets import load as load_preset
 from .presets import skip_dirs
 
 _MAX_BYTES = 1_500_000
-_LOCALE_DIRS = frozenset({"locales", "locale", "i18n", "lang", "langs", "translations", "messages"})
+_LOCALE_DIRS = frozenset({"locales", "locale", "i18n", "lang", "langs", "translations", "messages", "l10n"})
 _LOCALE_CODE = re.compile(r"^[a-z]{2,3}(?:[-_](?:[A-Za-z]{2,8}|\d{3}))*$")
 _ANDROID_XML = re.compile(r"(?:^|/)res/(values(?:-[^/]+)?)/strings\.xml$")
 _ANDROID_LANG = re.compile(r"values-([a-z]{2,3})(?:-r([A-Z]{2}))?$")
 _LPROJ = re.compile(r"(?:^|/)([A-Za-z0-9_+-]+)\.lproj(?:/|$)")
 _STRING_TAG = re.compile(r"<string\b[^>]*?\bname\s*=\s*([\"'])([^\"']+)\1")
+_PLURALS_TAG = re.compile(r"<plurals\b[^>]*?\bname\s*=\s*([\"'])([^\"']+)\1")
 _R_STRING = re.compile(r"(?<![\w])R\.string\.([A-Za-z_][A-Za-z0-9_]*)")
+_R_PLURALS = re.compile(r"(?<![\w])R\.plurals\.([A-Za-z_][A-Za-z0-9_]*)")
 _AT_STRING = re.compile(r"@string/([A-Za-z_][A-Za-z0-9_]*)")
+_AT_PLURALS = re.compile(r"@plurals/([A-Za-z_][A-Za-z0-9_]*)")
 _SW_LOCALIZED = re.compile(r"\bString\s*\(\s*localized:\s*\"((?:\\.|[^\"\\])*)\"")
 _SW_NS = re.compile(r"\bNSLocalizedString\s*\(\s*\"((?:\\.|[^\"\\])*)\"")
 _SW_RESOURCE = re.compile(r"\bLocalizedStringResource\s*\(\s*\"((?:\\.|[^\"\\])*)\"")
+_SW_KEY = re.compile(r"\bLocalizedStringKey\s*\(\s*\"((?:\\.|[^\"\\])*)\"")
 _SW_TEXT = re.compile(r"\bText\s*\(\s*\"((?:\\.|[^\"\\])*)\"")
 _JS_CALL = re.compile(
     r"(?<![\w$])(\$te|\$t|tm|rt|te|t)\s*\(\s*(['\"])((?:\\.|(?!\2).){1,300}?)\2")
+_JS_USE_TRANSLATIONS = re.compile(
+    r"\buseTranslations\s*\([^)]*\)\s*\(\s*(['\"])((?:\\.|(?!\1).){1,300}?)\1")
+_JS_FORMAT_MESSAGE = re.compile(
+    r"\bformatMessage\s*\(\s*\{[^}]{0,400}?\bid\s*:\s*(['\"])((?:\\.|(?!\1).){1,300}?)\1",
+    re.S)
+_DART_TR = re.compile(r"(['\"])((?:\\.|(?!\1).){1,300}?)\1\s*\.tr\s*\(")
+_DART_APP_LOC = re.compile(
+    r"\bAppLocalizations\.of\s*\([^)]*\)\s*[!?]?\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)")
+_DART_L10N = re.compile(r"(?<![\w])l10n\.([A-Za-z_][A-Za-z0-9_]*)")
+_PHP_CALL = re.compile(
+    r"(?<![\w$])(__|trans|@lang)\s*\(\s*(['\"])((?:\\.|(?!\2).){1,300}?)\2")
+_PY_GETTEXT = re.compile(
+    r"(?<![\w])(gettext|ngettext)\s*\(\s*(['\"])((?:\\.|(?!\2).){1,300}?)\2")
+_PY_PGETTEXT = re.compile(
+    r"(?<![\w])pgettext\s*\(\s*(['\"])((?:\\.|(?!\1).){1,300}?)\1\s*,\s*(['\"])((?:\\.|(?!\3).){1,300}?)\3")
+_PY_UNDER = re.compile(
+    r"(?<![\w])_\s*\(\s*(['\"])((?:\\.|(?!\1).){1,300}?)\1")
+_PY_I18N_IMPORT = re.compile(
+    r"(?:from\s+(?:gettext|django\.utils\.translation|flask_babel|flask_babelplus)\s+import"
+    r"|import\s+gettext\b"
+    r"|gettext\.translation\s*\("
+    r"|_\s*=\s*(?:gettext\.gettext|gettext))")
+_PHP_LANG = re.compile(
+    r"(?:^|/)(?:resources/)?lang(?:uage)?/(.+)\.php$")
+_ARB_LOCALE = re.compile(r"(?:^|[_-])([a-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})?)$")
 _OWNER_INNER = frozenset({"function", "method", "constructor", "component", "page"})
 _OWNER_OUTER = frozenset({"class", "module", "file", "script"})
 _APPLE = frozenset({"xcstrings", "strings"})
@@ -51,37 +91,23 @@ _SKIP_SCAN = frozenset({
     ".build", ".dart_tool", ".gradle", ".swiftpm", "Carthage", "DerivedData", "Pods",
     "node_modules", "vendor", "xcuserdata",
 })
-
-
 def apply(project, builder) -> dict | None:
     """Add catalog nodes and literal-use edges. None when the tree has neither."""
     root = Path(project.root)
-    skip = set(skip_dirs("common", "scan_skip_dirs"))
-    skip |= set(load_preset("swift").get("skip_dirs") or [])
-    skip |= set(load_preset("kotlin").get("skip_dirs") or [])
-    skip |= _SKIP_SCAN
+    skip = _skip()
     defs: dict[str, list[dict]] = defaultdict(list)
     files = 0
-    for dp, dn, fn in os.walk(root):
-        rd = rel_dir(str(root), dp)
-        dn[:] = sorted(d for d in dn if d not in skip and not d.startswith("."))
-        for name in sorted(fn):
-            rel = f"{rd}/{name}" if rd else name
-            kind = _catalog_kind(rel)
-            if kind is None:
-                continue
-            text = _read(os.path.join(dp, name))
-            if text is None:
-                continue
-            rows = _catalog(kind, rel, text)
-            if not rows:
-                continue
-            files += 1
-            for key, row in rows:
-                defs[key].append(row)
+    for rel, text, kind in _catalog_files(root, skip):
+        rows = _catalog(kind, rel, text)
+        if not rows:
+            continue
+        files += 1
+        for key, row in rows:
+            defs[key].append(row)
     locales = _locales_of(defs)
     apple = {key for key, rows in defs.items() if any(r.get("format") in _APPLE for r in rows)}
-    uses = _uses(root, skip, apple)
+    arb = {key for key, rows in defs.items() if any(r.get("format") == "arb" for r in rows)}
+    uses = _uses(root, skip, apple, arb, catalogs=bool(defs))
     if not defs and not uses:
         return None
     _add_js_functions(root, skip, builder, {u["file"] for u in uses})
@@ -94,14 +120,17 @@ def apply(project, builder) -> dict | None:
         _define(builder, key, defs[key], locales)
     n_uses = 0
     linked: set[str] = set()
+    has_catalogs = bool(defs)
     for use in uses:
         key = use["key"]
         if not key or "\n" in key or len(key) > 300:
             continue
         if f"i18n:{key}" not in builder.nodes:
+            if not has_catalogs:
+                continue
             n_new += 1
             builder.add_node("i18n", key, key, lang=use["lang"], file=use["file"], line=use["line"],
-                             attrs={"definitions": [], "defined_in": [], "uses": 0})
+                             attrs={"definitions": [], "defined_in": [], "uses": 0, "missing": True})
         nid = f"i18n:{key}"
         slot = (use["file"], use["line"], nid)
         if slot in have_edge:
@@ -113,12 +142,90 @@ def apply(project, builder) -> dict | None:
         have_edge.add(slot)
         linked.add(nid)
         n_uses += 1
-    for nid in linked:
-        node = builder.nodes[nid]
-        if _nuxt_node(node):
+    default = _default_locale(defs)
+    n_missing = n_orphaned = 0
+    for nid, node in builder.nodes.items():
+        if node.kind != "i18n":
             continue
-        node.attrs["uses"] = sum(1 for e in builder.edges.values() if e.kind == "USES_I18N" and e.dst == nid)
-    return {"files": files, "keys": len(defs), "uses": n_uses, "nodes_added": n_new}
+        uses_n = sum(1 for e in builder.edges.values() if e.kind == "USES_I18N" and e.dst == nid)
+        if not _nuxt_node(node):
+            node.attrs["uses"] = uses_n
+        elif "uses" not in node.attrs:
+            node.attrs["uses"] = uses_n
+        if not has_catalogs:
+            continue
+        defined = _defined_in_default(node.attrs.get("definitions") or [], default)
+        missing = bool(uses_n) and not defined
+        orphaned = bool(node.attrs.get("definitions")) and uses_n == 0
+        if missing:
+            node.attrs["missing"] = True
+            n_missing += 1
+        else:
+            node.attrs.pop("missing", None)
+        if orphaned:
+            node.attrs["orphaned"] = True
+            n_orphaned += 1
+        else:
+            node.attrs.pop("orphaned", None)
+    return {"files": files, "keys": len(defs), "uses": n_uses, "nodes_added": n_new,
+            "missing": n_missing, "orphaned": n_orphaned, "default_locale": default}
+
+
+def catalog_kind(rel: str) -> str | None:
+    """Catalog format of a repo-relative path, or None."""
+    return _catalog_kind(rel.replace("\\", "/"))
+
+
+def catalog_rels(root: Path | str) -> list[str]:
+    """Repo-relative catalog paths under `root`."""
+    root = Path(root)
+    skip = _skip()
+    return [rel for rel, _text, _kind in _catalog_files(root, skip)]
+
+
+def catalogs_present(root: Path | str) -> bool:
+    return bool(catalog_rels(root))
+
+
+def defined_keys(root: Path | str) -> tuple[set[str], str | None]:
+    """Keys defined in the default / primary locale, and that locale."""
+    root = Path(root)
+    skip = _skip()
+    defs: dict[str, list[dict]] = defaultdict(list)
+    for rel, text, kind in _catalog_files(root, skip):
+        for key, row in _catalog(kind, rel, text):
+            defs[key].append(row)
+    default = _default_locale(defs)
+    keys = {key for key, rows in defs.items() if _defined_in_default(rows, default)}
+    return keys, default
+
+
+def looks_like_i18n_source(rel: str) -> bool:
+    name = Path(rel).name
+    return _use_kind(name, rel.replace("\\", "/")) is not None or catalog_kind(rel) is not None
+
+
+def _skip() -> set[str]:
+    skip = set(skip_dirs("common", "scan_skip_dirs"))
+    skip |= set(load_preset("swift").get("skip_dirs") or [])
+    skip |= set(load_preset("kotlin").get("skip_dirs") or [])
+    skip |= _SKIP_SCAN
+    return skip
+
+
+def _catalog_files(root: Path, skip: set[str]):
+    for dp, dn, fn in os.walk(root):
+        rd = rel_dir(str(root), dp)
+        dn[:] = sorted(d for d in dn if d not in skip and not d.startswith("."))
+        for name in sorted(fn):
+            rel = f"{rd}/{name}" if rd else name
+            kind = _catalog_kind(rel)
+            if kind is None:
+                continue
+            text = _read(os.path.join(dp, name))
+            if text is None:
+                continue
+            yield rel, text, kind
 
 
 def _nuxt_node(node) -> bool:
@@ -133,22 +240,48 @@ def _catalog_kind(rel: str) -> str | None:
         return "strings"
     if _ANDROID_XML.search(rel):
         return "android"
-    if rel.endswith(".json") and _json_locale(rel) is not None:
+    if rel.endswith(".arb"):
+        return "arb"
+    if rel.endswith(".php") and _php_lang_path(rel):
+        return "php"
+    if rel.endswith(".json") and _bundle_locale(rel, ".json") is not False:
         return "json"
+    if rel.endswith((".yaml", ".yml")) and _bundle_locale(rel, None) is not False:
+        return "yaml"
     return None
 
 
-def _json_locale(rel: str) -> str | None:
+def _php_lang_path(rel: str) -> bool:
+    return bool(_PHP_LANG.search(rel))
+
+
+def _bundle_locale(rel: str, json_ext: str | None) -> str | None | bool:
+    """Locale code, None when the file is a catalog with no locale in the name, False when it is not a catalog."""
     parts = rel.split("/")
     if len(parts) < 2 or not any(p in _LOCALE_DIRS for p in parts[:-1]):
-        return None
-    stem = parts[-1][:-5]
+        return False
+    name = parts[-1]
+    if json_ext and name.endswith(json_ext):
+        stem = name[: -len(json_ext)]
+    elif name.endswith(".yaml"):
+        stem = name[:-5]
+    elif name.endswith(".yml"):
+        stem = name[:-4]
+    else:
+        stem = Path(name).stem
     parent = parts[-2]
     if _LOCALE_CODE.match(parent):
         return parent
     if _LOCALE_CODE.match(stem):
         return stem
-    return None
+    if parent in _LOCALE_DIRS:
+        return None
+    return False
+
+
+def _json_locale(rel: str) -> str | None:
+    loc = _bundle_locale(rel, ".json")
+    return None if loc is False else loc
 
 
 def _catalog(kind: str, rel: str, text: str) -> list[tuple[str, dict]]:
@@ -158,6 +291,12 @@ def _catalog(kind: str, rel: str, text: str) -> list[tuple[str, dict]]:
         return _strings(rel, text)
     if kind == "android":
         return _android(rel, text)
+    if kind == "arb":
+        return _arb(rel, text)
+    if kind == "php":
+        return _php_catalog(rel, text)
+    if kind == "yaml":
+        return _yaml_catalog(rel, text)
     return _json_catalog(rel, text)
 
 
@@ -203,10 +342,11 @@ def _android(rel: str, text: str) -> list[tuple[str, dict]]:
     if lang:
         locale = lang.group(1) + (("-" + lang.group(2)) if lang.group(2) else "")
     out = []
-    for match in _STRING_TAG.finditer(text):
-        key = match.group(2)
-        if key:
-            out.append((key, _row(rel, text.count("\n", 0, match.start()) + 1, locale, "android")))
+    for rx in (_STRING_TAG, _PLURALS_TAG):
+        for match in rx.finditer(text):
+            key = match.group(2)
+            if key:
+                out.append((key, _row(rel, text.count("\n", 0, match.start()) + 1, locale, "android")))
     return out
 
 
@@ -221,6 +361,158 @@ def _json_catalog(rel: str, text: str) -> list[tuple[str, dict]]:
     lines = json_key_lines(text)
     return [(key, _row(rel, lines.get(key) or 1, locale, "json"))
             for key in flatten(data) if isinstance(key, str) and key]
+
+
+def _yaml_catalog(rel: str, text: str) -> list[tuple[str, dict]]:
+    locale = _bundle_locale(rel, None)
+    if locale is False:
+        return []
+    try:
+        import yaml
+        data = yaml.safe_load(text)
+    except Exception:
+        return []
+    if not isinstance(data, dict):
+        return []
+    lines = yaml_key_lines(text)
+    loc = locale if isinstance(locale, str) else None
+    return [(key, _row(rel, lines.get(key) or 1, loc, "yaml"))
+            for key in flatten(data) if isinstance(key, str) and key]
+
+
+def _arb(rel: str, text: str) -> list[tuple[str, dict]]:
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(data, dict):
+        return []
+    locale = data.get("@@locale") if isinstance(data.get("@@locale"), str) else None
+    if not locale:
+        stem = Path(rel).stem
+        m = _ARB_LOCALE.search(stem)
+        locale = m.group(1).replace("_", "-") if m else None
+    lines = json_key_lines(text)
+    out = []
+    for key, value in data.items():
+        if not isinstance(key, str) or not key or key.startswith("@"):
+            continue
+        if not isinstance(value, (str, int, float)):
+            continue
+        out.append((key, _row(rel, lines.get(key) or 1, locale, "arb")))
+    return out
+
+
+def _php_catalog(rel: str, text: str) -> list[tuple[str, dict]]:
+    m = _PHP_LANG.search(rel)
+    if not m:
+        return []
+    tail = m.group(1)
+    parts = tail.split("/")
+    locale = None
+    group = parts[-1]
+    if parts and _LOCALE_CODE.match(parts[0]):
+        locale = parts[0]
+        group = parts[-1] if len(parts) > 1 else ""
+    elif len(parts) >= 2 and _LOCALE_CODE.match(parts[-2]):
+        locale = parts[-2]
+    prefix = group if group and not _LOCALE_CODE.match(group) else ""
+    keys = _php_array_keys(text)
+    out = []
+    for key, line in keys:
+        full = f"{prefix}.{key}" if prefix else key
+        out.append((full, _row(rel, line, locale, "php")))
+    return out
+
+
+def _php_array_keys(text: str) -> list[tuple[str, int]]:
+    """Flattened keys of the first `return [ ... ]` array, with the line of each leaf or nest."""
+    start = re.search(r"\breturn\s*\[", text)
+    if not start:
+        start = re.search(r"\breturn\s*array\s*\(", text)
+        if not start:
+            return []
+        opener, closer = "(", ")"
+        i = start.end() - 1
+    else:
+        opener, closer = "[", "]"
+        i = start.end() - 1
+    n = len(text)
+    line = text.count("\n", 0, i) + 1
+    stack: list[str] = []
+    out: list[tuple[str, int]] = []
+    pending: tuple[str, int] | None = None
+    depth = 0
+    state = "code"
+    quote = ""
+    while i < n:
+        c = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if c == "\n":
+            line += 1
+        if state == "code":
+            if c == "/" and nxt == "/":
+                i = text.find("\n", i)
+                if i < 0:
+                    break
+                continue
+            if c == "#":
+                i = text.find("\n", i)
+                if i < 0:
+                    break
+                continue
+            if c == "/" and nxt == "*":
+                close = text.find("*/", i + 2)
+                chunk = text[i:n if close < 0 else close + 2]
+                line += chunk.count("\n")
+                i = n if close < 0 else close + 2
+                continue
+            if c in ("'", '"'):
+                key, i, line, key_line = _php_quoted(text, i, line)
+                j = i
+                while j < n and text[j] in " \t\r\n":
+                    j += 1
+                if j + 1 < n and text[j:j + 2] == "=>":
+                    pending = (key, key_line)
+                    i = j + 2
+                    continue
+                continue
+            if c == opener:
+                depth += 1
+                if pending is not None:
+                    stack.append(pending[0])
+                    pending = None
+            elif c == closer:
+                depth -= 1
+                if stack and depth >= 1:
+                    stack.pop()
+                if depth <= 0:
+                    break
+            elif pending is not None and c not in " \t\r\n":
+                path = ".".join([*stack, pending[0]])
+                out.append((path, pending[1]))
+                pending = None
+        i += 1
+    return out
+
+
+def _php_quoted(text: str, i: int, line: int) -> tuple[str, int, int, int]:
+    quote = text[i]
+    key_line = line
+    i += 1
+    buf = []
+    while i < len(text) and text[i] != quote:
+        if text[i] == "\\" and i + 1 < len(text):
+            buf.append(text[i + 1])
+            i += 2
+            continue
+        if text[i] == "\n":
+            line += 1
+        buf.append(text[i])
+        i += 1
+    if i < len(text) and text[i] == quote:
+        i += 1
+    return "".join(buf), i, line, key_line
 
 
 def _row(rel: str, line: int, locale: str | None, fmt: str) -> dict:
@@ -308,6 +600,41 @@ def _locales_of(defs: dict[str, list[dict]]) -> dict[str, set[str]]:
     return found
 
 
+def _default_locale(defs: dict[str, list[dict]]) -> str | None:
+    locales = []
+    unnamed = False
+    for rows in defs.values():
+        for row in rows:
+            loc = row.get("locale")
+            if loc:
+                locales.append(loc)
+            else:
+                unnamed = True
+    lowered = [loc for loc in locales if loc.lower().startswith("en")]
+    if lowered:
+        return sorted(set(lowered), key=lambda s: (s.lower() != "en", s))[0]
+    if unnamed:
+        return None
+    if locales:
+        return sorted(set(locales))[0]
+    return None
+
+
+def _defined_in_default(rows: list[dict], default: str | None) -> bool:
+    if not rows:
+        return False
+    if default is None:
+        return any(not d.get("locale") or (d.get("locale") or "").lower() in ("en", "base")
+                   or d.get("format") == "xcstrings" for d in rows)
+    for row in rows:
+        loc = row.get("locale")
+        if loc is None or loc == default or (isinstance(loc, str) and loc.lower() == default.lower()):
+            return True
+        if default.lower().startswith("en") and isinstance(loc, str) and loc.lower().startswith("en"):
+            return True
+    return False
+
+
 def _define(builder, key: str, rows: list[dict], locales: dict[str, set[str]]) -> None:
     nid = f"i18n:{key}"
     node = builder.nodes.get(nid)
@@ -318,7 +645,8 @@ def _define(builder, key: str, rows: list[dict], locales: dict[str, set[str]]) -
         missing = _missing(rows, locales)
         if missing:
             attrs["missing_locales"] = missing
-        lang = {"xcstrings": "swift", "strings": "swift", "android": "kotlin", "json": "javascript"}.get(
+        lang = {"xcstrings": "swift", "strings": "swift", "android": "kotlin", "json": "javascript",
+                "yaml": "javascript", "arb": "dart", "php": "php"}.get(
             home.get("format") or "", "resource")
         builder.add_node("i18n", key, key, lang=lang, file=home["file"], line=home["line"], attrs=attrs)
         return
@@ -372,7 +700,7 @@ def _missing(rows: list[dict], locales: dict[str, set[str]]) -> list[str]:
     return sorted(missing)
 
 
-def _uses(root: Path, skip: set[str], apple: set[str]) -> list[dict]:
+def _uses(root: Path, skip: set[str], apple: set[str], arb: set[str], catalogs: bool) -> list[dict]:
     out = []
     for dp, dn, fn in os.walk(root):
         rd = rel_dir(str(root), dp)
@@ -389,8 +717,17 @@ def _uses(root: Path, skip: set[str], apple: set[str]) -> list[dict]:
                 out.extend(_swift_uses(rel, text, apple))
             elif kind == "jvm":
                 out.extend(_pattern_uses(rel, text, _R_STRING, "R.string", "kotlin"))
+                out.extend(_pattern_uses(rel, text, _R_PLURALS, "R.plurals", "kotlin"))
             elif kind == "xml":
                 out.extend(_pattern_uses(rel, text, _AT_STRING, "@string", "kotlin"))
+                out.extend(_pattern_uses(rel, text, _AT_PLURALS, "@plurals", "kotlin"))
+            elif kind == "dart":
+                out.extend(_dart_uses(rel, text, arb))
+            elif kind == "php":
+                out.extend(_php_uses(rel, text))
+            elif kind == "python":
+                if catalogs:
+                    out.extend(_python_uses(rel, text))
             else:
                 out.extend(_js_uses(rel, text))
     return out
@@ -403,6 +740,12 @@ def _use_kind(name: str, rel: str) -> str | None:
         return "jvm"
     if name.endswith(".xml") and "/res/" in f"/{rel}" and not _ANDROID_XML.search(rel):
         return "xml"
+    if name.endswith(".dart"):
+        return "dart"
+    if name.endswith(".php"):
+        return "php"
+    if name.endswith(".py"):
+        return "python"
     if name.endswith((".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue", ".svelte", ".astro")):
         return "js"
     return None
@@ -411,7 +754,7 @@ def _use_kind(name: str, rel: str) -> str | None:
 def _swift_uses(rel: str, text: str, apple: set[str]) -> list[dict]:
     out = []
     for rx, via in ((_SW_LOCALIZED, "String(localized:)"), (_SW_NS, "NSLocalizedString"),
-                    (_SW_RESOURCE, "LocalizedStringResource")):
+                    (_SW_RESOURCE, "LocalizedStringResource"), (_SW_KEY, "LocalizedStringKey")):
         out.extend(_quoted_uses(rel, text, rx, via, "swift", None))
     out.extend(_quoted_uses(rel, text, _SW_TEXT, "Text", "swift", apple))
     return out
@@ -448,6 +791,72 @@ def _js_uses(rel: str, text: str) -> list[dict]:
             continue
         out.append({"key": key, "file": rel, "line": text.count("\n", 0, match.start()) + 1,
                     "via": f"{name}()", "lang": "javascript"})
+    for match in _JS_USE_TRANSLATIONS.finditer(masked):
+        key = _unescape(match.group(2))
+        if key:
+            out.append({"key": key, "file": rel, "line": text.count("\n", 0, match.start()) + 1,
+                        "via": "useTranslations()", "lang": "javascript"})
+    for match in _JS_FORMAT_MESSAGE.finditer(masked):
+        key = _unescape(match.group(2))
+        if key:
+            out.append({"key": key, "file": rel, "line": text.count("\n", 0, match.start()) + 1,
+                        "via": "formatMessage", "lang": "javascript"})
+    return out
+
+
+def _dart_uses(rel: str, text: str, arb: set[str]) -> list[dict]:
+    masked = _mask_comments(text)
+    out = []
+    for match in _DART_TR.finditer(masked):
+        key = _unescape(match.group(2))
+        if key:
+            out.append({"key": key, "file": rel, "line": text.count("\n", 0, match.start()) + 1,
+                        "via": ".tr()", "lang": "dart"})
+    for rx, via in ((_DART_APP_LOC, "AppLocalizations"), (_DART_L10N, "l10n")):
+        for match in rx.finditer(masked):
+            key = match.group(1)
+            if arb and key not in arb:
+                continue
+            if not arb:
+                continue
+            out.append({"key": key, "file": rel, "line": text.count("\n", 0, match.start()) + 1,
+                        "via": via, "lang": "dart"})
+    return out
+
+
+def _php_uses(rel: str, text: str) -> list[dict]:
+    masked = _mask_comments(text)
+    out = []
+    for match in _PHP_CALL.finditer(masked):
+        via = match.group(1)
+        key = _unescape(match.group(3))
+        if not key:
+            continue
+        label = "@lang()" if via == "@lang" else f"{via}()"
+        out.append({"key": key, "file": rel, "line": text.count("\n", 0, match.start()) + 1,
+                    "via": label, "lang": "php"})
+    return out
+
+
+def _python_uses(rel: str, text: str) -> list[dict]:
+    masked = _mask_hash_comments(text)
+    out = []
+    for match in _PY_GETTEXT.finditer(masked):
+        key = _unescape(match.group(3))
+        if key:
+            out.append({"key": key, "file": rel, "line": text.count("\n", 0, match.start()) + 1,
+                        "via": f"{match.group(1)}()", "lang": "python"})
+    for match in _PY_PGETTEXT.finditer(masked):
+        key = _unescape(match.group(4))
+        if key:
+            out.append({"key": key, "file": rel, "line": text.count("\n", 0, match.start()) + 1,
+                        "via": "pgettext()", "lang": "python"})
+    if _PY_I18N_IMPORT.search(text):
+        for match in _PY_UNDER.finditer(masked):
+            key = _unescape(match.group(2))
+            if key:
+                out.append({"key": key, "file": rel, "line": text.count("\n", 0, match.start()) + 1,
+                            "via": "_()", "lang": "python"})
     return out
 
 
@@ -489,6 +898,32 @@ def _mask_comments(text: str) -> str:
                 continue
             if c != "\n":
                 chars[i] = " "
+        elif state == "str":
+            if c == "\\":
+                i += 2
+                continue
+            if c == quote:
+                state = "code"
+        i += 1
+    return "".join(chars)
+
+
+def _mask_hash_comments(text: str) -> str:
+    chars = list(_mask_comments(text))
+    i, n = 0, len(chars)
+    state = "code"
+    quote = ""
+    while i < n:
+        c = chars[i]
+        if state == "code":
+            if c == "#":
+                while i < n and chars[i] != "\n":
+                    chars[i] = " "
+                    i += 1
+                continue
+            if c in ("'", '"'):
+                state = "str"
+                quote = c
         elif state == "str":
             if c == "\\":
                 i += 2

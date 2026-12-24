@@ -68,6 +68,21 @@ RULES = {
         "help": "The diff added an enum, sealed-type or union case and a switch / when / match site "
                 "does not handle it explicitly (it falls into default / else / _ or is missing).",
     },
+    "missing_i18n_key": {
+        "severity": "error",
+        "title": "Reference to a missing localization key",
+        "help": "A changed file looks up an i18n / resource key that is not defined in the default locale.",
+    },
+    "removed_i18n_key": {
+        "severity": "error",
+        "title": "Removed localization key still referenced",
+        "help": "A locale / resource key was removed and code still looks it up.",
+    },
+    "orphaned_i18n_key": {
+        "severity": "warning",
+        "title": "Localization key is now unreferenced",
+        "help": "The last code reference to a defined locale / resource key was removed.",
+    },
 }
 
 FUNC_KINDS = frozenset({"function", "method"})
@@ -986,6 +1001,105 @@ def check_enum_branches(root, rng, changes, base_src, head_src) -> list[dict]:
     return findings
 
 
+def _i18n_defined(nodes: dict, key_id: str) -> bool:
+    node = nodes.get(key_id) or {}
+    attrs = _attrs(node.get("attrs"))
+    if attrs.get("missing"):
+        return False
+    defs = attrs.get("definitions") or []
+    return bool(defs)
+
+
+def _i18n_uses(edges: list[dict], key_id: str) -> list[dict]:
+    return [e for e in edges if e.get("kind") == "USES_I18N" and e.get("dst") == key_id]
+
+
+def check_i18n_keys(root, changes, base_nodes, head_nodes, base_edges, head_edges) -> list[dict]:
+    """Missing / removed / newly orphaned localization keys introduced by the diff.
+
+    Silent when the repository has no locale / resource catalogs, so a lone `t('x')` is not a finding.
+    """
+    from .l10n import catalogs_present, defined_keys, looks_like_i18n_source
+
+    if not catalogs_present(root) and not any(
+            (n.get("kind") == "i18n" and (_attrs(n.get("attrs")).get("definitions") or []))
+            for n in list(base_nodes.values()) + list(head_nodes.values())):
+        return []
+
+    changed = _changed_paths(changes)
+    if not any(looks_like_i18n_source(p) for p in changed):
+        return []
+
+    defined, _default = defined_keys(root)
+    findings = []
+
+    head_uses = [e for e in head_edges if e.get("kind") == "USES_I18N"]
+    base_use_slots = {(e.get("file"), e.get("line"), e.get("dst")) for e in base_edges if e.get("kind") == "USES_I18N"}
+
+    for e in head_uses:
+        path = _norm(e.get("file"))
+        if path not in changed:
+            continue
+        dst = e.get("dst") or ""
+        if not dst.startswith("i18n:"):
+            continue
+        key = dst.split(":", 1)[1]
+        slot = (e.get("file"), e.get("line"), dst)
+        is_new = slot not in base_use_slots
+        undefined = key not in defined and not _i18n_defined(head_nodes, dst)
+        if undefined and (is_new or path in changed):
+            findings.append(_finding(
+                "missing_i18n_key",
+                f"i18n key {key!r} is referenced but not defined in the default locale",
+                file=path, line=e.get("line"), symbol=dst,
+            ))
+
+    base_keys = {n["id"] for n in base_nodes.values() if n.get("kind") == "i18n"}
+    head_keys = {n["id"] for n in head_nodes.values() if n.get("kind") == "i18n"}
+    catalog_changed = any(looks_like_i18n_source(p) and (
+        p.endswith((".json", ".yaml", ".yml", ".xml", ".strings", ".xcstrings", ".arb", ".php"))
+        or "/res/" in f"/{p}" or ".lproj/" in f"/{p}") for p in changed)
+    base_uses = [e for e in base_edges if e.get("kind") == "USES_I18N"]
+
+    for kid in sorted(base_keys):
+        key = kid.split(":", 1)[1]
+        still_defined = key in defined
+        # Head overlay can drop the node with the catalog file; disk catalogs are the source of truth.
+        refs = [e for e in head_uses if e.get("dst") == kid] or [e for e in base_uses if e.get("dst") == kid]
+        if catalog_changed and not still_defined and refs:
+            site = refs[0]
+            findings.append(_finding(
+                "removed_i18n_key",
+                f"i18n key {key!r} was removed and is still referenced in code",
+                file=_norm(site.get("file")), line=site.get("line"), symbol=kid,
+                related=[{"file": _norm((base_nodes.get(kid) or {}).get("file")),
+                          "line": (base_nodes.get(kid) or {}).get("line"), "name": key}],
+            ))
+
+    for kid in sorted(head_keys | base_keys):
+        if kid not in head_nodes and kid not in base_nodes:
+            continue
+        node = head_nodes.get(kid) or base_nodes.get(kid) or {}
+        if node.get("kind") != "i18n":
+            continue
+        had = _i18n_uses(base_edges, kid)
+        now = _i18n_uses(head_edges, kid)
+        if not had or now:
+            continue
+        if not (_i18n_defined(head_nodes, kid) or (kid.split(":", 1)[1] in defined)):
+            continue
+        consumer_files = {_norm(e.get("file")) for e in had}
+        key_file = _norm(node.get("file"))
+        if key_file not in changed and not (consumer_files & changed):
+            continue
+        findings.append(_finding(
+            "orphaned_i18n_key",
+            f"i18n key {kid.split(':', 1)[1]!r} is defined but no longer referenced in code",
+            file=key_file or None, line=node.get("line"), symbol=kid,
+        ))
+    return findings
+
+
 # --------------------------------------------------------------------------- run / render
 
 def _blocking(findings: list[dict], fail_on: str) -> list[dict]:
@@ -1072,6 +1186,7 @@ def run(db: str | None = None, *, root=None, diff: str | None = None, since: str
         untested, affected = check_untested(query_st, changes, root)
         findings += untested
         findings += check_enum_branches(root, rng, changes, base_src, head_src)
+        findings += check_i18n_keys(root, changes, base_nodes, head_nodes, base_edges, head_edges)
 
         # stable order
         findings.sort(key=lambda f: (

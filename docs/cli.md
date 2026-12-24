@@ -21,7 +21,7 @@
 | `downstream SPEC` | Forward walk: page, composables, HTTP, routes, services, tables. | [specs](#query-targets-specs) |
 | `path SRC DST` | One shortest evidence chain. No path: reason on stdout, exit 1. | [answer shape](#answer-shape) |
 | `routes` | Guards, what the route reaches, and frontend callers on a linked graph. | [routes and guards](#routes-and-guards) |
-| `search NAME` | Nodes by name or FQN substring, plus middleware / guard / auth names. `--kind`, `--limit`. `--compact` (or `CG_OUTPUT=compact`) prints at most 8 nodes with short paths unless `--limit` is set; the default listing is unchanged. Text replies add a `coverage note:` when a matched language is heuristic only. | `cg search -h` |
+| `search NAME` | Nodes by name or FQN substring, plus middleware / guard / auth names. `--kind`, `--limit`. `--kind i18n` lists localization keys; a key row adds locale / use counts and `undefined` or `orphaned` when catalogs exist. `--compact` (or `CG_OUTPUT=compact`) prints at most 8 nodes with short paths unless `--limit` is set; the default listing is unchanged. Text replies add a `coverage note:` when a matched language is heuristic only. | `cg search -h` |
 | `snippet SPEC` | Source from the index: `path:start-end`, then numbered lines. `--context`, `--max-lines` (default 200). `--compact` (or `CG_OUTPUT=compact`) caps the body at 40 lines unless `--max-lines` is set and shortens the path. Ambiguous name lists candidates and exits nonzero; that reply and a miss end with a `cg search <name>` hint (the MCP `snippet` tool says the same). | [specs](#query-targets-specs) |
 | `explore QUERY` | Question or spec → source, entry points, call paths, blast radius in one answer. `--budget`, `--json`. | [explore](#explore) |
 | `brief TASK` | Task or issue → budgeted starting-scope pack: starting points, connections, reuse, tests, snippets. `--files`, `--symbols`, `--max-lines`, `--no-snippets`, `--json`. | [brief](#brief) |
@@ -161,6 +161,7 @@ An id that exists in two repos is stored as `repo:` plus the original id (`order
 | `channel:orders.{order}`, `channel_sub:orders.{id}` | a broadcast channel or a client subscription |
 | `test:tests/Feature/OrderTest.php::…` | a test case |
 | `request_key:timezone`, `setting:reports.timezone` | a value fact ([value facts](value-facts.md)) |
+| `i18n:orders.submit` | a localization / resource key; `impact` lists the code that looks it up |
 | `crate::mod::Type::method`, `mod:path`, `feature:`, `cfg:`, `define:`, `unsafe:` | Rust / C / C++ ([native](native.md#query-specs)) |
 
 - Either separator works. A spec that misses is retried with the other. Swift, Kotlin, Python, TS, and Dart fqns use `.`; PHP, Rust, and C++ use `::`.
@@ -315,7 +316,7 @@ Sections, trimmed to the line budget:
 
 `cg check` is the pre-PR gate: one command that overlays the graph, lists what the diff changed and which symbols / routes / contracts it affects, and reports findings (siblings not changed, possible duplicates) as new in this PR or `[already on base]`. The same answer is the MCP tool `check`. `--db` is optional (`verify.find_db`). `--base` defaults to the auto-detected base branch; `--head` defaults to the working tree. `--scope` keeps files matching a glob (linked graphs). Default gate fails only on new findings; `--all` includes already-on-base findings; `--new-only` hides those rows. `--json` prints status, counts and findings. Exit 0 clean, 1 blocking findings, 2 missing DB or usage error.
 
-`cg check --diff` (working tree when the value is omitted, `staged`, a revision, or a range such as `main..HEAD`) and `cg check --since <sha>` run a structural diff gate instead. Findings are high-signal and scoped to the change: unupdated callers after a signature or rename, dangling references, newly dead exports, cross-layer contract drift (route / API / event / DTO), new dependency cycles, `.cg.yaml` `boundaries` / `forbidden_imports`, modified production logic with no mapped covering test, and a newly added enum / sealed-type / union case that a `switch` / `when` / `match` site does not handle explicitly (it falls into `default` / `else` / `_`, or is missing). The reply includes an `affected_tests` summary (tests, runner commands) from `cg tests-for`. `--fail-on error|warning|none` sets the exit gate (default `error`). `--format text|json|sarif` (SARIF 2.1.0). `--auto-refresh` re-indexes stale files first.
+`cg check --diff` (working tree when the value is omitted, `staged`, a revision, or a range such as `main..HEAD`) and `cg check --since <sha>` run a structural diff gate instead. Findings are high-signal and scoped to the change: unupdated callers after a signature or rename, dangling references, newly dead exports, cross-layer contract drift (route / API / event / DTO), new dependency cycles, `.cg.yaml` `boundaries` / `forbidden_imports`, modified production logic with no mapped covering test, a newly added enum / sealed-type / union case that a `switch` / `when` / `match` site does not handle explicitly (it falls into `default` / `else` / `_`, or is missing), and localization keys (`missing_i18n_key` when a changed file looks up a key that is not in the default locale, `removed_i18n_key` when a catalog drops a key that code still uses, `orphaned_i18n_key` when the last code reference to a defined key is removed). Those i18n findings stay silent when the repository has no locale / resource catalogs. The reply includes an `affected_tests` summary (tests, runner commands) from `cg tests-for`. `--fail-on error|warning|none` sets the exit gate (default `error`). `--format text|json|sarif` (SARIF 2.1.0). `--auto-refresh` re-indexes stale files first.
 
 ## onboard
 
@@ -373,7 +374,7 @@ Fewer than two branches, a missing graph, or an unknown ref exits 2. Finding no 
 Priority, in order:
 
 1. Target definition and body, or the diff hunks plus enclosing symbols.
-2. 1-hop callers, callees, implemented interfaces / types, and route / API / schema contracts. Compact signatures and locations come first; snippets fill remaining budget.
+2. 1-hop callers, callees, implemented interfaces / types, route / API / schema contracts, and localization keys the target looks up (`USES_I18N`). Compact signatures and locations come first; snippets fill remaining budget.
 3. Covering tests from `cg tests-for`, then nearby high-reuse helpers in the same module, then a compact "existing primitives in this area" list from `cg primitives` (same directory as the target).
 
 The token estimate is deterministic (4 characters per token, rounded up). The rendered reply never exceeds the budget. JSON reports `tokens_used`, `budget`, `omitted` counts, `truncated_sections` and a `confidence` object: extraction mode per language (`exact` / `heuristic`), completeness, and graph freshness.

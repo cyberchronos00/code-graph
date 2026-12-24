@@ -245,3 +245,7 @@ Laravel console entry points come from the Laravel preset, listed by `cg config 
 - `Schedule::command` / `Schedule::job` → `schedule:` nodes (`scheduled`).
 
 A project adds another convention under `.cg.yaml` `entry_points` ([configuration](configuration.md#framework-presets)).
+
+## Localization keys
+
+`lang/**/*.php` and `resources/lang/**/*.php` arrays are `i18n:<file>.<key>` nodes (`lang/en/messages.php` → `i18n:messages.welcome`). Literal `__('messages.welcome')`, `trans('messages.welcome')`, and `@lang('messages.welcome')` are `USES_I18N`. See [Localization](schema.md#node-kinds).

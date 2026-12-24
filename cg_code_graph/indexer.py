@@ -429,7 +429,7 @@ def _index_project(root: str | Path, db_path: str | Path, name: str | None = Non
     from .process_runs import process_endpoints
     if (pe := process_endpoints(builder)):
         stats["process_endpoints"] = pe
-    # localization catalogs and literal key uses (#245): i18n nodes + USES_I18N, before test edges are retagged
+    # localization catalogs and literal key uses (#245, #312): i18n nodes + USES_I18N, before test edges are retagged
     from .l10n import apply as apply_l10n
     t_l10n = time.time()
     if (l10n := apply_l10n(project, builder)):

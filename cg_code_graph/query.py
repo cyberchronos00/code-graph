@@ -1369,7 +1369,8 @@ def with_generated(row: dict) -> dict:
         except ValueError:
             a = {}
         row["i18n"] = {"locales": len({d.get("locale") or d.get("file") for d in a.get("definitions") or []}),
-                       "uses": a.get("uses") or 0, "missing_locales": a.get("missing_locales") or []}
+                       "uses": a.get("uses") or 0, "missing_locales": a.get("missing_locales") or [],
+                       "missing": bool(a.get("missing")), "orphaned": bool(a.get("orphaned"))}
     if raw and ('"platforms"' in raw or '"available"' in raw):
         from .platforms import node_platforms
         row.update(node_platforms(raw))
@@ -3149,6 +3150,10 @@ def _i18n_label(r: dict) -> str:
     out = f"  ({locs} locale{'s' if locs != 1 else ''}, {uses} use{'s' if uses != 1 else ''})"
     if a.get("missing_locales"):
         out += f"  missing: {', '.join(a['missing_locales'])}"
+    if a.get("missing"):
+        out += "  undefined"
+    if a.get("orphaned"):
+        out += "  orphaned"
     return out
 
 

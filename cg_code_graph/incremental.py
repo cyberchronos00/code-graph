@@ -215,6 +215,11 @@ def apply(src_db: str, dest_db: str, root, files: list[str], meta: dict | None =
         work.mkdir(parents=True)
         src = work / "src"
         wanted = list(dict.fromkeys(present + context + [m for m in MANIFESTS]))
+        from .l10n import catalog_rels, looks_like_i18n_source
+        if any(looks_like_i18n_source(f) for f in files):
+            for rel in catalog_rels(rootp):
+                if rel not in wanted:
+                    wanted.append(rel)
         for rel in list(wanted):
             if rel.endswith(".py"):
                 parent = Path(rel).parent
