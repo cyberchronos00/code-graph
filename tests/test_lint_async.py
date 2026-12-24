@@ -85,8 +85,12 @@ def test_two_writers(lang, state, life, late):
 def test_mcp_tool(monkeypatch):
     from cg_code_graph import mcp_server as M
     monkeypatch.setattr(M, "_st", lambda: GraphStore(db("kotlin")))
-    out = getattr(M.lint_async_state, "fn", M.lint_async_state)()
+    fn = getattr(M.lint_async_state, "fn", M.lint_async_state)
+    out = fn()
     assert "heuristic" in out and "Search.kt:10" in out
+    j = json.loads(fn(format="json"))
+    assert j["confidence"] == "heuristic" and j["findings"]
+    assert all(f["confidence"] == "heuristic" for f in j["findings"])
 
 
 @pytest.mark.parametrize("lang,at,missing", [

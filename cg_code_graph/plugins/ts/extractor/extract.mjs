@@ -544,14 +544,29 @@ function buildVirtualVue(file) {
     if (isHandler) pushStub(`function __tpl_${n++}(${ps}${ps ? ', ' : ''}$event: any) { ${exp} }`, line)
     else pushStub(`function __tpl_${n++}(${ps}) { return (${exp}) }`, line)
   }
-  function visit(node) {
-    if (!node) return
+  function visit(node, branch, siblingIf) {
+    if (!node) return null
     if (node.type === 5) exprStub(node.content && node.content.content, node.loc.start.line, false) // {{ }}
-    if (node.type !== 1 && node.type !== 0) return
+    if (node.type !== 1 && node.type !== 0) return null
     let pushed = 0
+    let nextBranch = branch
+    let chain = null
     if (node.type === 1) {
+      const dir = (name) => (node.props || []).find(p => p.type === 7 && p.name === name)
+      const vif = dir('if'), velseif = dir('else-if'), velse = dir('else')
+      const lab = (t) => String(t || '').replace(/\s+/g, ' ').slice(0, 80)
+      const prev = siblingIf && siblingIf.branch ? String(siblingIf.branch).replace(/^else of /, '') : ''
+      if (vif) {
+        nextBranch = { branch: lab(`if (${(vif.exp && vif.exp.content) || ''})`), branch_line: node.loc.start.line }
+        chain = nextBranch
+      } else if (velseif) {
+        nextBranch = { branch: lab(prev ? `else of ${prev}` : `else of if (${(velseif.exp && velseif.exp.content) || ''})`), branch_line: node.loc.start.line }
+        chain = nextBranch
+      } else if (velse) {
+        nextBranch = { branch: lab(prev ? `else of ${prev}` : (branch ? `else of ${String(branch.branch).replace(/^else of /, '')}` : 'else')), branch_line: node.loc.start.line }
+      }
       const isComp = node.tagType === 1 || (/[A-Z]/.test(node.tag) || node.tag.includes('-'))
-      if (isComp && node.tagType !== 2 && node.tagType !== 3) tags.push({ tag: node.tag, line: node.loc.start.line })
+      if (isComp && node.tagType !== 2 && node.tagType !== 3) tags.push({ tag: node.tag, line: node.loc.start.line, ...(nextBranch || {}) })
       const asLink = (node.props || []).some(p => p.type === 6 && p.name === 'as' && p.value && /^(router-link|nuxt-link|RouterLink|NuxtLink)$/.test(p.value.content))
       const linkTag = /^(NuxtLink|RouterLink|router-link|nuxt-link)$/.test(node.tag) || asLink
       const anchor = node.tag === 'a'
@@ -588,15 +603,22 @@ function buildVirtualVue(file) {
         if (p.arg && p.arg.type === 4 && !p.arg.isStatic) exprStub(p.arg.content, line, false)
       }
     }
-    for (const c of node.children || []) visit(c)
+    let lastIf = null
+    for (const c of node.children || []) {
+      const got = visit(c, nextBranch, lastIf)
+      if (got) lastIf = got
+      else if (c && c.type === 1) lastIf = null
+    }
     while (pushed--) scopeStack.pop()
+    return chain
   }
-  if (T) visit(T)
+  if (T) visit(T, null, null)
   // component tags: emit a reference stub so the checker resolves explicit imports exactly
   for (const tg of tags) {
     const name = pascal(tg.tag)
     tg.name = name
     tg.stub = stubs.length
+    tg.fn = `__tplc_${n}`
     pushStub(`function __tplc_${n++}() { return typeof ${/^[A-Za-z_$][\w$]*$/.test(name) ? name : 'undefined'} }`, tg.line)
     stats.template_component_tags++
   }
@@ -3604,7 +3626,12 @@ for (const sf of sourceFiles) {
             const tplTag = isVue && isTemplateLine(node, sf) && /^__tplc_/.test(enclosingFnName(node))
             const jsxTag = node.parent && (ts.isJsxOpeningElement(node.parent) || ts.isJsxSelfClosingElement(node.parent)) && node.parent.tagName === node
             if (jsxTag) addEdge(cur, t.id, 'RENDERS', r, lineOf(node, sf), t.conf === 'exact' ? 'exact' : 'resolved', { via: ['jsx', ...t.via], ...(branchOf(node.parent, sf) || {}), ...(real.endsWith('.astro') ? jsxIslandAttrs(node.parent) : {}) })
-            else if (tplTag) addEdge(cur, t.id, 'RENDERS', r, lineOf(node, sf), t.conf === 'exact' ? 'exact' : 'resolved', { via: ['template', ...t.via], ...(astroRender.get(`${sf.fileName}#${enclosingFnName(node)}`) || {}) })
+            else if (tplTag) {
+              const info = sfcInfo.get(real)
+              const tg = info && (info.tags || []).find(x => x.fn === enclosingFnName(node))
+              const br = tg && tg.branch ? { branch: tg.branch, branch_line: tg.branch_line } : {}
+              addEdge(cur, t.id, 'RENDERS', r, lineOf(node, sf), t.conf === 'exact' ? 'exact' : 'resolved', { via: ['template', ...t.via], ...br, ...(astroRender.get(`${sf.fileName}#${enclosingFnName(node)}`) || {}) })
+            }
             else if (!['component', 'page', 'layout'].includes(k)) addEdge(cur, t.id, edgeKindFor(t.id), r, lineOf(node, sf), t.conf, { ref: true, via: t.via.length ? t.via : undefined, template: isVue && isTemplateLine(node, sf) || undefined })
           }
         }
@@ -4948,7 +4975,7 @@ for (const [file, info] of sfcInfo) {
     if (already) { stats.components_imported++; continue }
     let target = globalComponents[tg.name]
     if (!(target && fileNode.has(target))) target = derivedComponent(tg.name) || target
-    if (target && fileNode.has(target)) { addEdge(src, fileNode.get(target), 'RENDERS', r, tg.line, 'resolved', { via: ['nuxt-global-component'], tag: tg.tag }); stats.components_global++ }
+    if (target && fileNode.has(target)) { addEdge(src, fileNode.get(target), 'RENDERS', r, tg.line, 'resolved', { via: ['nuxt-global-component'], tag: tg.tag, ...(tg.branch ? { branch: tg.branch, branch_line: tg.branch_line } : {}) }); stats.components_global++ }
     else if (target) stats.components_external++
     else { stats.components_unknown++; stats.unknown_tags[tg.name] = (stats.unknown_tags[tg.name] || 0) + 1 }
   }

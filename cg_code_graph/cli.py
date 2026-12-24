@@ -2145,7 +2145,7 @@ def config_cmd(a) -> int:
     if a.action == "validate":
         path = a.root if os.path.isfile(a.root) else find(a.root)
         if path is None:
-            print(f"no .cg.yaml / .cg.yml in {a.root}: nothing to validate (the file is optional)")
+            print(f"no .cg.yaml / .cg.yml / .codegraph.toml in {a.root}: nothing to validate (the file is optional)")
             return 0
         try:
             cfg = load_file(path)

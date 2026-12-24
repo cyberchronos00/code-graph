@@ -61,7 +61,7 @@ Ids and which spellings resolve: the language pages ([Swift](swift.md), [Kotlin]
 
 | group | kinds |
 |---|---|
-| Calls and types | `CALLS`✓, `IMPLEMENTED_BY`✓, `OVERRIDDEN_BY`✓, `BOUND_TO`✓, `EXTENDS`, `IMPLEMENTS`, `USES_TRAIT`, `INSTANTIATES`, `INJECTS`, `REFERENCES`, `REFERENCES_TYPE` |
+| Calls and types | `CALLS`✓, `IMPLEMENTED_BY`✓, `OVERRIDDEN_BY`✓, `BOUND_TO`✓, `EXTENDS`, `IMPLEMENTS`, `USES_TRAIT`, `INSTANTIATES`, `INJECTS`, `REFERENCES`, `REFERENCES_TYPE`. `INSTANTIATES` / JSX and Vue `RENDERS` inside `if` / `switch` / `when` / `match` / `v-if` carry `attrs.branch` and `attrs.branch_line`; `impact` follows them |
 | HTTP and jobs | `ROUTES_TO`✓, `USES_MIDDLEWARE`✓, `HANDLED_BY`✓, `SCHEDULES`✓, `DISPATCHES`✓, `LISTENED_BY`✓, `OBSERVED_BY`, `BINDS` |
 | Data | `READS_COLUMN`✓, `WRITES_COLUMN`✓, `MENTIONS_COLUMN`✓, `READS_TABLE`✓, `WRITES_TABLE`✓, `USES_CONNECTION`✓, `REGISTERS_CONNECTION`✓, `READS_CONFIG`✓, `WRITES_CONFIG`✓, `READS_ENV`✓, `REFERS_TO`✓, `CONFIGURED_BY`✓, `CONFIG_CONTAINS`✓, `MAPS_TO_TABLE`, `HAS_RELATION`, `CONTAINS`, `DEFINES` |
 | UI | `RENDERS`✓, `USES_COMPOSABLE`✓, `USES_STORE`✓, `HTTP_CALLS`✓, `MATCHES_ROUTE`✓ (combined DB, or one graph that holds both frontend and backend), `USES_LAYOUT`, `USES_I18N`✓, `NAVIGATES_TO` |

@@ -1,4 +1,4 @@
-"""Project config file: `.cg.yaml` (or `.cg.yml`) at the indexed root, discovered automatically.
+"""Project config file: `.cg.yaml` (or `.cg.yml`, or `.codegraph.toml`) at the indexed root, discovered automatically.
 
 Records project-specific knowledge once, for the CLI, the MCP server and the visual view:
 
@@ -64,7 +64,7 @@ import re
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-CONFIG_NAMES = (".cg.yaml", ".cg.yml")
+CONFIG_NAMES = (".cg.yaml", ".cg.yml", ".codegraph.toml")
 SCHEMA: dict[str, set | None] = {     # top-level key -> allowed sub-keys (None: a scalar or list value)
     "version": None, "python": {"source_roots"}, "exclude": None, "skip_dirs": {"add", "keep"},
     "frameworks": {"add", "remove"}, "auth": {"extra_patterns"}, "secret": {"extra_patterns"}, "gates": None,
@@ -700,20 +700,43 @@ def rust_targets(v, where: str) -> str:
 
 def load(root: str | Path) -> dict:
     """{"file": ".cg.yaml", "python": {...}, "exclude": [...], ..., "ignored_keys": [...]} or {} without a config
-    file. Raises ConfigError for a file cg cannot use."""
+    file. Raises ConfigError for a file cg cannot use. `.cg.yaml` / `.cg.yml` win over `.codegraph.toml`; when both
+    exist, `lossy` lists concatenate so `cg roundtrip` sees names from either file (#88)."""
+    root = Path(root)
     p = find(root)
-    return load_file(p) if p is not None else {}
+    cfg = load_file(p) if p is not None else {}
+    toml = root / ".codegraph.toml"
+    if toml.is_file() and (p is None or p.name != ".codegraph.toml"):
+        extra = load_file(toml)
+        names = list(dict.fromkeys((cfg.get("lossy") or []) + (extra.get("lossy") or [])))
+        if names:
+            if not cfg:
+                cfg = extra
+            else:
+                cfg["lossy"] = names
+        elif not cfg:
+            cfg = extra
+    return cfg
 
 
 def load_file(p: str | Path) -> dict:
-    import yaml
     p = Path(p)
     try:
-        data = yaml.safe_load(p.read_text(encoding="utf-8"))
-    except yaml.YAMLError as ex:
-        raise ConfigError(f"{p.name}: not valid YAML ({str(ex).splitlines()[0]})") from None
+        text = p.read_text(encoding="utf-8")
     except OSError as ex:
         raise ConfigError(f"{p}: cannot read ({ex.strerror})") from None
+    if p.suffix == ".toml":
+        import tomllib
+        try:
+            data = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as ex:
+            raise ConfigError(f"{p.name}: not valid TOML ({ex})") from None
+        return parse(data, p.name)
+    import yaml
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as ex:
+        raise ConfigError(f"{p.name}: not valid YAML ({str(ex).splitlines()[0]})") from None
     return parse(data, p.name)
 
 
@@ -864,6 +887,8 @@ def effective(root: str | Path, python_roots: list[str] | None = None, gates: st
         row("gates", gates, "flag --gates")
     else:
         row("gates", cfg.get("gates"), f"{fname} gates" if cfg.get("gates") else "none")
+    if cfg.get("lossy"):
+        row("lossy", cfg["lossy"], f"{fname} lossy")
     pl = cfg.get("plans") or {}
     if plans_dir:
         row("plans.dir", plans_dir, "flag --plans-dir")

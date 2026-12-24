@@ -86,6 +86,8 @@ Django model fields stay the Django plugin's own `field:` nodes.
 An unknown receiver adds no edge. Writes are assignment, augmented assignment, `del`, in-place list / dict / set / deque methods (`via: mutating`), and item assignment (`self.cache[k] = v`, `via: item`).
 Test-code accesses are `TEST_USES`.
 
+An `INSTANTIATES` edge (`Cart(...)`, `Item(...)`) inside `if` / `else` / a ternary / a `match` case carries `branch` and `branch_line`. `cg impact Cart` lists those constructors as callers and prints the branch. `cg tests Cart` follows the same construction.
+
 ## Mail and SMS clients
 
 `SendGridAPIClient(key).send`, `twilio.rest.Client(sid, token).messages.create`, `PostmarkClient`, `resend.Emails.send`,

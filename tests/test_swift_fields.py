@@ -113,6 +113,20 @@ def test_construction_branches():
     assert "branch" not in e[("method:Picker.reset", "class:Store", "INSTANTIATES", 37)]
 
 
+def test_impact_and_tests_follow_construction():
+    """A view that is only constructed still has callers; impact prints the enclosing branch; tests follow it."""
+    st = GraphStore(db())
+    callers = {c["id"]: c for c in Q.impact(st, "Picker")["callers"]}
+    assert "function:screen" in callers
+    assert callers["function:screen"].get("branch") in ("case .settings", "else of if editing")
+    out = subprocess.run([sys.executable, "-m", "cg_code_graph.cli", "impact", "Picker", "--db", str(db())],
+                         cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    assert "screen" in out and ("case .settings" in out or "else of if editing" in out)
+    covering = Q.tests_covering(st, "Picker")
+    names = [t.get("name") or t.get("fqn") or t.get("test") or "" for t in covering["direct"]]
+    assert any("testPickerConstructed" in n for n in names), names
+
+
 def test_readers_writers_queries():
     st = GraphStore(db())
     w = Q.writers(st, "Store.level")

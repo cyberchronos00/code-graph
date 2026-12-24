@@ -1252,21 +1252,23 @@ def _access_text(st, spec: str, what: str, limit: int, connection: str | None = 
 
 
 @tool
-def roundtrip(prop: str = "", include_tests: bool = False) -> str:
+def roundtrip(prop: str = "", include_tests: bool = False, format: str = "text") -> str:
     """Heuristic (#88): does a stored property `Type.prop` round-trip through a lossy transform? Each write site with
-    the lossy call it passes through (clamp, min/max, round, truncating casts, `fit*`, `.cg.yaml` `lossy:` names,
-    `@cg-lossy` functions; within the function plus one hop through direct callers), each read site that seeds UI
-    state (init, onAppear, remember, useState(initial), mounted), and un-narrowed ranges drawn next to such a read.
-    Findings are heuristic evidence with file:line, not proof. An empty `prop` (or `*`) checks every stored property
-    in one pass and lists only the round trips."""
+    the lossy call it passes through (clamp, min/max, round, truncating casts, `fit*`, `.cg.yaml` / `.codegraph.toml`
+    `lossy:` names, `@cg-lossy` functions; within the function plus one hop through direct callers), each read site
+    that seeds UI state (init, onAppear, remember, useState(initial), mounted), and un-narrowed ranges drawn next to
+    such a read. Findings are heuristic evidence with file:line, not proof. An empty `prop` (or `*`) checks every
+    stored property in one pass and lists only the round trips. `format` `json` returns the same findings as JSON."""
     from . import roundtrip as RT
     if prop.strip() in ("", "*"):
-        return RT.render_all(RT.roundtrip_all(_st(), include_tests=include_tests))
-    return RT.render(RT.roundtrip(_st(), prop, include_tests=include_tests))
+        res = RT.roundtrip_all(_st(), include_tests=include_tests)
+        return RT.to_json(res) if format == "json" else RT.render_all(res)
+    res = RT.roundtrip(_st(), prop, include_tests=include_tests)
+    return RT.to_json(res) if format == "json" else RT.render(res)
 
 
 @tool
-def lint_async_state(include_tests: bool = False, limit: int = 80, rules: str = "") -> str:
+def lint_async_state(include_tests: bool = False, limit: int = 80, rules: str = "", format: str = "text") -> str:
     """Heuristic (#88 phase 3); `rules` is a comma-separated subset (default all). stale-async-result: a write of
     stored / UI state inside Task / launch / useEffect / async function / async def code after an await, using the
     awaited result of an input-dependent request, with no cancellation check and no comparison against a token / ID /
@@ -1274,9 +1276,12 @@ def lint_async_state(include_tests: bool = False, limit: int = 80, rules: str = 
     (init, onAppear, useEffect, LaunchedEffect) and by async code after an await or a completion callback.
     incomplete-cache-key: a cache / memo store whose key leaves out a parameter or instance field the cached value
     uses. echo-suppression: state that is written with a guard flag set (`isApplyingRemote`, `lastSent…`) so its
-    observer returns early, but is also written from async code without the guard. file:line evidence; not proof."""
+    observer returns early, but is also written from async code without the guard. file:line evidence; not proof.
+    `format` `json` returns the findings as JSON (`confidence: heuristic` on the result and each finding)."""
     from . import lint_async as LA
     res = LA.lint(_st(), include_tests=include_tests, rules=[r.strip() for r in rules.split(",") if r.strip()] or None)
+    if format == "json":
+        return json.dumps(res, indent=1, default=str)
     lines = LA.render(res).split("\n")
     return "\n".join(lines[:1 + 3 * limit]) + (f"\n… +{len(res['findings']) - limit} more" if len(res["findings"]) > limit else "")
 

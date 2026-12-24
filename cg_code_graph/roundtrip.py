@@ -2,7 +2,7 @@
 
 For each write site of a stored property (WRITES_PROP), report whether the written expression passes through a lossy
 call (clamp, min / max, round / floor / ceil, truncating casts, quantize, `fit*` / gamut-map names, the project's
-`.cg.yaml` `lossy:` names, functions tagged `@cg-lossy` in their doc comment). The data flow followed is the
+`.cg.yaml` / `.codegraph.toml` `lossy:` names, functions tagged `@cg-lossy` in their doc comment). The data flow followed is the
 statement itself, a local assigned earlier in the same function, and one hop through direct callers when the written
 value is a parameter. For each read site (READS_PROP), report whether it seeds UI state: an initializer /
 constructor, `onAppear` / `.task`, `remember` / `mutableStateOf`, `useState(initial)` / `useRef`, `mounted` /
@@ -46,17 +46,18 @@ SEED_TEXT = (("onAppear", re.compile(r"\.onAppear\b|\bonAppear\s*\(")), ("task",
 
 
 def lossy_names(st: GraphStore, root: str | None) -> tuple[list[str], list[str]]:
-    """(name globs, sources): built-in defaults, `.cg.yaml` `lossy:`, functions tagged `@cg-lossy`."""
+    """(name globs, sources): built-in defaults, `.cg.yaml` / `.codegraph.toml` `lossy:`, functions tagged `@cg-lossy`."""
     names, src = list(DEFAULT_LOSSY), ["built-in"]
     if root:
         try:
             from . import config
-            extra = config.load(root).get("lossy") or []
+            cfg = config.load(root)
+            extra = cfg.get("lossy") or []
         except Exception:     # noqa: BLE001 - a broken config is reported by `cg index`, not here
-            extra = []
+            extra, cfg = [], {}
         if extra:
             names += extra
-            src.append(".cg.yaml lossy")
+            src.append(f"{cfg.get('file', '.cg.yaml')} lossy")
     tagged = [r["name"] for r in st.q("SELECT DISTINCT name FROM nodes WHERE kind IN ('function','method') AND doc LIKE '%@cg-lossy%'")]
     if tagged:
         names += tagged

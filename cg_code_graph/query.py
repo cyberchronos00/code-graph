@@ -1030,6 +1030,12 @@ def _hop_of(e) -> dict:
         hop["omits_default"], hop["default_of"] = a.get("omits_default"), a.get("default_of")
     if e["kind"] in ("CALLS", "TEST_CALLS") and e["attrs"] and '"accessor"' in e["attrs"]:
         hop["accessor"] = json.loads(e["attrs"]).get("accessor")   # inside `didSet { }` / `get { }` (Swift, #72)
+    if e["kind"] in ("INSTANTIATES", "RENDERS", "CALLS") and e["attrs"] and '"branch"' in e["attrs"]:
+        a = json.loads(e["attrs"])
+        if a.get("branch"):
+            hop["branch"] = a["branch"]
+            if a.get("branch_line") is not None:
+                hop["branch_line"] = a["branch_line"]
     if e["gate"]:
         hop["gated"] = e["gate"]
         hop["guard"] = json.loads(e["attrs"] or "{}").get("guard")
@@ -1356,7 +1362,9 @@ def _first_hop(path: list[dict] | None) -> dict:
     h = path[0]
     return {"edge": h["kind"], **({"how": h["how"]} if h.get("how") else {}), **({"via": h["via"]} if h.get("via") else {}),
             **({"accessor": h["accessor"]} if h.get("accessor") else {}),
-            **({"omits_default": h["omits_default"], "default_of": h.get("default_of")} if h.get("omits_default") else {})}
+            **({"omits_default": h["omits_default"], "default_of": h.get("default_of")} if h.get("omits_default") else {}),
+            **({"branch": h["branch"]} if h.get("branch") else {}),
+            **({"branch_line": h["branch_line"]} if h.get("branch_line") is not None else {})}
 
 
 def with_generated(row: dict) -> dict:
@@ -1518,6 +1526,8 @@ def caller_label(c: dict) -> str:
         lab += f"  ({c['accessor']})"
     if c.get("in_property"):                     # a type node: the call is in a property of that type (#72)
         lab += "  (in a property)"
+    if c.get("branch"):                          # construction / render inside if / switch / when / match (#88)
+        lab += f"  ({c['branch']})"
     if c.get("candidate"):
         co = c.get("candidate_of") or {}
         lab += f"  (candidate, 1 of {co['count']} methods named {co['name']})" if co.get("count") else CANDIDATE_LABEL

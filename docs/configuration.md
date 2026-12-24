@@ -1,6 +1,6 @@
 # Configuration
 
-code-graph indexes a project with zero configuration. A `.cg.yaml` (or `.cg.yml`) at the indexed root is optional. The CLI, the MCP `index` tool and the visual view read it on every index. Command-line flags take precedence.
+code-graph indexes a project with zero configuration. A `.cg.yaml` (or `.cg.yml`) at the indexed root is optional. `.codegraph.toml` is read the same way when no YAML file is present; when both exist, YAML is the project file and `lossy` lists concatenate. The CLI, the MCP `index` tool and the visual view read it on every index. Command-line flags take precedence.
 
 ## Project file
 
@@ -62,7 +62,7 @@ jobs:
 surface:
   ignore:                              # accepted `cg surface` findings; reason is required
     - {finding: unguarded, path: "app/Http/Controllers/HealthController.php", reason: public health probe}
-lossy: [squash, "toDisplay*"]          # extra lossy-transform names / globs for `cg roundtrip`
+lossy: [squash, "toDisplay*"]          # extra lossy-transform names / globs for `cg roundtrip` (also `.codegraph.toml`)
 diff_impact:
   deep_paths: ["src/billing/**", "Ledger"]   # `cg diff-impact`: matching symbols get 2 hops
   siblings: true                             # `cg diff-impact`: add the `Siblings not changed` section by default
@@ -92,7 +92,7 @@ Comments in the file are the meanings. Flags and env vars that override a key:
 
 The settings are stored with the graph, so `cg serve`, `cg routes`, `cg plan` and the MCP server read plans, auth patterns and presets from the DB without repeating the flags.
 
-`cg config show [ROOT]` prints each effective value and where it comes from (flag, `.cg.yaml`, preset or detection); `--json` prints the same as data. `cg config validate [ROOT]` checks the file and exits 2 when it is invalid. Unknown top-level keys are kept and listed under `stats.config.ignored_keys`; validate suggests a likely typo (`skip_dir` → `skip_dirs`).
+`cg config show [ROOT]` prints each effective value and where it comes from (flag, `.cg.yaml` / `.codegraph.toml`, preset or detection); `--json` prints the same as data. `cg config validate [ROOT]` checks the file and exits 2 when it is invalid. Unknown top-level keys are kept and listed under `stats.config.ignored_keys`; validate suggests a likely typo (`skip_dir` → `skip_dirs`).
 
 ## Graph DB aliases
 

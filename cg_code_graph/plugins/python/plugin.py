@@ -85,6 +85,76 @@ def _recv_attr(prog, call, tgt) -> dict:
     return {"recv": list(r)} if r else {}
 
 
+_PY_PARENTS: dict[int, dict] = {}
+_PY_BRANCH_STOP = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda, ast.Module)
+
+
+def _py_parents(root: ast.AST) -> dict:
+    """Child -> parent for every node under `root` (cached for the index run)."""
+    key = id(root)
+    got = _PY_PARENTS.get(key)
+    if got is not None:
+        return got
+    parents: dict = {}
+    for n in ast.walk(root):
+        for c in ast.iter_child_nodes(n):
+            parents[c] = n
+    _PY_PARENTS[key] = parents
+    return parents
+
+
+def _py_in(node: ast.AST | None, target: ast.AST) -> bool:
+    return node is not None and (node is target or any(n is target for n in ast.walk(node)))
+
+
+def _py_in_nodes(nodes, target: ast.AST) -> bool:
+    return any(_py_in(n, target) for n in nodes or ())
+
+
+def construction_branch(call: ast.AST, root: ast.AST) -> dict:
+    """The innermost `if` / `else` / ternary / `match` case around a construction (#88): attrs.branch
+    (`if editing`, `else of if editing`, `case 'cart'`) and attrs.branch_line. A construction in the
+    condition itself is not in a branch."""
+    parents = _py_parents(root)
+    prev, x = call, parents.get(call)
+    while x is not None and not isinstance(x, _PY_BRANCH_STOP):
+        if isinstance(x, ast.If):
+            if _py_in(x.test, call):
+                prev, x = x, parents.get(x)
+                continue
+            try:
+                cond = ast.unparse(x.test)
+            except Exception:  # noqa: BLE001
+                cond = "…"
+            lab = f"if {cond}"
+            if _py_in_nodes(x.orelse, call):
+                lab = "else of " + lab
+            return {"branch": re.sub(r"\s+", " ", lab)[:80], "branch_line": x.lineno}
+        if isinstance(x, ast.IfExp):
+            if _py_in(x.test, call):
+                prev, x = x, parents.get(x)
+                continue
+            try:
+                cond = ast.unparse(x.test)
+            except Exception:  # noqa: BLE001
+                cond = "…"
+            lab = f"{cond} ?"
+            if _py_in(x.orelse, call):
+                lab = "else of " + lab
+            return {"branch": re.sub(r"\s+", " ", lab)[:80], "branch_line": x.lineno}
+        if isinstance(x, ast.Match):
+            for case in x.cases:
+                if _py_in_nodes(case.body, call):
+                    try:
+                        pat = ast.unparse(case.pattern)
+                    except Exception:  # noqa: BLE001
+                        pat = "…"
+                    lab = "case _" if pat == "_" else f"case {pat}"
+                    return {"branch": re.sub(r"\s+", " ", lab)[:80], "branch_line": getattr(case.pattern, "lineno", x.lineno)}
+        prev, x = x, parents.get(x)
+    return {}
+
+
 # #78: steps one top-level type inference may take (nested infer calls); beyond it the type is unknown
 INFER_BUDGET = 5000
 
@@ -1619,9 +1689,10 @@ class PythonPlugin(LanguagePlugin):
             dflt = _default_call_params(f.node)
             for sub in calls:
                 da = {"default_arg": dflt[id(sub)]} if id(sub) in dflt else {}
+                br = construction_branch(sub, f.node)
                 for tgt, conf, via in prog.resolve_call(sub, ctx):
                     if isinstance(tgt, ClassInfo):
-                        b.add_edge(f.id, tgt.id, "INSTANTIATES", f.file, sub.lineno, conf, **da)
+                        b.add_edge(f.id, tgt.id, "INSTANTIATES", f.file, sub.lineno, conf, **da, **br)
                         init = prog.find_method(tgt, "__init__")
                         if init:
                             b.add_edge(f.id, init.id, "CALLS", f.file, sub.lineno, conf, via="constructor", **da)
@@ -1739,9 +1810,10 @@ class PythonPlugin(LanguagePlugin):
             for sub in ast.walk(st):
                 if not isinstance(sub, ast.Call):
                     continue
+                br = construction_branch(sub, st)
                 for tgt, conf, via in prog.resolve_call(sub, ctx):
                     if isinstance(tgt, ClassInfo):
-                        b.add_edge(src, tgt.id, "INSTANTIATES", file, sub.lineno, conf)
+                        b.add_edge(src, tgt.id, "INSTANTIATES", file, sub.lineno, conf, **br)
                         init = prog.find_method(tgt, "__init__")
                         if init:
                             b.add_edge(src, init.id, "CALLS", file, sub.lineno, conf, via="constructor")
