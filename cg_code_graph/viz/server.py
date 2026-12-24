@@ -2,7 +2,7 @@
 
 Stdlib HTTP server, read-only. Static page + vendored Cytoscape.js/fcose (no CDN). JSON API:
   /api/search?q=&kind=&fuzzy=1    node lookup (fuzzy: the query's characters in order)
-  /api/stats                      node / edge counts by kind, entry points by kind, edges by confidence (landing page)
+  /api/stats                      node / edge counts by kind, entry points by kind, edges by confidence, files, symbols
   /api/graph?mode=&spec=&spec=&min_conf=&sinks=   subgraph = union of the query's evidence paths
   /api/node?id=                   docblock, file:line, source snippet, in/out edges with evidence
   /api/presets                    canned queries: --presets FILE or .cg.yaml viz.presets, the sample-app presets that
@@ -171,6 +171,14 @@ def make_handler(app: App):
                 except Exception as e:  # noqa: BLE001
                     self._send(400, json.dumps(_api_error(app, u.path, parse_qs(u.query), e)).encode())
                 return
+            if u.path == "/favicon.ico":
+                icon = (b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+                        b"<path d='M4 8L12 3.5M4 8L12 12.5' stroke='#111827' stroke-width='1.4'/>"
+                        b"<circle cx='4' cy='8' r='2.8' fill='#2563EB'/>"
+                        b"<circle cx='12' cy='3.5' r='2.4' fill='#0D9488'/>"
+                        b"<circle cx='12' cy='12.5' r='2.4' fill='#D97706'/></svg>")
+                self._send(200, icon, "image/svg+xml")
+                return
             rel = "index.html" if u.path in ("/", "") else u.path.lstrip("/")
             p = (STATIC / rel).resolve()
             if not str(p).startswith(str(STATIC.resolve())) or not p.is_file():
@@ -215,8 +223,9 @@ def _write_html(st: GraphStore, g: dict, out: str, title: str) -> str:
     for name in ("cytoscape.min.js", "layout-base.js", "cose-base.js", "cytoscape-fcose.js"):
         js = (STATIC / "vendor" / name).read_text().replace("</script", "<\\/script")
         html = html.replace(f'<script src="vendor/{name}"></script>', f"<script>{js}</script>")
-    js = (STATIC / "layered.js").read_text().replace("</script", "<\\/script")
-    html = html.replace('<script src="layered.js"></script>', f"<script>{js}</script>")
+    for name in ("layered.js", "hash.js"):
+        js = (STATIC / name).read_text().replace("</script", "<\\/script")
+        html = html.replace(f'<script src="{name}"></script>', f"<script>{js}</script>")
     css = (STATIC / "app.css").read_text()
     html = html.replace('<link rel="stylesheet" href="app.css">', f"<style>{css}</style>")
     data = json.dumps({"graph": g, "details": details, "title": title}, default=str)

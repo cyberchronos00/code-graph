@@ -12,25 +12,25 @@ Watch the [visual view demo](media/cg-view-demo.mp4).
 
 ## What you can do
 
-- **Landing.** Project, index time, counts, a search box (kind chips, fuzzy short names, ↑/↓/Enter) and starter cards. Starters come from `--presets FILE` or `viz.presets`, then sample presets whose targets are in the graph, then queries derived from the graph ([viz presets and starter queries](configuration.md#viz-presets-and-starter-queries)).
-- **Query.** Modes `reaches`, `impact`, `downstream` (with sinks), `path` and `plan overlay`. Path mode has **From** and **To** fields, plus **Add stop** for optional waypoints; each field has its own suggestions. Other modes keep one spec box (comma-separated specs); picking a suggestion replaces only the segment after the last comma. Filters: min confidence and sinks. The subgraph is the union of the evidence paths. If plan or path is given a single symbol, the error says so and **open in impact** switches to impact for that symbol.
-- **Layout.** Impact, downstream and path draw in layers; reaches and plan overviews use fcose with module boxes. Wide layers fold into clusters; click a cluster or a folded box to open it.
-- **Detail.** Click a node for file:line, a source snippet, evidence edges and actions that run a new query (`impact of this`, `downstream of this`, `path from here`). Copy id, FQN or the `cg impact` command. Drag the panel edge to resize it; the width is remembered.
+- **Landing.** `/` opens on the dotted canvas with a search-first starter strip: search (`/` focuses it), 3–5 preset chips from `/api/presets`, and a quiet `N files · M symbols` line from `/api/stats`. A URL with `spec=` skips the landing page. Starters come from `--presets FILE` or `viz.presets`, then sample presets whose targets are in the graph, then queries derived from the graph ([viz presets and starter queries](configuration.md#viz-presets-and-starter-queries)).
+- **Query.** The toolbar is one 48 px row: **Explore** | **Impact** | **Path**, search, **Presets**, a depth stepper (1–4), **Layered** / **Cluster**, and **Filters** (min confidence, sinks, reaches / downstream / plan). Path mode has **From** and **To** fields, plus **Add stop**. The subgraph is the union of the evidence paths. If plan or path is given a single symbol, the error says so and **open in impact** switches to impact for that symbol.
+- **Layout.** Impact draws depth 0 → N left to right (`Target`, `Direct (1)`, `Indirect (2)`…). Downstream and path stay layered; reaches and plan overviews use the cluster layout. A module or depth band with more than 8 callers folds into a counted cluster (`auth/ (+14 callers)`). Compound module boxes appear only when two or more visible nodes share the module. Click a cluster to open it.
+- **Detail.** Click a node for a dismissible inspector card: file:line, a source snippet, evidence edges and actions that run a new query (`impact of this`, `downstream of this`, `path from here`). Copy id, FQN or the `cg impact` command.
 - **Search default.** Enter on a hit runs the default query for its kind: reaches for tables, columns, config, env and external systems; downstream for pages and routes; impact otherwise. External nodes are grouped by protocol.
 - **Plan overlay.** Loads a plan on top of the graph. Colours mark planned nodes, modified targets, gaps and forbidden paths ([Planned changes](plans.md)).
-- **Share.** The URL hash stores the query (every path segment: source, waypoints, target), selection and layout. **Copy link** copies it.
+- **Share.** The URL hash stores mode, spec, depth, layout, theme, selection and expanded clusters. **Copy permalink** copies it.
 
-Layered views read left to right: impact (entry points, then the target), downstream (source, then sinks), path (the specs in order). A layer with more than 12 nodes folds into counted clusters. Click a cluster to show its next 20 members; Esc folds it. In the force-directed view, nodes sit in module boxes (columns by table). Click a folded box to open it; double-click an open box to fold it.
+Layered views read left to right: impact (target, then callers by depth), downstream (source, then sinks), path (the specs in order). A layer with more than 8 nodes folds into counted clusters. Click a cluster to show its next 20 members; Esc folds it. In the cluster layout, nodes sit in module boxes only when the module has two or more visible nodes. Click a folded box to open it; double-click an open box to fold it.
 
 ## Reading the graph
 
 Colour is the node kind. Tool endpoints and agents with a known `framework` use that framework's colour (MCP, OpenAI, Anthropic, LangChain, OpenAI Agents, LlamaIndex, LangGraph, Vercel). An agent is grouped with the tools it offers. `observed_route` nodes group as observed routes; `client_source` / `client_sink` group as client sources / sinks. `MATCHES_OBSERVED` and `FLOWS_TO` draw as cross-service edges. A diamond marks an entry point (its kind is in the label), a star marks the query target, and a dashed red border means the node is gated for the indexed scenario. Edges encode confidence as well as colour: solid for exact, dashed for resolved, dotted for heuristic. **edges: confidence** / **edges: protocol** switches cross-service edges (`SENDS_TO`, `RECEIVED_BY`, `HTTP_CALLS`, `CONNECTS_TO` to a broker, …) to a protocol colour; dash and width still show confidence. The legend lists only what this view contains, including protocol colours when that mode is on; click a kind to dim the rest.
 
-Hover a node for its full name, kind, file:line and confidence. The first fit shows every node. When leaf labels would fall under 11 px, zoom to the target; cluster, module and selected labels stay visible zoomed out. **List** (`l`) shows the same subgraph as a tree. **Theme** cycles auto (follows the system theme), light and dark.
+Hover or select a node to keep its 1-hop neighbourhood and dim the rest. Resting labels drop repeated module prefixes; the full path is in the tooltip and inspector. Labels hide below 10 px when zoomed out; the target, selection and hover stay visible. Zoom sits in a pill at the bottom-right of the canvas (`+`, `−`, **Fit**, **100%**). **List** (`l`) shows the same subgraph as a tree. **Theme** toggles light and dark (the first visit follows the system theme).
 
 ## Keyboard
 
-`/` search, `Enter` run, `Esc` fold or close, `f` fit, `+` `-` zoom, `0` reset, arrows move along callers and callees, `l` list view, `?` shortcut list.
+`/` search, `Enter` run or inspect, `Esc` clear selection or close a popover, `Tab` moves toolbar → canvas → inspector, `F` fit, `+` `-` zoom, arrows step through neighbours, `E` expand / collapse, `l` list view, `?` shortcut list.
 
 ## Export
 

@@ -4,78 +4,141 @@
 <meta charset="utf-8">
 <title>code-graph view</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 8L12 3.5M4 8L12 12.5' stroke='%231d2330' stroke-width='1.4'/%3E%3Ccircle cx='4' cy='8' r='2.8' fill='%230072B2'/%3E%3Ccircle cx='12' cy='3.5' r='2.4' fill='%23009E73'/%3E%3Ccircle cx='12' cy='12.5' r='2.4' fill='%23D55E00'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 8L12 3.5M4 8L12 12.5' stroke='%23111827' stroke-width='1.4'/%3E%3Ccircle cx='4' cy='8' r='2.8' fill='%232563EB'/%3E%3Ccircle cx='12' cy='3.5' r='2.4' fill='%230D9488'/%3E%3Ccircle cx='12' cy='12.5' r='2.4' fill='%23D97706'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <header>
-  <a class="brand" id="home" href="#" title="start page: overview, search and starter queries">code-graph</a>
-  <div class="grp query">
-    <select id="mode" title="query" aria-label="query mode">
-      <option value="impact" title="callers of the spec, up to entry points">impact</option>
-      <option value="reaches" title="what depends on the spec (tables, connections, keys), with entry kinds and gates">reaches</option>
-      <option value="downstream" title="what the spec depends on, down to sinks">downstream</option>
-      <option value="path" title="one evidence path: source, [via…,] target">path</option>
-      <option value="plan" title="planned-change overlay (plans/&lt;name&gt;.yaml)">plan</option>
-    </select>
-    <div class="specbox" id="specbox"><input id="spec" aria-label="query spec" list="sugg" placeholder="Search a symbol, table, route…" title="spec(s), comma separated: Class::method, table.column, page:/route, connection:x, request_key:timezone" autocomplete="off"><datalist id="sugg"></datalist></div>
+  <div class="zone left">
+    <a class="brand" id="home" href="#" title="start page" aria-label="code-graph home">cg</a>
+    <div class="modes" id="modes" role="tablist" aria-label="query mode">
+      <button type="button" role="tab" data-ui-mode="explore" aria-selected="true">Explore</button>
+      <button type="button" role="tab" data-ui-mode="impact" aria-selected="false">Impact</button>
+      <button type="button" role="tab" data-ui-mode="path" aria-selected="false">Path</button>
+    </div>
+    <div class="specbox" id="specbox">
+      <input id="spec" aria-label="Search symbol, file, or query" list="sugg" placeholder="Search symbol, file, or query…" title="spec(s), comma separated" autocomplete="off" aria-autocomplete="list" aria-controls="sugglist">
+      <datalist id="sugg"></datalist>
+      <ul id="sugglist" class="suggest" role="listbox" hidden></ul>
+    </div>
     <div class="pathbox" id="pathbox" hidden>
       <label class="pathlab">From <input id="pathfrom" aria-label="path source" list="suggfrom" placeholder="source" autocomplete="off"><datalist id="suggfrom"></datalist></label>
       <span id="pathstops"></span>
       <button type="button" id="addstop" title="optional waypoint between source and target">Add stop</button>
       <label class="pathlab">To <input id="pathto" aria-label="path target" list="suggto" placeholder="target" autocomplete="off"><datalist id="suggto"></datalist></label>
     </div>
-    <button id="go">Show</button>
-  </div>
-  <div class="grp filters">
-    <select id="minconf" title="minimum edge confidence" aria-label="minimum edge confidence">
-      <option value="heuristic">≥ heuristic</option><option value="resolved">≥ resolved</option><option value="exact">exact only</option>
-    </select>
-    <select id="sinks" title="downstream sinks" aria-label="downstream sinks">
-      <option value="table,column">sinks: tables (via columns)</option>
-      <option value="table">sinks: tables (direct only)</option>
-      <option value="table,column,route">sinks: tables + routes</option>
-      <option value="route,http">sinks: routes + http</option>
-      <option value="">sinks: all</option>
+    <button type="button" id="presetsbtn" aria-haspopup="true" aria-expanded="false" aria-controls="presetspop">Presets ▾</button>
+    <div id="presetspop" class="pop" role="menu" hidden></div>
+    <button type="button" id="go" hidden>Show</button>
+    <select id="mode" hidden aria-hidden="true" tabindex="-1">
+      <option value="impact">impact</option>
+      <option value="reaches">reaches</option>
+      <option value="downstream">downstream</option>
+      <option value="path">path</option>
+      <option value="plan">plan</option>
     </select>
   </div>
-  <button id="more" class="more" title="view options" aria-haspopup="true" aria-expanded="false" aria-controls="viewgrp">⋯</button>
-  <div class="grp view" id="viewgrp">
-    <select id="layout" title="layout" aria-label="layout">
+  <div class="zone mid">
+    <div class="depth" role="group" aria-label="depth">
+      <button type="button" id="depthdec" aria-label="decrease depth">−</button>
+      <span id="depthval" aria-live="polite">4</span>
+      <button type="button" id="depthinc" aria-label="increase depth">+</button>
+    </div>
+    <div class="layouttog" role="group" aria-label="layout">
+      <button type="button" data-layout="layered" aria-pressed="true">Layered</button>
+      <button type="button" data-layout="fcose" aria-pressed="false">Cluster</button>
+    </div>
+    <button type="button" id="filtersbtn" aria-haspopup="true" aria-expanded="false" aria-controls="filterspop">Filters</button>
+    <div id="filterspop" class="pop" hidden>
+      <label>Min confidence
+        <select id="minconf" title="minimum edge confidence" aria-label="minimum edge confidence">
+          <option value="heuristic">≥ heuristic</option><option value="resolved">≥ resolved</option><option value="exact">exact only</option>
+        </select>
+      </label>
+      <label>Sinks
+        <select id="sinks" title="downstream sinks" aria-label="downstream sinks">
+          <option value="table,column">tables (via columns)</option>
+          <option value="table">tables (direct only)</option>
+          <option value="table,column,route">tables + routes</option>
+          <option value="route,http">routes + http</option>
+          <option value="">all</option>
+        </select>
+      </label>
+      <label>Query
+        <select id="querymode" aria-label="query kind">
+          <option value="impact">impact</option>
+          <option value="reaches">reaches</option>
+          <option value="downstream">downstream</option>
+          <option value="path">path</option>
+          <option value="plan">plan</option>
+        </select>
+      </label>
+    </div>
+    <select id="layout" hidden aria-hidden="true" tabindex="-1">
       <option value="auto">layout: auto</option><option value="layered">layout: layered</option><option value="fcose">layout: clustered</option>
     </select>
-    <button id="collapse" title="fold every module / caller cluster">collapse all</button>
-    <button id="expand" title="open every module / caller cluster">expand all</button>
-    <button id="fit" title="fit the whole view">fit</button>
-    <button id="copylink" title="copy a link to this view (query, layout, open clusters, selection)">copy link</button>
-    <button id="exportpng" title="download the whole drawing as a 2x PNG">PNG</button>
-    <button id="exportjson" title="download the visible subgraph as JSON">JSON</button>
-    <button id="listbtn" aria-pressed="false" title="list view of the same subgraph (L)">list</button>
-    <button id="theme" title="colour theme: auto (follows the system), light, dark">theme: auto</button>
-    <button id="edgecolour" aria-pressed="false" title="colour cross-service edges by protocol; dash and width still show confidence">edges: confidence</button>
+  </div>
+  <div class="zone right">
+    <button type="button" id="expand" class="icon" title="Expand / collapse clusters (E)" aria-label="Expand or collapse clusters">E</button>
+    <button type="button" id="collapse" hidden>collapse all</button>
+    <button type="button" id="theme" class="icon" title="Theme" aria-label="Toggle light or dark theme">◐</button>
+    <button type="button" id="more" class="icon" title="More" aria-label="More actions" aria-haspopup="true" aria-expanded="false" aria-controls="overflow">…</button>
+    <div id="overflow" class="pop" role="menu" hidden>
+      <button type="button" id="exportpng" role="menuitem">Export PNG</button>
+      <button type="button" id="exportsvg" role="menuitem">Export SVG</button>
+      <button type="button" id="exportjson" role="menuitem">Export JSON</button>
+      <button type="button" id="copylink" role="menuitem">Copy permalink</button>
+      <button type="button" id="reset" role="menuitem">Reset</button>
+      <button type="button" id="shortcuts" role="menuitem">Shortcuts ?</button>
+      <button type="button" id="listbtn" role="menuitem" aria-pressed="false">List view</button>
+      <button type="button" id="edgecolour" role="menuitem" aria-pressed="false">edges: confidence</button>
+    </div>
+    <button type="button" id="fit" hidden>fit</button>
   </div>
 </header>
 <main>
   <div id="status" aria-live="polite"></div>
-  <div id="cy" role="img" aria-label="graph view (empty until a query runs)"></div>
-  <div id="landing" hidden></div>
+  <div id="cy" role="img" tabindex="0" aria-label="graph view"></div>
+  <div id="bands" aria-hidden="true"></div>
+  <div id="landing">
+    <div class="starter" id="starter">
+      <label class="sr-only" for="lsearch">Search symbol, file, or query</label>
+      <input id="lsearch" type="search" placeholder="Search symbol, file, or query…" autocomplete="off" aria-label="Search symbol, file, or query" aria-controls="lhits" aria-autocomplete="list">
+      <ul class="hits" id="lhits" role="listbox"></ul>
+      <div class="chips" id="starterchips" role="group" aria-label="starter presets"></div>
+      <p class="meta" id="repometa"></p>
+    </div>
+  </div>
+  <div id="zoompill" role="group" aria-label="zoom">
+    <button type="button" id="zoomin" aria-label="Zoom in" title="Zoom in (+)">+</button>
+    <button type="button" id="zoomout" aria-label="Zoom out" title="Zoom out (−)">−</button>
+    <button type="button" id="fitpill" aria-label="Fit graph" title="Fit (F)">Fit</button>
+    <button type="button" id="zoom100" aria-label="Zoom to 100%" title="100%">100%</button>
+  </div>
   <button id="fitall" hidden></button>
   <details id="legendbox"><summary>legend</summary><div id="legend"></div></details>
   <div id="tip" hidden></div>
   <div id="listview" role="tree" aria-label="list view of the graph" hidden></div>
   <div id="truncbanner" role="status" hidden>The result was truncated: narrow the query (a more specific symbol, min confidence, sinks).</div>
-  <div id="help" role="dialog" aria-label="keyboard shortcuts" hidden><button id="helpclose" aria-label="close">×</button><b>Keyboard</b>
-    <table><tr><td><kbd>/</kbd></td><td>search</td></tr><tr><td><kbd>Enter</kbd></td><td>run the search; on a cluster: open it; on a node: details</td></tr>
-    <tr><td><kbd>Esc</kbd></td><td>fold the last cluster / clear the highlight / close</td></tr><tr><td><kbd>Backspace</kbd></td><td>fold the last opened cluster</td></tr>
-    <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>move to a caller / callee</td></tr><tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>move within the column</td></tr>
-    <tr><td><kbd>Space</kbd></td><td>open the selected cluster</td></tr>
-    <tr><td><kbd>f</kbd> <kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd></td><td>fit, zoom in, zoom out, reset</td></tr><tr><td><kbd>l</kbd></td><td>list view</td></tr><tr><td><kbd>?</kbd></td><td>this help</td></tr>
-    <tr><td>Back / Forward</td><td>previous / next query</td></tr></table></div>
-  <aside id="panel" aria-label="details"><div id="phandle" role="separator" aria-orientation="vertical" aria-label="resize the panel" aria-valuemin="260" aria-valuemax="960" aria-valuenow="360" tabindex="0" title="drag to resize (← → keys too)"></div>
-    <button id="pcollapse" type="button" aria-expanded="true" title="collapse / expand the panel">⟩</button>
-    <div id="panelbody"><div class="hint">Search a node and pick a query, or start from a starter query.<br><br>
-    Caller clusters and modules fold their members: click a cluster to open it, click again for the next 20, Esc folds.
-    Click a node for its docblock, file:line evidence and source. Press <kbd>?</kbd> for the keyboard shortcuts.</div></div></aside>
+  <div id="help" role="dialog" aria-modal="true" aria-label="keyboard shortcuts" hidden>
+    <button id="helpclose" aria-label="close">×</button><b>Keyboard</b>
+    <table>
+      <tr><td><kbd>/</kbd></td><td>search</td></tr>
+      <tr><td><kbd>Enter</kbd></td><td>run the search; on a cluster: open it; on a node: inspect</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>clear selection / close popovers</td></tr>
+      <tr><td><kbd>Tab</kbd></td><td>toolbar → canvas → inspector</td></tr>
+      <tr><td><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></td><td>step through neighbors of the selected node</td></tr>
+      <tr><td><kbd>E</kbd></td><td>expand / collapse clusters</td></tr>
+      <tr><td><kbd>+</kbd> <kbd>−</kbd> <kbd>F</kbd></td><td>zoom in, zoom out, fit</td></tr>
+      <tr><td><kbd>?</kbd></td><td>this help</td></tr>
+    </table>
+  </div>
+  <aside id="panel" aria-label="details" hidden>
+    <button id="pdismiss" type="button" aria-label="Dismiss inspector">×</button>
+    <div id="phandle" hidden></div>
+    <button id="pcollapse" type="button" hidden aria-expanded="true">⟩</button>
+    <div id="panelbody"></div>
+  </aside>
   <div id="ctxmenu" role="menu" hidden></div>
 </main>
 <script src="vendor/cytoscape.min.js"></script>
@@ -83,6 +146,7 @@
 <script src="vendor/cose-base.js"></script>
 <script src="vendor/cytoscape-fcose.js"></script>
 <script src="layered.js"></script>
+<script src="hash.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

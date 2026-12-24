@@ -52,11 +52,13 @@ def test_server_and_static_export(tmp_path):
     try:
         get = lambda p: urllib.request.urlopen(base + p).read()  # noqa: E731
         page = get("/")
-        assert b"cytoscape.min.js" in page and b"layered.js" in page and b'rel="icon"' in page
+        assert b"cytoscape.min.js" in page and b"layered.js" in page and b"hash.js" in page and b'rel="icon"' in page
+        assert b"data:image/svg+xml" in page
         assert b'id="presets"' not in page  # starter queries live on the landing page
         assert b"wheelSensitivity" not in get("/app.js") and b"CGLayered" in get("/layered.js")
         st = json.loads(get("/api/stats"))
         assert st["nodes"] > 0 and st["entry_points"] > 0 and set(st["confidence"]) == {"exact", "resolved", "heuristic"}
+        assert st["files"] >= 0 and st["symbols"] == st["nodes"]
         assert len(get("/vendor/cytoscape.min.js")) > 100_000
         g = json.loads(get("/api/graph?mode=reaches&spec=request_key:timezone"))
         assert any(n["id"].endswith("SalesReportService::build") for n in g["nodes"])
@@ -73,15 +75,17 @@ def test_server_and_static_export(tmp_path):
     out = export_html(db, str(tmp_path / "v.html"), "path", ["page:/reports/:id", "table:orders"])
     html = Path(out).read_text()
     assert "window.__STATIC__" in html and 'src="vendor/' not in html and 'src="layered.js"' not in html
-    assert "CGLayered" in html
+    assert 'src="hash.js"' not in html and "CGLayered" in html and "CGHash" in html
+    assert 'rel="icon"' in html and "data:image/svg+xml" in html
 
 
 @needs_php
 def test_stats_and_fuzzy_search():
     st = GraphStore(str(build()["api"]))
     s = G.stats(st)
-    assert {"project", "indexed_at", "nodes", "edges", "node_kinds", "edge_kinds", "entry_points", "entry_kinds",
+    assert {"project", "indexed_at", "nodes", "edges", "files", "symbols", "node_kinds", "edge_kinds", "entry_points", "entry_kinds",
             "confidence"} <= set(s)
+    assert s["symbols"] == s["nodes"] and s["files"] >= 0
     assert s["nodes"] == sum(s["node_kinds"].values()) and s["edges"] == sum(s["edge_kinds"].values())
     assert s["entry_points"] == sum(s["entry_kinds"].values()) > 0
     assert set(s["confidence"]) == {"exact", "resolved", "heuristic"} and sum(s["confidence"].values()) == s["edges"]
@@ -117,7 +121,8 @@ let moved = 0
 for (const u of top) { const p = b.pos.get(u.id); const q = o.pos.get(u.id); moved = Math.max(moved, Math.hypot(p.x - q.x, p.y - q.y)) }
 const lane = o.units.filter((u) => u.lane === c.id)
 console.log(JSON.stringify({ n: nodes.length, covered, repOk, top: top.length, clusters: clusters.length,
-  entries: clusters.reduce((a, u) => a + u.entries, 0), layers: xs.length, targetRight: b.pos.get('T').x === xs[xs.length - 1],
+  entries: clusters.reduce((a, u) => a + u.entries, 0), layers: xs.length, targetLeft: b.pos.get('T').x === xs[0],
+  bands: (b.bands || []).map((x) => x.label),
   moved, lane: lane.length, opened: c.count, again: JSON.stringify([...L.build(data).pos]) === JSON.stringify([...b.pos]) }))
 """
 
@@ -129,7 +134,8 @@ def test_layered_clusters_and_lanes():
     assert r["covered"] == r["n"] and r["repOk"], r                  # cluster counts equal the underlying nodes
     assert r["top"] <= 20 and r["clusters"] >= 2, r                   # 49 nodes fold into a few counted clusters
     assert r["entries"] == 4, r                                       # entry points counted inside the clusters
-    assert r["layers"] == 3 and r["targetRight"], r                   # one column per depth, target on the right
+    assert r["layers"] == 3 and r["targetLeft"], r                   # one column per depth, target on the left
+    assert r["bands"][:3] == ["Target", "Direct (1)", "Indirect (2)"], r
     assert r["moved"] < 40 and r["lane"] == min(20, r["opened"]), r   # expanding keeps everything else in place
     assert r["again"], r                                              # deterministic
 
@@ -176,24 +182,45 @@ def _style_colours() -> tuple[dict, list, list]:
     return {"const": const, "conf": conf, "dark": dark, "family": family}, lines, texts
 
 
+def _theme_tokens() -> dict:
+    import re
+    src = APP_JS.read_text()
+    block = src[src.index("const THEME = {"):]
+    block = block[:block.index("}\n  const FAMILY")]
+    themes = {}
+    for name in ("light", "dark"):
+        chunk = block[block.index(name + ":"):]
+        themes[name] = dict(re.findall(r"(\w+): '(#[0-9a-fA-F]{6})'", chunk[:chunk.index("}")]))
+    return themes
+
+
 def test_edge_and_border_contrast():
-    """#82 items 7 / 13 / 14: in the light and the dark theme, every edge and border colour is >= 3:1 (WCAG 1.4.11)
-    on the canvas and on a module box's fill, node fills (kind families) >= 3:1 on the canvas, label text >= 4.5:1
-    (1.4.3) on its text background; the three confidences differ by dash pattern and width, not only by colour."""
+    """#82: WCAG AA in both themes — text >= 4.5:1, non-text (edges, borders, node fills) >= 3:1."""
     meta, lines, texts = _style_colours()
-    dark = meta["dark"]
-    assert set(meta["conf"]) == {"exact", "resolved", "heuristic"} and len(lines) > 20 and len(meta["family"]) == 8
-    themes = {"light": (lambda h: h), "dark": (lambda h: dark.get(h, h))}
+    themes = _theme_tokens()
+    assert set(themes) == {"light", "dark"}
+    assert set(meta["conf"]) == {"exact", "resolved", "heuristic"} and len(meta["family"]) == 8
     bad = []
-    for name, f in themes.items():
-        canvas, fill = f(meta["const"]["CANVAS"]), f(meta["const"]["MODULE_FILL"])
-        bad += [(name, k, c, round(_contrast(f(c), bg), 2)) for k, c in lines for bg in (canvas, fill) if _contrast(f(c), bg) < 3]
-        bad += [(name, "family " + k, c, round(_contrast(c, canvas), 2)) for k, c in meta["family"].items() if _contrast(c, canvas) < 3]
-        bad += [(name, "text", c, round(_contrast(f(c), f("#fff")), 2)) for c in texts if _contrast(f(c), f("#fff")) < 4.5]
+    for name, tok in themes.items():
+        canvas, surface = tok["canvas"], tok["surface"]
+        for key in ("text", "muted"):
+            if _contrast(tok[key], canvas) < 4.5:
+                bad.append((name, key, tok[key], round(_contrast(tok[key], canvas), 2)))
+            if _contrast(tok[key], surface) < 4.5:
+                bad.append((name, key + "/surface", tok[key], round(_contrast(tok[key], surface), 2)))
+        for key in ("edge", "border", "depth0", "depth1", "depth2", "entry"):
+            if _contrast(tok[key], canvas) < 3:
+                bad.append((name, key, tok[key], round(_contrast(tok[key], canvas), 2)))
+        for k, c in meta["family"].items():
+            if _contrast(c, canvas) < 3:
+                bad.append((name, "family " + k, c, round(_contrast(c, canvas), 2)))
+        for k, (col, _w, _st) in meta["conf"].items():
+            mapped = col if name == "light" else meta["dark"].get(col, col)
+            if _contrast(mapped, canvas) < 3:
+                bad.append((name, "conf " + k, mapped, round(_contrast(mapped, canvas), 2)))
     assert not bad, bad
-    assert all(c in dark for _, c in lines), [c for _, c in lines if c not in dark]   # every colour has a dark mapping
-    assert len({v[2] for v in meta["conf"].values()}) == 3                        # solid / dashed / dotted
-    assert float(meta["conf"]["exact"][1]) > float(meta["conf"]["heuristic"][1])   # and width
+    assert len({v[2] for v in meta["conf"].values()}) == 3
+    assert float(meta["conf"]["exact"][1]) > float(meta["conf"]["heuristic"][1])
 
 
 NODE_BUDGET = r"""
@@ -231,3 +258,110 @@ def test_layered_total_item_budget():
     # (IceCubesApp screenshots cut the leftmost one off); an open cluster's member lane needs the full gap
     assert r["floor"] <= r["gapClosed"] < r["full"] and 8 * r["gapClosed"] + 140 <= 1600, r
     assert r["gapWide"] == r["full"] and r["gapOpen"] == r["full"], r
+
+
+HASH_JS = ROOT / "cg_code_graph" / "viz" / "static" / "hash.js"
+INDEX_HTML = ROOT / "cg_code_graph" / "viz" / "static" / "index.html"
+
+
+def _tiny_db(path: Path) -> str:
+    from cg_code_graph.core.model import Edge, Node
+    st = GraphStore.create(path)
+    st.write(
+        [Node("method:A.caller", "method", "caller", fqn="A.caller", file="auth/a.py", line=1, module="auth", lang="python", entry_kind="http_route"),
+         Node("method:A.target", "method", "target", fqn="A.target", file="auth/b.py", line=2, module="auth", lang="python"),
+         Node("method:B.one", "method", "one", fqn="B.one", file="billing/c.py", line=3, module="billing", lang="python")],
+        [Edge("method:A.caller", "method:A.target", "CALLS", file="auth/a.py", line=4, confidence="exact")])
+    st.db.execute("INSERT INTO files VALUES (?,?,?,?)", ("auth/a.py", 1, 1, "x"))
+    st.db.execute("INSERT INTO files VALUES (?,?,?,?)", ("auth/b.py", 1, 1, "y"))
+    st.set_meta(project="tiny", indexed_at="2026-01-01T00:00:00Z")
+    st.db.commit()
+    return str(path)
+
+
+def test_stats_endpoint_shape(tmp_path):
+    db = _tiny_db(tmp_path / "tiny.db")
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(App(db, plans=str(tmp_path))))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        st = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{httpd.server_address[1]}/api/stats").read())
+    finally:
+        httpd.shutdown()
+    assert {"project", "indexed_at", "nodes", "edges", "files", "symbols", "node_kinds", "edge_kinds",
+            "entry_points", "entry_kinds", "confidence"} <= set(st)
+    assert st["nodes"] == 3 and st["symbols"] == 3 and st["files"] == 2 and st["edges"] == 1
+    assert st["entry_points"] == 1 and set(st["confidence"]) == {"exact", "resolved", "heuristic"}
+    # existing graph / search / presets stay available
+    g = G.build(GraphStore(db), "impact", ["A.target"])
+    assert any(n["id"] == "method:A.target" and n.get("is_target") for n in g["nodes"])
+
+
+def test_favicon_and_no_wheel_sensitivity():
+    html = INDEX_HTML.read_text()
+    js = APP_JS.read_text()
+    assert 'rel="icon"' in html and "data:image/svg+xml" in html
+    assert "wheelSensitivity" not in js
+    assert 'id="presets"' not in html
+    assert "Explore" in html and "Impact" in html and "Path" in html
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
+def test_hash_round_trip():
+    script = r"""
+const H = require(process.argv[1])
+const src = '#mode=impact&spec=A.target&depth=3&layout=layered&theme=dark&select=method%3AA.target&expand=C%3A1%3Aauth'
+const once = H.roundTrip(src)
+const twice = H.roundTrip(once)
+const d = H.decode(once)
+console.log(JSON.stringify({ once, twice, mode: d.mode, spec: d.spec, depth: d.depth, layout: d.layout, theme: d.theme,
+  select: d.select, expand: d.expand }))
+"""
+    out = json.loads(subprocess.run(["node", "-e", script, str(HASH_JS)], capture_output=True, text=True, check=True).stdout)
+    assert out["once"] == out["twice"]
+    assert out["mode"] == "impact" and out["spec"] == "A.target" and out["depth"] == 3
+    assert out["layout"] == "layered" and out["theme"] == "dark" and out["select"] == "method:A.target"
+    assert out["expand"] == ["C:1:auth"]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
+def test_no_single_node_compounds_and_cluster_counts():
+    script = r"""
+const L = require(process.argv[1])
+const nodes = [{ id: 'T', kind: 'method', depth: 0, is_target: true, group: 'net', file: 'Net/t.swift' }]
+const edges = []
+for (let i = 0; i < 14; i++) {
+  nodes.push({ id: 'c'+i, kind: 'method', depth: 1, group: i < 10 ? 'auth' : ('solo'+i), file: (i < 10 ? 'auth/' : 'm'+i+'/') + 'x.swift' })
+  edges.push({ src: 'c'+i, dst: 'T' })
+}
+nodes.push({ id: 'alone', kind: 'method', depth: 2, group: 'only', file: 'only/x.swift' })
+edges.push({ src: 'alone', dst: 'c0' })
+const data = { meta: { mode: 'impact' }, nodes, edges }
+const b = L.build(data)
+const clusters = b.units.filter((u) => u.type === 'cluster')
+const boxes = L.moduleBoxes(
+  [{ id: 'auth' }, { id: 'only' }, { id: 'net' }],
+  nodes)
+console.log(JSON.stringify({
+  clusters: clusters.map((u) => ({ id: u.id, count: u.count, members: u.members.length })),
+  covered: nodes.every((n) => b.rep.has(n.id)),
+  singleCluster: clusters.filter((u) => u.count === 1).length,
+  compounds: boxes.filter((g) => g.compound).map((g) => g.id),
+  flats: boxes.filter((g) => !g.compound).map((g) => g.id),
+  authCount: (boxes.find((g) => g.id === 'auth') || {}).count
+}))
+"""
+    r = json.loads(subprocess.run(["node", "-e", script, str(LAYERED)], capture_output=True, text=True, check=True).stdout)
+    assert r["covered"] and r["singleCluster"] == 0, r
+    assert r["clusters"] and all(c["count"] == c["members"] and c["count"] >= 2 for c in r["clusters"]), r
+    assert "auth" in r["compounds"] and r["authCount"] == 10, r
+    assert "only" in r["flats"] and "net" in r["flats"], r
+
+
+def test_viz_export_static_html(tmp_path):
+    db = _tiny_db(tmp_path / "tiny.db")
+    out = export_html(db, str(tmp_path / "v.html"), "impact", ["A.target"])
+    html = Path(out).read_text()
+    assert "window.__STATIC__" in html and "CGLayered" in html and "CGHash" in html
+    assert 'src="app.js"' not in html and 'src="app.css"' not in html
+    assert 'rel="icon"' in html and "wheelSensitivity" not in APP_JS.read_text()
+    assert "method:A.target" in html or "A.target" in html

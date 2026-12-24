@@ -4,10 +4,15 @@
   const STATIC = window.__STATIC__ || null
   const $ = (id) => document.getElementById(id)
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
-  // node colour = family (#82 item 14): Okabe-Ito hues, darkened to >= 3:1 on the light and the dark canvas; inside a
-  // family the shape tells kinds apart (KIND_SHAPE)
-  const FAMILY = { code: '#0072b2', ui: '#00866a', entry: '#d55e00', data: '#a06a00', config: '#6b7280', jobs: '#b5638f',
-    external: '#2b7fb8', findings: '#8a7f00' }
+  // CVD-safe Okabe-Ito accents plus depth / entry colours (#82). Text and chrome stay achromatic.
+  const THEME = {
+    light: { canvas: '#F8F9FA', surface: '#FFFFFF', border: '#6B7280', text: '#111827', muted: '#4B5563', edge: '#6B7280',
+      depth0: '#D97706', depth1: '#2563EB', depth2: '#0D9488', entry: '#7C3AED', labelBg: '#F8F9FA' },
+    dark: { canvas: '#0F1115', surface: '#161920', border: '#9CA3AF', text: '#F3F4F6', muted: '#9CA3AF', edge: '#9CA3AF',
+      depth0: '#F59E0B', depth1: '#60A5FA', depth2: '#2DD4BF', entry: '#A78BFA', labelBg: '#0F1115' }
+  }
+  const FAMILY = { code: '#0072b2', ui: '#00866a', entry: '#7C3AED', data: '#a06a00', config: '#6b7280', jobs: '#b5638f',
+    external: '#7C3AED', findings: '#8a7f00' }
   const KIND_FAMILY = {
     method: 'code', function: 'code', script: 'code', class: 'code', type: 'code', property: 'code', field: 'code', file: 'code',
     composable: 'ui', store: 'ui', component: 'ui', module: 'ui', page: 'ui', layout: 'ui', app: 'ui',
@@ -39,7 +44,7 @@
   const DARK = {
     '#ffffff': '#12161d', '#fff': '#12161d', '#1d2330': '#e6e9ef', '#000': '#ffffff', '#384156': '#c3cad6', '#eef1f6': '#1c222c',
     '#eaf6ec': '#16261d', '#7d889c': '#8792a6', '#4f9a66': '#5fb07a', '#f5f7fa': '#191e27',
-    '#4a5368': '#d0d6e0', '#767e90': '#a3acbc', '#848c9e': '#7c8597', '#d64545': '#ff6b6b', '#b26b00': '#e09a2c', '#1d4ed8': '#7aa7ff',
+    '#4a5368': '#d0d6e0', '#767e90': '#a3acbc', '#848c9e': '#7c8597', '#4B5563': '#9CA3AF', '#6B7280': '#9CA3AF', '#d64545': '#ff6b6b', '#b26b00': '#e09a2c', '#1d4ed8': '#7aa7ff',
     '#2e9d57': '#3fbf6f', '#1b7a3d': '#3fbf6f', '#c77c00': '#f0a030', '#d6006b': '#ff4f9a', '#b06ab3': '#c98bcc', '#d62828': '#ff5c5c',
     '#ff2e88': '#ff5ca3', '#8e6bbf': '#a88ad6', '#145c2e': '#7ddc9c', '#8a5300': '#f0b060', '#a3004f': '#ff7ab5', '#b01e1e': '#ff8080',
     '#0072b2': '#5eb0e5', '#c44e00': '#ff9a4d', '#007a59': '#3dcc9a', '#9b3d78': '#e08ab8', '#1a6f9a': '#6ec4ea',
@@ -49,11 +54,13 @@
   let themePref = 'auto'; try { themePref = localStorage.getItem('cg.theme') || 'auto' } catch (e) { themePref = 'auto' }
   const darkMq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null
   function themeName () { return themePref === 'auto' ? (darkMq && darkMq.matches ? 'dark' : 'light') : themePref }
+  function tok (name) { return THEME[themeName()][name] }
   function c (hex) { return themeName() === 'dark' ? (DARK[hex] || hex) : hex }
   function applyTheme () {
     document.documentElement.dataset.theme = themeName()
-    const b = document.getElementById('theme'); if (b) b.textContent = 'theme: ' + themePref
+    const b = document.getElementById('theme'); if (b) { b.setAttribute('aria-label', 'Toggle light or dark theme'); b.title = 'Theme: ' + themeName() }
     if (cy) { cy.style(makeStyle()); if (data && data.meta.mode !== 'plan') legend() }
+    if (!STATIC) writeViewHash()
   }
   // plan overlay: role of a node in the planned change (cg_code_graph/plans.py check result)
   const PLAN_MARK = { added: '+ ', modified: '~ ', missing: '! ', forbidden: '✕ ' }
@@ -63,9 +70,9 @@
   const CONF_RANK = { heuristic: 1, resolved: 2, exact: 3 }
   // confidence by dash pattern and width as well as colour (#82 item 7); every colour >= 3:1 on the canvas
   // (tests/test_viz.py reads these tables)
-  const CANVAS = '#ffffff'; const MODULE_FILL = '#f5f7fa'   // a module box's fill (#eef1f6 at 0.6) on the canvas
-  const CONF_EDGE = { exact: { color: '#4a5368', width: 2, style: 'solid' }, resolved: { color: '#767e90', width: 1.5, style: 'dashed' },
-    heuristic: { color: '#848c9e', width: 1.5, style: 'dotted' } }
+  const CANVAS = '#F8F9FA'; const MODULE_FILL = '#FFFFFF'
+  const CONF_EDGE = { exact: { color: '#4a5368', width: 2, style: 'solid' }, resolved: { color: '#4B5563', width: 1.5, style: 'dashed' },
+    heuristic: { color: '#6B7280', width: 1.5, style: 'dotted' } }
   // protocol colours for cross-service edges (#112); dash / width still encode confidence
   const PROTO_EDGE = { http: '#0072b2', grpc: '#c44e00', kafka: '#007a59', amqp: '#9b3d78', mqtt: '#1a6f9a', nats: '#8a5a00',
     socketio: '#882255', ws: '#332288', sse: '#0f6b2e', bull: '#8a2f7a', 'nest-event-emitter': '#2a7a6e', graphql: '#5c5c18',
@@ -94,14 +101,16 @@
   const L = window.CGLayered
   let open = new Map(); let flat = false; let lay = null; let modPrefix = ''; let hover = null; let lastCluster = null
   let presetsP = null
-  const LEAF_FS = 12; const MIN_PX = 11; const MAX_FIT_ZOOM = 1.6
+  const LEAF_FS = 12; const MIN_PX = 10; const MAX_FIT_ZOOM = 1.6
+  let depthLimit = 4
+  const H = window.CGHash
   const DEFAULT_MODE = { table: 'reaches', column: 'reaches', config: 'reaches', env: 'reaches', connection: 'reaches', setting: 'reaches',
     request_key: 'reaches', resolution: 'reaches', external: 'reaches', page: 'downstream', route: 'downstream', component: 'downstream', layout: 'downstream',
     app: 'downstream', http: 'downstream' }
 
   function shortName (n) {
     const k = n.kind; const nm = n.name || n.id
-    if (k === 'method') return (n.fqn || nm).replace(/^.*\\/, '')
+    if (k === 'method') return (n.fqn || nm).replace(/^.*[\\.]/, '').replace(/^.*::/, '')
     if (k === 'column') return (n.id.split(':')[1] || nm).split('.').slice(1).join('.')
     if (k === 'table') return 'TABLE ' + nm
     if (k === 'component' || k === 'module') return nm.replace(/^.*\//, '')
@@ -117,9 +126,27 @@
   }
   function gated (n) { return (n.gate_status && n.gate_status !== 'live') || n.live === false }
   function layoutKind () {
-    const v = $('layout').value
+    const v = $('layout') && $('layout').value
     if (v === 'layered' || v === 'fcose') return v
-    return data && ['impact', 'downstream', 'path'].includes(data.meta.mode) ? 'layered' : 'fcose'
+    if (!data) return ($('mode') && ['reaches', 'plan'].includes($('mode').value)) ? 'fcose' : 'layered'
+    return ['impact', 'downstream', 'path'].includes(data.meta.mode) ? 'layered' : 'fcose'
+  }
+  function viewData () {
+    if (!data) return data
+    if (!depthLimit || depthLimit >= 4) return data
+    const keep = new Set(data.nodes.filter((n) => n.is_target || n.depth == null || n.depth <= depthLimit).map((n) => n.id))
+    return { ...data, nodes: data.nodes.filter((n) => keep.has(n.id)), edges: data.edges.filter((e) => keep.has(e.src) && keep.has(e.dst)),
+      groups: data.groups.map((g) => ({ ...g, count: data.nodes.filter((n) => n.group === g.id && keep.has(n.id)).length })).filter((g) => g.count) }
+  }
+  function nodeSize (n) {
+    const deg = (data && data.edges.filter((e) => e.src === n.id || e.dst === n.id).length) || 0
+    return Math.max(24, Math.min(44, 24 + Math.round(Math.sqrt(deg) * 4)))
+  }
+  function depthClass (n) {
+    if (n.is_target || n.depth === 0) return ' d0'
+    if (n.depth === 1) return ' d1'
+    if (n.depth >= 2) return ' d2'
+    return ''
   }
   function commonPrefix (labels) {
     // `Packages · X`, `Packages · Y`: drop the shared leading part (the full name stays in the tooltip and panel)
@@ -148,9 +175,9 @@
     return breakable((PLAN_MARK[n.plan_role] || '') + shortName(n)) + ek + (withModule ? '\n' + breakable(modLabel(n.group)) : '')
   }
   function leafClasses (n) {
-    let cls = 'n'
+    let cls = 'n' + depthClass(n)
     if (n.entry_kind) cls += ' entry'
-    if (n.is_target) cls += ' target'
+    if (n.is_target) cls += ' target root'
     if (gated(n)) cls += ' gatedn'
     if (n.plan_role) cls += ' p-' + n.plan_role
     if (n.plan_guard) cls += ' p-guard'
@@ -166,11 +193,12 @@
     for (const g of data.groups) {
       if (g.targets || g.plan) continue
       if (data.meta.mode === 'plan') { if (g.count > 4) collapsed.add(g.id); continue }
-      if (g.count > lim || (g.id.startsWith('table:') && g.count > 1)) collapsed.add(g.id)  // columns fold into their table
+      if (g.count >= 2 && (g.count > lim || (g.id.startsWith('table:') && g.count > 1))) collapsed.add(g.id)  // columns fold into their table
     }
   }
 
   function elements () { return layoutKind() === 'layered' ? elementsLayered() : elementsClustered() }
+  function graphNow () { return viewData() || data }
 
   // rows: node + wrapped label lines (greedy fill at ~6.8 px per character, wrap points as in breakable())
   function labelLines (text, maxW, cw) {
@@ -192,9 +220,9 @@
   function clusterLabel (u) {
     const word = data.meta.mode === 'impact' ? 'caller' : 'node'
     const n = u.count; const s = n > 1 ? 's' : ''
-    let label = u.how === 'module' ? `${modLabel(u.key)} · ${n} ${word}${s}`
-      : u.how === 'folder' ? `${u.key} · ${n} ${word}${s}` + (u.groups > 1 ? ` in ${u.groups} modules` : '')
-        : `+${n} ${word}${s} in ${u.groups} module${u.groups > 1 ? 's' : ''}`
+    let label = u.how === 'module' ? `${modLabel(u.key)}\n(+${n} ${word}${s})`
+      : u.how === 'folder' ? `${u.key}/\n(+${n} ${word}${s})` + (u.groups > 1 ? ` · ${u.groups} modules` : '')
+        : `+${n} ${word}${s}\nin ${u.groups} module${u.groups > 1 ? 's' : ''}`
     if (u.entries) label += ` (${u.entries} entry)`
     if (u.gated) label += ` · ${u.gated} gated`
     if (u.open) label = `▾ ${u.how === 'rest' ? `+${n} ${word}s` : (u.how === 'module' ? modLabel(u.key) : u.key)} · ${u.shown} of ${n} shown`
@@ -202,13 +230,14 @@
   }
 
   function elementsLayered () {
-    lay = L.build(data, { open, flat, heightOf: rowHeight, fitWidth: Math.max(0, ($('cy').clientWidth || 0) - 60) })
+    const g = graphNow()
+    lay = L.build(g, { open, flat, heightOf: rowHeight, fitWidth: Math.max(0, ($('cy').clientWidth || 0) - 60) })
     const els = []
     for (const u of lay.units) {
       const p = lay.pos.get(u.id)
       if (u.type === 'node') {
-        const n = u.node
-        els.push({ group: 'nodes', data: { id: n.id, label: leafLabel(n, !u.lane), color: nodeColour(n), kind: n.kind, shape: KIND_SHAPE[n.kind] || 'ellipse', bw: KIND_BORDER[n.kind] || 0 },
+        const n = u.node; const sz = nodeSize(n)
+        els.push({ group: 'nodes', data: { id: n.id, label: leafLabel(n, false), color: nodeColour(n), kind: n.kind, shape: KIND_SHAPE[n.kind] || 'round-rectangle', bw: KIND_BORDER[n.kind] || 0, w: sz, h: sz },
           position: { x: p.x, y: p.y }, classes: leafClasses(n) + (u.lane ? ' lane' : '') })
         continue
       }
@@ -224,13 +253,16 @@
   function elementsClustered () {
     lay = null
     const els = []; const rep = {}
-    for (const g of data.groups) {
-      const gn = data.nodes.filter((n) => n.group === g.id)
+    const src = graphNow()
+    for (const g of src.groups) {
+      const gn = src.nodes.filter((n) => n.group === g.id)
       const ng = gn.filter(gated).length; const ne = gn.filter((n) => n.entry_kind).length
       const top = Object.entries(g.kinds).sort((a, b) => b[1] - a[1])
-      if (gn.length === 1 && !collapsed.has(g.id)) {   // no box around a single node: the module is its second label line
-        const n = gn[0]; rep[n.id] = n.id
-        els.push({ group: 'nodes', data: { id: n.id, label: leafLabel(n, true), color: nodeColour(n), kind: n.kind, shape: KIND_SHAPE[n.kind] || 'ellipse', bw: KIND_BORDER[n.kind] || 0 }, classes: leafClasses(n) })
+      if (gn.length < 2) {   // no compound box around a single visible node; module stays in the tooltip / inspector
+        const n = gn[0]; if (!n) continue
+        rep[n.id] = n.id
+        const sz = nodeSize(n)
+        els.push({ group: 'nodes', data: { id: n.id, label: leafLabel(n, false), color: nodeColour(n), kind: n.kind, shape: KIND_SHAPE[n.kind] || 'round-rectangle', bw: KIND_BORDER[n.kind] || 0, w: sz, h: sz }, classes: leafClasses(n) })
         continue
       }
       if (collapsed.has(g.id)) {
@@ -242,7 +274,8 @@
         els.push({ group: 'nodes', data: { id: 'G:' + g.id, gid: g.id, label: modLabel(g.id) + `  (${g.count})`, repo: g.repo }, classes: 'module ' + (g.side === 'fe' ? 'fe' : 'be') })
         for (const n of gn) {
           rep[n.id] = n.id
-          els.push({ group: 'nodes', data: { id: n.id, parent: 'G:' + g.id, label: leafLabel(n, false), color: nodeColour(n), kind: n.kind, shape: KIND_SHAPE[n.kind] || 'ellipse', bw: KIND_BORDER[n.kind] || 0 }, classes: leafClasses(n) })
+          const sz = nodeSize(n)
+          els.push({ group: 'nodes', data: { id: n.id, parent: 'G:' + g.id, label: leafLabel(n, false), color: nodeColour(n), kind: n.kind, shape: KIND_SHAPE[n.kind] || 'round-rectangle', bw: KIND_BORDER[n.kind] || 0, w: sz, h: sz }, classes: leafClasses(n) })
         }
       }
     }
@@ -252,7 +285,7 @@
   function edgeEls (repOf, extra) {
     const els = []
     const agg = {}
-    for (const e of data.edges) {
+    for (const e of graphNow().edges) {
       const s = repOf(e.src); const d = repOf(e.dst)
       if (!s || !d || s === d) continue
       const k = s + '→' + d
@@ -281,30 +314,35 @@
   }
 
   const makeStyle = () => [
-    // labels below 11 rendered px are not drawn (level of detail, #82); the target, entry points, the hovered and the
-    // selected node and their neighbours, clusters and modules get a larger font instead (lod())
-    { selector: 'node.n', style: { 'background-color': 'data(color)', shape: 'data(shape)', 'border-width': 'data(bw)', 'border-color': c('#1d2330'), label: 'data(label)', 'font-size': LEAF_FS, 'min-zoomed-font-size': MIN_PX, 'text-wrap': 'wrap',
-      'text-max-width': 110, 'text-valign': 'bottom', 'text-margin-y': 3, width: 16, height: 16, color: c('#1d2330'), 'text-background-color': c('#fff'),
-      'text-background-opacity': 0.75, 'text-background-padding': 1 } },
-    { selector: 'node.entry', style: { shape: 'round-diamond', width: 24, height: 24, 'border-width': 2, 'border-color': c('#1d2330'), 'font-weight': 'bold' } },
-    { selector: 'node.target', style: { shape: 'star', width: 30, height: 30, 'border-width': 3, 'border-color': c('#000'), 'font-size': 14, 'font-weight': 'bold' } },
+    // labels below 10 rendered px hide; .root / :selected / .hovered keep min-zoomed-font-size 0
+    { selector: 'node.n', style: { 'background-color': 'data(color)', shape: 'data(shape)', 'border-width': 'data(bw)', 'border-color': tok('text'), label: 'data(label)', 'font-size': LEAF_FS, 'min-zoomed-font-size': MIN_PX, 'text-wrap': 'ellipsis',
+      'text-max-width': 110, 'text-valign': 'bottom', 'text-margin-y': 3, width: 'data(w)', height: 'data(h)', color: tok('text'), 'text-background-color': tok('labelBg'),
+      'text-background-opacity': 0.85, 'text-background-padding': 2 } },
+    { selector: 'node.d0', style: { 'background-color': tok('depth0'), 'border-width': 3, 'border-color': tok('depth0') } },
+    { selector: 'node.d1', style: { 'background-color': tok('depth1') } },
+    { selector: 'node.d2', style: { 'background-color': tok('depth2') } },
+    { selector: 'node.entry', style: { shape: 'diamond', 'background-color': tok('entry'), 'border-width': 2, 'border-color': tok('entry'), 'font-weight': 'bold' } },
+    { selector: 'node.target, node.root', style: { 'border-width': 3, 'border-color': tok('depth0'), 'font-size': 14, 'font-weight': 'bold', 'min-zoomed-font-size': 0 } },
+    { selector: 'node:selected, node.hovered', style: { 'min-zoomed-font-size': 0 } },
     { selector: 'node.gatedn', style: { 'border-width': 3, 'border-style': 'dashed', 'border-color': c('#d64545'), 'background-opacity': 0.55 } },
-    { selector: 'node.module', style: { label: 'data(label)', 'text-valign': 'top', 'text-halign': 'center', 'font-size': 13, 'font-weight': 'bold', color: c('#384156'),
-      'background-color': c('#eef1f6'), 'background-opacity': 0.6, 'border-width': 1, 'border-color': c('#7d889c'), shape: 'round-rectangle', padding: 10 } },
-    { selector: 'node.module.fe', style: { 'background-color': c('#eaf6ec'), 'border-color': c('#4f9a66') } },
-    { selector: 'node.collapsed', style: { shape: 'round-rectangle', 'background-color': 'data(color)', 'background-opacity': 0.85, label: 'data(label)', 'text-wrap': 'wrap',
+    { selector: 'node.module', style: { label: 'data(label)', 'text-valign': 'top', 'text-halign': 'center', 'font-size': 13, 'font-weight': 'bold', color: tok('muted'),
+      'background-color': tok('surface'), 'background-opacity': 0.6, 'border-width': 1, 'border-color': tok('border'), shape: 'round-rectangle', padding: 10 } },
+    { selector: 'node.module.fe', style: { 'background-color': tok('surface'), 'border-color': tok('border') } },
+    { selector: 'node.collapsed', style: { shape: 'round-rectangle', 'background-color': 'data(color)', 'background-opacity': 0.85, label: 'data(label)', 'text-wrap': 'ellipsis',
       'text-max-width': 190, 'font-size': 13, 'font-weight': 'bold', 'text-valign': 'bottom', 'text-margin-y': 4, width: 'data(size)', height: 'data(size)',
-      'border-width': 2, 'border-color': c('#384156'), color: c('#1d2330'), 'text-background-color': c('#fff'), 'text-background-opacity': 0.8, 'text-background-padding': 2 } },
+      'border-width': 2, 'border-color': tok('text'), color: tok('text'), 'text-background-color': tok('labelBg'), 'text-background-opacity': 0.85, 'text-background-padding': 2 } },
     { selector: 'node.collapsed.allgated', style: { 'border-color': c('#d64545'), 'border-style': 'dashed', 'border-width': 3 } },
     { selector: 'node.cluster', style: { shape: 'round-rectangle', 'background-color': 'data(color)', 'background-opacity': 0.35, width: 'data(w)', height: 'data(h)',
-      'border-width': 2, 'border-color': c('#384156'), label: 'data(label)', 'text-wrap': 'wrap', 'text-max-width': 130, 'font-size': 13, 'font-weight': 'bold',
-      'text-valign': 'bottom', 'text-margin-y': 4, color: c('#1d2330'), 'text-background-color': c('#fff'), 'text-background-opacity': 0.85, 'text-background-padding': 2 } },
+      'border-width': 2, 'border-color': tok('text'), label: 'data(label)', 'text-wrap': 'wrap', 'text-max-width': 140, 'font-size': 13, 'font-weight': 'bold',
+      'text-valign': 'bottom', 'text-margin-y': 4, color: tok('text'), 'text-background-color': tok('labelBg'), 'text-background-opacity': 0.85, 'text-background-padding': 2 } },
     { selector: 'node.cluster.open', style: { 'border-style': 'dashed', 'background-opacity': 0.12 } },
     { selector: 'node.cluster.allgated', style: { 'border-color': c('#d64545'), 'border-style': 'dashed', 'border-width': 3 } },
-    { selector: 'edge', style: { 'curve-style': 'bezier', 'target-arrow-shape': 'triangle', 'arrow-scale': 0.8, width: 'data(w)', 'line-color': c('#7d889c'), 'target-arrow-color': c('#7d889c'),
-      label: 'data(label)', 'font-size': 12, 'min-zoomed-font-size': MIN_PX, 'font-weight': 'bold', color: c('#384156'), 'text-background-color': c('#fff'),
-      'text-background-opacity': 0.9, 'text-background-padding': 1 } },
-    { selector: 'edge.lay', style: { 'curve-style': 'taxi', 'taxi-direction': 'rightward', 'taxi-turn': '60%', 'taxi-turn-min-distance': 12 } },
+    { selector: 'edge', style: { 'curve-style': 'bezier', 'target-arrow-shape': 'triangle', 'arrow-scale': 0.8, width: 'data(w)', 'line-color': tok('edge'), 'target-arrow-color': tok('edge'),
+      label: 'data(label)', 'font-size': 12, 'min-zoomed-font-size': MIN_PX, 'font-weight': 'bold', color: tok('muted'), 'text-background-color': tok('labelBg'),
+      'text-background-opacity': 0.85, 'text-background-padding': 2 } },
+    { selector: 'edge.lay', style: { 'curve-style': 'taxi', 'taxi-direction': 'horizontal', 'taxi-turn': '60%', 'taxi-turn-min-distance': 12 } },
+    { selector: 'edge.d1', style: { 'line-style': 'solid' } },
+    { selector: 'edge.d2', style: { 'line-style': 'dashed' } },
     { selector: 'edge.c-exact', style: { 'line-style': 'solid', 'line-color': c(CONF_EDGE.exact.color), 'target-arrow-color': c(CONF_EDGE.exact.color) } },
     { selector: 'edge.c-resolved', style: { 'line-style': 'dashed', 'line-dash-pattern': [7, 3], 'line-color': c(CONF_EDGE.resolved.color),
       'target-arrow-color': c(CONF_EDGE.resolved.color) } },
@@ -336,10 +374,10 @@
       'font-weight': 'normal' } },
     { selector: 'edge.pe-touches', style: { 'line-color': c('#8e6bbf'), 'target-arrow-color': c('#8e6bbf'), 'line-style': 'dashed', 'line-dash-pattern': [2, 4], width: 1.2, opacity: 0.55 } },
     { selector: '.dim', style: { opacity: 0.18 } },
-    { selector: 'edge.hl', style: { 'line-color': c('#1d4ed8'), 'target-arrow-color': c('#1d4ed8'), width: 4, opacity: 1, 'z-index': 99 } },
+    { selector: 'edge.hl', style: { 'line-color': tok('depth1'), 'target-arrow-color': tok('depth1'), width: 4, opacity: 1, 'z-index': 99 } },
     { selector: 'edge.hl.gated', style: { 'line-color': c('#d64545'), 'target-arrow-color': c('#d64545') } },
-    { selector: 'node.hl', style: { opacity: 1, 'border-width': 3, 'border-color': c('#1d4ed8') } },
-    { selector: 'node:selected', style: { 'overlay-color': c('#1d4ed8'), 'overlay-opacity': 0.15 } }
+    { selector: 'node.hl', style: { opacity: 1, 'border-width': 3, 'border-color': tok('depth1') } },
+    { selector: 'node:selected', style: { 'overlay-color': tok('depth1'), 'overlay-opacity': 0.15, 'min-zoomed-font-size': 0 } }
   ]
 
   // performance (#82 item 15): fcose 'default' quality; after an expand / collapse the nodes keep their positions and
@@ -364,10 +402,10 @@
       cy.on('dbltap', 'node.module', (ev) => { collapsed.add(ev.target.data('gid')); render() })
       cy.on('tap', (ev) => { if (ev.target === cy) { clearHl(); lastCluster = null; if (!STATIC) setHash((h) => h.delete('select')) } })
       let pending = false
-      cy.on('zoom', () => { if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; lod() }) } })
-      cy.on('mouseover', 'node', (ev) => { hover = ev.target.id(); showTip(ev); lod() })
+      cy.on('zoom pan', () => { if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; lod(); paintBands() }) } })
+      cy.on('mouseover', 'node', (ev) => { hover = ev.target.id(); ev.target.addClass('hovered'); neighborhood(ev.target.id()); showTip(ev); lod() })
       cy.on('mousemove', 'node', (ev) => moveTip(ev))
-      cy.on('mouseout', 'node', () => { hover = null; $('tip').hidden = true; lod() })
+      cy.on('mouseout', 'node', () => { hover = null; cy.nodes().removeClass('hovered'); if (!selected) clearHl(); else if (selected) highlightFrom(selected); $('tip').hidden = true; lod() })
       $('cy').tabIndex = 0
       window.__cgCy = cy  // read by tools/shoot.mjs (label sizes, overlap, item counts)
     } else {
@@ -385,12 +423,26 @@
       window.__cgLayoutMs = performance.now() - t0
       if (!keepView) initialFit()
       else if (pinned) { const n = cy.getElementById(pinned.id); if (n.length) { const r = n.renderedPosition(); cy.panBy({ x: pinned.at.x - r.x, y: pinned.at.y - r.y }) } }
-      pinned = null; lod(); document.body.dataset.ready = '1'
+      pinned = null; lod(); paintBands(); document.body.dataset.ready = 'true'
     })
-    document.body.dataset.ready = '0'
+    document.body.dataset.ready = 'true'
     l.run()
     applyConf()
     if (data.meta.mode !== 'plan') legend()
+    paintBands()
+  }
+
+  function paintBands () {
+    const box = $('bands'); if (!box) return
+    if (!cy || !lay || !lay.bands) { box.innerHTML = ''; return }
+    const z = cy.zoom(); const pan = cy.pan()
+    box.innerHTML = lay.bands.map((b) => {
+      const units = lay.units.filter((u) => u.layer === b.layer && !u.lane)
+      if (!units.length) return ''
+      const x = units.reduce((a, u) => a + lay.pos.get(u.id).x, 0) / units.length
+      const y = Math.min(...units.map((u) => lay.pos.get(u.id).y)) - 36
+      return `<span style="left:${x * z + pan.x}px;top:${Math.max(8, y * z + pan.y)}px">${esc(b.label)}</span>`
+    }).join('')
   }
 
   // legend chips: hide / show the edges whose strongest evidence is resolved or heuristic, without a refetch
@@ -567,15 +619,19 @@
   function clearHl () {
     kindHl = null
     for (const b of document.querySelectorAll('#legend .kchip')) b.setAttribute('aria-pressed', 'false')
-    if (cy) cy.elements().removeClass('dim hl')
+    if (cy) { cy.elements().removeClass('dim hl'); cy.elements().removeStyle('opacity') }
+  }
+  function neighborhood (id) {
+    if (!cy) return
+    const start = cy.getElementById(id); if (!start.length) return
+    const seen = start.union(start.neighborhood())
+    cy.elements().not(seen).not(seen.ancestors()).addClass('dim')
+    seen.addClass('hl')
+    cy.elements().not('.dim').style('opacity', 1)
   }
   function highlightFrom (id) {
     clearHl()
-    // evidence paths go from dependents towards targets/sinks: follow outgoing edges
-    const start = cy.getElementById(id); if (!start.length) return
-    const seen = start.union(start.successors()).union(start.predecessors())
-    cy.elements().not(seen).not(seen.ancestors()).addClass('dim')
-    seen.addClass('hl')
+    neighborhood(id)
   }
 
   // shareable URLs (#82 item 11): the hash carries the query plus select / expand / layout, written on interaction;
@@ -585,12 +641,24 @@
     const s = '#' + h.toString(); if (s === location.hash) return
     if (push) history.pushState(null, '', s); else history.replaceState(null, '', s)
   }
+  function writeViewHash () {
+    if (STATIC || !data) return
+    setHash((h) => {
+      if ($('mode') && $('mode').value) h.set('mode', $('mode').value)
+      if (depthLimit) h.set('depth', String(depthLimit))
+      if ($('layout') && $('layout').value && $('layout').value !== 'auto') h.set('layout', $('layout').value); else h.delete('layout')
+      if (themePref && themePref !== 'auto') h.set('theme', themeName()); else h.delete('theme')
+      if (selected) h.set('select', selected)
+      const exp = lay ? [...open].map(([id, n]) => (n === 20 ? id : id + '~' + n)) : []
+      if (exp.length) h.set('expand', exp.join('|')); else h.delete('expand')
+    })
+  }
   function sameQuery (a, b) {
     return ['mode', 'sinks', 'min_conf'].every((k) => a.get(k) === b.get(k)) && a.getAll('spec').join('\n') === b.getAll('spec').join('\n')
   }
   function copyLink () {
     const url = location.href; const btn = $('copylink')
-    const done = (ok) => { btn.textContent = ok ? 'copied' : 'copy failed'; setTimeout(() => { btn.textContent = 'copy link' }, 1500) }
+    const done = (ok) => { btn.textContent = ok ? 'copied' : 'copy failed'; setTimeout(() => { btn.textContent = 'Copy permalink' }, 1500) }
     if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(url).then(() => done(true), () => done(false)); return }
     const t = document.createElement('textarea'); t.value = url; document.body.appendChild(t); t.select()
     let ok = false; try { ok = document.execCommand('copy') } catch (e) { ok = false }
@@ -635,15 +703,16 @@
   function keyNav (e) {
     const k = e.key
     if ((k === 'Enter' || k === ' ') && /^(BUTTON|A|SUMMARY)$/.test((e.target && e.target.tagName) || '')) return
-    if (k === '/') { const ls = $('lsearch'); const t = ls && ls.offsetParent ? ls : ($('mode').value === 'path' ? $('pathfrom') : $('spec')); t.focus(); t.select(); e.preventDefault(); return }
+    if (k === '/') { const ls = $('lsearch'); const t = ls && !$('landing').hidden ? ls : ($('mode').value === 'path' ? $('pathfrom') : $('spec')); t.focus(); t.select(); e.preventDefault(); return }
     if (k === '?') { $('help').hidden = !$('help').hidden; e.preventDefault(); return }
     if (k === 'l' || k === 'L') { if (data) toggleList(); e.preventDefault(); return }
+    if (k === 'e' || k === 'E') { if (data) toggleExpandAll(); e.preventDefault(); return }
     if (!cy || !data) return
     const centre = { x: cy.width() / 2, y: cy.height() / 2 }
-    if (k === 'f') { initialFit(); lod() }
+    if (k === 'f' || k === 'F') { initialFit(); lod() }
     else if (k === '+' || k === '=') cy.zoom({ level: Math.min(cy.maxZoom(), cy.zoom() * 1.25), renderedPosition: centre })
     else if (k === '-' || k === '_') cy.zoom({ level: Math.max(cy.minZoom(), cy.zoom() / 1.25), renderedPosition: centre })
-    else if (k === '0') initialFit()
+    else if (k === '0') { cy.zoom({ level: 1, renderedPosition: centre }); lod() }
     else if (k.startsWith('Arrow')) moveSel(k.slice(5).toLowerCase())
     else if (k === 'Enter' || k === ' ') {
       const cur = cy.$('node:selected')[0]; if (!cur) return
@@ -714,6 +783,7 @@
 
   function showCluster (u) {
     const ns = u.members.map((m) => byId[m]).filter(Boolean)
+    if ($('panel')) $('panel').hidden = false
     $('panelbody').innerHTML = `<h2>${esc(cy.getElementById(u.id).data('label').split('\n')[0].replace(/^▾ /, '').replace(/\u200b/g, ''))}</h2><div>${u.count} nodes · ${Object.entries(u.kinds).map(([k, v]) => `${k} ${v}`).join(', ')}` +
       `${u.open ? ` · showing ${u.shown}` : ' · folded'}</div><h3>members</h3><table>` + ns.map((n) =>
       `<tr><td class="k">${esc(n.kind)}</td><td><a data-id="${esc(n.id)}">${esc(shortName(n))}</a>${n.entry_kind ? ` <span class="badge">${esc(ENTRY_LABEL[n.entry_kind] || n.entry_kind)}</span>` : ''}` +
@@ -730,6 +800,7 @@
 
   function showGroup (gid) {
     const g = data.groups.find((x) => x.id === gid); const ns = data.nodes.filter((n) => n.group === gid)
+    if ($('panel')) $('panel').hidden = false
     $('panelbody').innerHTML = `<h2>${esc(g.label)}</h2><div>${g.count} nodes · ${Object.entries(g.kinds).map(([k, v]) => `${k} ${v}`).join(', ')}</div>` +
       '<h3>members</h3><table>' + ns.sort((a, b) => (a.depth || 0) - (b.depth || 0)).map((n) =>
       `<tr><td class="k">${esc(n.kind)}</td><td><a data-id="${esc(n.id)}">${esc(shortName(n))}</a>${n.entry_kind ? ` <span class="badge">${esc(ENTRY_LABEL[n.entry_kind] || n.entry_kind)}</span>` : ''}` +
@@ -842,8 +913,14 @@
     const r = await fetch('/api/node?id=' + encodeURIComponent(id)); return r.ok ? r.json() : null
   }
 
+  function hideInspector () {
+    selected = null
+    if ($('panel')) $('panel').hidden = true
+    if (!STATIC) setHash((h) => h.delete('select'))
+  }
   async function showNode (id) {
     selected = id
+    if ($('panel')) $('panel').hidden = false
     if (!STATIC) setHash((h) => h.set('select', id))
     const n = byId[id] || { id }
     const d = await getDetail(id)
@@ -932,6 +1009,7 @@
     }
     $('panelbody').innerHTML = h
     wireLinks(); wirePanel()
+    if ($('panel')) $('panel').hidden = false
   }
 
   function setData (g, title) {
@@ -939,7 +1017,7 @@
     byId = {}; for (const n of data.nodes) byId[n.id] = n
     modPrefix = commonPrefix(data.groups.map((g) => g.label))
     open = new Map(); flat = false; lastCluster = null
-    defaultCollapse(); render(); legend()
+    defaultCollapse(); render(); legend(); syncUiMode()
     if (data.report) $('panelbody').innerHTML = '<h2>plan check report</h2><div class="hint">click a node for its role, evidence and source</div><pre class="report">' + esc(data.report) + '</pre>'
   }
 
@@ -948,8 +1026,34 @@
     const hdr = document.querySelector('header')
     const main = document.querySelector('main')
     if (hdr && main) main.style.top = hdr.offsetHeight + 'px'
-    const st = $('status'); const cy = $('cy')
-    if (st && cy) cy.style.top = Math.max(34, st.offsetHeight) + 'px'
+    if (cy) cy.resize()
+    paintBands()
+  }
+  function toggleExpandAll () {
+    if (!data) return
+    if (lay) {
+      if (flat || open.size) { open.clear(); flat = false } else flat = true
+      saveExpand()
+    } else if ([...collapsed].length) collapsed.clear()
+    else defaultCollapse()
+    render()
+  }
+  function closePops () {
+    for (const id of ['presetspop', 'filterspop', 'overflow', 'sugglist']) { const el = $(id); if (el) el.hidden = true }
+    if ($('presetsbtn')) $('presetsbtn').setAttribute('aria-expanded', 'false')
+    if ($('filtersbtn')) $('filtersbtn').setAttribute('aria-expanded', 'false')
+    if ($('more')) $('more').setAttribute('aria-expanded', 'false')
+  }
+  function syncUiMode () {
+    const m = $('mode').value
+    const ui = m === 'path' ? 'path' : m === 'impact' ? 'impact' : 'explore'
+    for (const b of document.querySelectorAll('#modes [data-ui-mode]')) b.setAttribute('aria-selected', String(b.dataset.uiMode === ui))
+    if ($('querymode')) $('querymode').value = m
+    for (const b of document.querySelectorAll('.layouttog [data-layout]')) {
+      const want = layoutKind()
+      b.setAttribute('aria-pressed', String(b.dataset.layout === want))
+    }
+    if ($('depthval')) $('depthval').textContent = String(depthLimit)
   }
   function pathMode () { return $('mode').value === 'path' }
   function modeVis () {
@@ -957,7 +1061,8 @@
     $('specbox').hidden = path
     $('pathbox').hidden = !path
     $('sinks').style.display = $('mode').value === 'downstream' ? '' : 'none'
-    $('spec').placeholder = $('mode').value === 'plan' ? 'plan name' : 'Search a symbol, table, route…'
+    $('spec').placeholder = $('mode').value === 'plan' ? 'plan name' : 'Search symbol, file, or query…'
+    syncUiMode()
     fitChrome()
   }
   function addStop (value) {
@@ -1034,6 +1139,13 @@
     if (p.has('sinks')) $('sinks').value = p.get('sinks')
     if (p.get('min_conf')) $('minconf').value = p.get('min_conf')
     if (p.get('layout')) $('layout').value = p.get('layout') === 'breadthfirst' ? 'layered' : p.get('layout')
+    if (p.get('depth')) depthLimit = Math.max(1, Math.min(4, Number(p.get('depth')) || 4))
+    if (p.get('theme') === 'light' || p.get('theme') === 'dark') {
+      themePref = p.get('theme')
+      try { localStorage.setItem('cg.theme', themePref) } catch (e) { /* private mode */ }
+      applyTheme()
+    }
+    syncUiMode()
     return p
   }
 
@@ -1108,43 +1220,45 @@
     $('mode').value = DEFAULT_MODE[x.kind] || 'impact'
     $('mode').dispatchEvent(new Event('change')); setSpecs([x.id]); go()
   }
+  function starterLabel (p) {
+    const id = String(p.id || '')
+    if (/unguarded|write/.test(id)) return 'Unguarded writes'
+    if (/most_called/.test(id) || p.mode === 'impact') return 'Impact of…'
+    if (/written|hotspot/.test(id)) return 'Hotspots'
+    if (/env|entry/.test(id) || /entry point/i.test(p.label || '')) return 'Entry points'
+    if (/page|module|map/.test(id)) return 'Module map'
+    if (p.mode === 'impact') return 'Impact of…'
+    const lab = String(p.label || id)
+    return lab.length > 22 ? lab.slice(0, 20) + '…' : lab
+  }
   async function landing () {
     const box = $('landing'); box.hidden = false; $('legendbox').hidden = true; $('fitall').hidden = true
-    document.body.dataset.ready = '0'
+    if ($('panel')) $('panel').hidden = true
+    document.body.dataset.ready = 'true'
     $('status').textContent = ''
-    const [meta, st, presets] = await Promise.all([getJSON('/api/meta'), getJSON('/api/stats'), presetsP])
+    const [st, presets] = await Promise.all([getJSON('/api/stats'), presetsP])
     const fmt = (n) => Number(n || 0).toLocaleString('en-US')
-    const top = (o, k) => Object.entries(o || {}).slice(0, k).map(([a, b]) => `${esc(ENTRY_LABEL[a] || a)} ${fmt(b)}`).join(' · ')
-    const conf = (st && st.confidence) || {}; const tot = (conf.exact || 0) + (conf.resolved || 0) + (conf.heuristic || 0) || 1
-    const pc = (k) => Math.round(100 * (conf[k] || 0) / tot) + '%'
-    const kinds = Object.keys((st && st.node_kinds) || {})
-    const chipKinds = ['method', 'function', 'class', 'page', 'route', 'component', 'table', 'column', 'config', 'env', 'enum_case', 'constant'].filter((k) => kinds.includes(k))
-    box.innerHTML = `<h1>${esc((meta && meta.project) || 'code-graph')}</h1><div class="sub">indexed ${esc((meta && meta.indexed_at) || '?')}` +
-      `${meta && meta.db ? ' · ' + esc(String(meta.db).replace(/^.*\//, '')) : ''}</div>` +
-      (st ? `<div class="stats"><div class="stat"><div class="n">${fmt(st.nodes)}</div><div class="l">nodes</div><div class="kinds">${top(st.node_kinds, 6)}</div></div>` +
-        `<div class="stat"><div class="n">${fmt(st.edges)}</div><div class="l">edges</div><div class="kinds">exact ${pc('exact')} · resolved ${pc('resolved')} · heuristic ${pc('heuristic')}</div></div>` +
-        `<div class="stat"><div class="n">${fmt(st.entry_points)}</div><div class="l">entry points</div><div class="kinds">${top(st.entry_kinds, 5) || 'none'}</div></div></div>` : '') +
-      '<div class="search"><input id="lsearch" type="search" placeholder="Search a symbol, table, route… (↑ ↓ Enter)" autocomplete="off" aria-label="search the graph" aria-controls="lhits"></div>' +
-      `<div class="chips" role="group" aria-label="kind">${['all'].concat(chipKinds).map((k) => `<button class="chip" data-kind="${k === 'all' ? '' : k}" aria-pressed="${k === 'all'}">${k}</button>`).join('')}</div>` +
-      '<ul class="hits" id="lhits" role="listbox"></ul>' +
-      '<h2>Starter queries</h2>' + ((presets || []).length ? '<div class="cards">' + presets.map((p, i) =>
-        `<button class="card" data-i="${i}"><div class="t">${esc(p.label)}</div>${p.why ? `<div class="w">${esc(p.why)}</div>` : ''}` +
-        `<code>${esc(p.cli || (p.mode + ' ' + p.specs.join(', ')))}</code></button>`).join('') + '</div>' : '<div class="sub">no starter queries for this graph; search a node above</div>')
-    for (const c of box.querySelectorAll('.card')) c.onclick = () => runPreset(presets[Number(c.dataset.i)])
-    let kind = ''; let hits = []; let cur = -1; let t = null
+    const files = st ? (st.files || 0) : 0
+    const symbols = st ? (st.symbols || st.nodes || 0) : 0
+    $('repometa').textContent = `${fmt(files)} files · ${fmt(symbols)} symbols`
+    const chips = (presets || []).slice(0, 5)
+    $('starterchips').innerHTML = chips.map((p, i) =>
+      `<button type="button" class="chip" data-i="${i}" title="${esc(p.label || '')}">${esc(starterLabel(p))}</button>`).join('')
+    for (const c of $('starterchips').querySelectorAll('.chip')) c.onclick = () => runPreset(chips[Number(c.dataset.i)])
+    fillPresetsPop(presets || [])
+    let hits = []; let cur = -1; let t = null
     const inp = $('lsearch')
     const paint = () => {
       $('lhits').innerHTML = hits.map((x, i) => `<li role="option" data-i="${i}" aria-selected="${i === cur}"><span class="k">${esc(x.kind)}</span>` +
-        `<span class="nm">${esc(shortName(x))}</span><span class="f">${esc(x.file || '')}${x.line ? ':' + x.line : ''}</span>` +
-        `<span class="q">↵ ${esc(DEFAULT_MODE[x.kind] || 'impact')}</span></li>`).join('')
+        `<span class="nm">${esc(shortName(x))}</span><span class="f">${esc(x.file || '')}${x.line ? ':' + x.line : ''}</span></li>`).join('')
       for (const li of $('lhits').querySelectorAll('li')) li.onclick = () => runHit(hits[Number(li.dataset.i)])
     }
     const search = () => {
       clearTimeout(t)
       t = setTimeout(async () => {
-        const q = inp.value.trim(); if (q.length < 2) { hits = []; cur = -1; paint(); return }
-        hits = (await getJSON('/api/search?fuzzy=1&limit=12&q=' + encodeURIComponent(q) + (kind ? '&kind=' + kind : ''))) || []; cur = hits.length ? 0 : -1; paint()
-      }, 150)
+        const q = inp.value.trim(); if (q.length < 1) { hits = []; cur = -1; paint(); return }
+        hits = (await getJSON('/api/search?fuzzy=1&limit=12&q=' + encodeURIComponent(q))) || []; cur = hits.length ? 0 : -1; paint()
+      }, 80)
     }
     inp.oninput = search
     inp.onkeydown = (e) => {
@@ -1152,33 +1266,64 @@
       if (e.key === 'ArrowUp' && hits.length) { cur = (cur - 1 + hits.length) % hits.length; paint(); e.preventDefault() }
       if (e.key === 'Enter' && hits[cur]) runHit(hits[cur])
     }
-    for (const c of box.querySelectorAll('.chip')) {
-      c.onclick = () => {
-        kind = c.dataset.kind
-        for (const o of box.querySelectorAll('.chip')) o.setAttribute('aria-pressed', String(o === c))
-        search(); inp.focus()
-      }
-    }
     inp.focus()
-    document.body.dataset.ready = 'landing'
+    document.body.dataset.ready = 'true'
+  }
+  function fillPresetsPop (presets) {
+    const pop = $('presetspop'); if (!pop) return
+    pop.innerHTML = (presets || []).map((p, i) => `<button type="button" role="menuitem" data-i="${i}">${esc(p.label || p.id)}</button>`).join('') ||
+      '<div class="meta">no presets</div>'
+    for (const b of pop.querySelectorAll('button')) b.onclick = () => { closePops(); runPreset(presets[Number(b.dataset.i)]) }
+  }
+
+  function exportSvg () {
+    if (!cy) return
+    const bb = cy.elements().boundingBox(); const pad = 24
+    const w = Math.ceil(bb.w + pad * 2); const h = Math.ceil(bb.h + pad * 2)
+    const bg = tok('canvas'); const fg = tok('text')
+    let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><rect width="100%" height="100%" fill="${bg}"/>`
+    cy.edges().forEach((e) => {
+      const s = e.source().position(); const t = e.target().position()
+      svg += `<line x1="${s.x - bb.x1 + pad}" y1="${s.y - bb.y1 + pad}" x2="${t.x - bb.x1 + pad}" y2="${t.y - bb.y1 + pad}" stroke="${tok('edge')}" stroke-width="1.5"/>`
+    })
+    cy.nodes().forEach((n) => {
+      const p = n.position(); const x = p.x - bb.x1 + pad; const y = p.y - bb.y1 + pad
+      svg += `<circle cx="${x}" cy="${y}" r="10" fill="${n.data('color') || tok('depth1')}"/>`
+      svg += `<text x="${x}" y="${y + 22}" text-anchor="middle" font-size="11" fill="${fg}">${esc(String(n.data('label') || '').split('\n')[0])}</text>`
+    })
+    svg += '</svg>'
+    download(new Blob([svg], { type: 'image/svg+xml' }), exportName('svg'))
   }
 
   async function init () {
     $('collapse').onclick = () => {
+      if (!data) return
       if (lay) { open.clear(); flat = false; saveExpand() } else for (const g of data.groups) if (!g.targets) collapsed.add(g.id)
       render()
     }
-    $('expand').onclick = () => { if (layoutKind() === 'layered') { open.clear(); flat = true } else collapsed.clear(); render() }
+    $('expand').onclick = () => toggleExpandAll()
     $('fit').onclick = () => { if (cy) { initialFit(); lod() } }
+    $('fitpill').onclick = () => { if (cy) { initialFit(); lod() } }
+    $('zoomin').onclick = () => { if (cy) cy.zoom({ level: Math.min(cy.maxZoom(), cy.zoom() * 1.25), renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } }) }
+    $('zoomout').onclick = () => { if (cy) cy.zoom({ level: Math.max(cy.minZoom(), cy.zoom() / 1.25), renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } }) }
+    $('zoom100').onclick = () => { if (cy) { cy.zoom({ level: 1, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } }); lod() } }
     $('fitall').onclick = () => { if (cy) focusCore() }
     $('layout').onchange = () => {
-      if (!STATIC) setHash((h) => { if ($('layout').value === 'auto') h.delete('layout'); else h.set('layout', $('layout').value); h.delete('expand') })
+      if (!STATIC) writeViewHash()
       if (data) { open.clear(); flat = false; render() }
     }
+    for (const b of document.querySelectorAll('.layouttog [data-layout]')) {
+      b.onclick = () => { $('layout').value = b.dataset.layout; $('layout').dispatchEvent(new Event('change')); syncUiMode() }
+    }
+    $('depthdec').onclick = () => { depthLimit = Math.max(1, depthLimit - 1); syncUiMode(); if (data) render(); writeViewHash() }
+    $('depthinc').onclick = () => { depthLimit = Math.min(4, depthLimit + 1); syncUiMode(); if (data) render(); writeViewHash() }
     $('copylink').onclick = copyLink
     $('listbtn').onclick = toggleList
+    $('reset').onclick = () => { history.pushState(null, '', location.pathname + location.search); landing() }
+    $('shortcuts').onclick = () => { $('help').hidden = false; closePops() }
+    $('pdismiss').onclick = hideInspector
     $('theme').onclick = () => {
-      themePref = { auto: 'light', light: 'dark', dark: 'auto' }[themePref] || 'auto'
+      themePref = themeName() === 'dark' ? 'light' : 'dark'
       try { localStorage.setItem('cg.theme', themePref) } catch (e) { /* private mode */ }
       applyTheme()
     }
@@ -1191,21 +1336,42 @@
     if (darkMq && darkMq.addEventListener) darkMq.addEventListener('change', () => { if (themePref === 'auto') applyTheme() })
     applyTheme()
     initPanel()
-    $('exportpng').onclick = exportPng; $('exportjson').onclick = exportJson
+    $('exportpng').onclick = exportPng; $('exportjson').onclick = exportJson; $('exportsvg').onclick = exportSvg
     $('helpclose').onclick = () => { $('help').hidden = true }
-    $('more').onclick = (e) => { const g = $('viewgrp'); const o = g.classList.toggle('open'); $('more').setAttribute('aria-expanded', String(o)); e.stopPropagation() }
-    document.addEventListener('click', (e) => { if (!$('viewgrp').contains(e.target)) { $('viewgrp').classList.remove('open'); $('more').setAttribute('aria-expanded', 'false') } })
+    const togglePop = (btn, pop) => {
+      const openNow = pop.hidden
+      closePops()
+      pop.hidden = !openNow
+      btn.setAttribute('aria-expanded', String(openNow))
+    }
+    $('presetsbtn').onclick = (e) => { e.stopPropagation(); togglePop($('presetsbtn'), $('presetspop')) }
+    $('filtersbtn').onclick = (e) => { e.stopPropagation(); togglePop($('filtersbtn'), $('filterspop')) }
+    $('more').onclick = (e) => { e.stopPropagation(); togglePop($('more'), $('overflow')) }
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.pop') && !e.target.closest('#presetsbtn') && !e.target.closest('#filtersbtn') && !e.target.closest('#more')) closePops()
+    })
     document.addEventListener('keydown', (e) => {
       const typing = /^(INPUT|SELECT|TEXTAREA)$/.test((e.target && e.target.tagName) || '')
       if (e.key === 'Escape') {
-        $('viewgrp').classList.remove('open')
-        if (typing) return
-        if (lastCluster) foldCluster(lastCluster); else clearHl()
+        closePops()
         if (!$('help').hidden) $('help').hidden = true
         hideMenu()
+        if (typing) return
+        if (lastCluster) foldCluster(lastCluster)
+        else { clearHl(); hideInspector(); if (cy) cy.$(':selected').unselect() }
       } else if (e.key === 'Backspace' && !typing && lastCluster) { foldCluster(lastCluster); e.preventDefault() }
       else if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey) keyNav(e)
     })
+    for (const b of document.querySelectorAll('#modes [data-ui-mode]')) {
+      b.onclick = () => {
+        const ui = b.dataset.uiMode
+        $('mode').value = ui === 'explore' ? 'impact' : ui
+        $('mode').dispatchEvent(new Event('change'))
+      }
+    }
+    $('querymode').onchange = () => { $('mode').value = $('querymode').value; $('mode').dispatchEvent(new Event('change')) }
+    $('minconf').onchange = () => { if (collectSpecs().length) go() }
+    $('sinks').onchange = () => { if ($('mode').value === 'downstream' && collectSpecs().length) go() }
     $('mode').addEventListener('change', () => {
       if (pathMode()) {
         if (!$('pathfrom').value && !$('pathto').value && $('spec').value) setSpecs($('spec').value.split(','))
@@ -1217,27 +1383,41 @@
     })
     modeVis()
     if (STATIC) {
-      for (const id of ['mode', 'spec', 'pathfrom', 'pathto', 'addstop', 'sinks', 'minconf', 'go']) $(id).disabled = true
+      for (const id of ['mode', 'spec', 'pathfrom', 'pathto', 'addstop', 'sinks', 'minconf', 'go', 'querymode']) if ($(id)) $(id).disabled = true
       $('home').removeAttribute('href')
       $('spec').value = STATIC.title
       if ([...$('mode').options].some((o) => o.value === STATIC.graph.meta.mode)) $('mode').value = STATIC.graph.meta.mode
       modeVis()
+      hideLanding()
       setData(STATIC.graph, STATIC.title)
+      document.body.dataset.ready = 'true'
       return
     }
     $('home').onclick = (e) => { e.preventDefault(); history.pushState(null, '', location.pathname + location.search); landing() }
     window.addEventListener('popstate', () => { const h = readHash(); if (h.getAll('spec').length) go(false); else landing() })
     window.addEventListener('resize', fitChrome)
-    $('go').onclick = () => go(); $('spec').oninput = suggest
+    $('go').onclick = () => go(); $('spec').oninput = () => { suggest(); toolbarSuggest() }
     $('spec').onkeydown = (e) => { if (e.key === 'Enter') go() }
     $('pathfrom').oninput = () => suggestField($('pathfrom'), $('suggfrom'))
     $('pathto').oninput = () => suggestField($('pathto'), $('suggto'))
     $('pathfrom').onkeydown = (e) => { if (e.key === 'Enter') go() }
     $('pathto').onkeydown = (e) => { if (e.key === 'Enter') go() }
     $('addstop').onclick = () => addStop()
-    presetsP = getJSON('/api/presets').then((x) => x || [])
+    presetsP = getJSON('/api/presets').then((x) => { fillPresetsPop(x || []); return x || [] })
     const h = readHash()
     if (h.getAll('spec').length) go(false); else landing()
+  }
+  let tbT = null
+  function toolbarSuggest () {
+    clearTimeout(tbT)
+    tbT = setTimeout(async () => {
+      const q = $('spec').value.split(',').pop().trim(); const list = $('sugglist')
+      if (!list || q.length < 1 || STATIC) { if (list) list.hidden = true; return }
+      const rows = (await getJSON('/api/search?fuzzy=1&limit=8&q=' + encodeURIComponent(q))) || []
+      list.innerHTML = rows.map((x, i) => `<li role="option" data-i="${i}">${esc(x.kind)} ${esc(shortName(x))}</li>`).join('')
+      list.hidden = !rows.length
+      for (const li of list.querySelectorAll('li')) li.onclick = () => { setSpecs([rows[Number(li.dataset.i)].id]); list.hidden = true; go() }
+    }, 80)
   }
   init()
 })()
