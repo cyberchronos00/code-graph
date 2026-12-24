@@ -6,11 +6,21 @@ The graph is one SQLite file. Node and edge details for a language live on that 
 
 ```sql
 nodes(id PK, kind, name, fqn, file, line, end_line, module, doc, lang, entry_kind, attrs JSON)
-edges(id, src, dst, kind, file, line, confidence, conf_rank, attrs JSON)  -- file:line is the evidence
+edges(id, src, dst, kind, file, line, confidence, conf_rank, attrs JSON, gate TEXT)  -- file:line is the evidence; gate is the scenario under which the edge is dead
 edge_kinds(kind PK, propagates, description)  -- propagates=1: src depends on dst (reaches / impact)
 node_entry(node_id, entry_kind, entry_count, sample_entry)
+node_entry_live(scenario, node_id, entry_kind, entry_count, sample_entry)  -- same closure over edges live under a gate scenario
+gate_predicates(scenario, method, value, how)  -- guard predicates: method -> constant value under a scenario
 meta(key, value)  -- corpus, commit, git_head, git_ref, indexed_at, stats, redact_salt (per-graph HMAC salt, 32 hex; see surface)
 files(path PK, mtime_ns, size, hash)  -- per-file snapshot recorded at index time
+```
+
+Example queries against a Django sample graph (`out/api.db`):
+
+```sql
+sqlite3 out/api.db "SELECT kind, name, file, line FROM nodes WHERE kind = 'table' ORDER BY name;"
+sqlite3 out/api.db "SELECT src, dst, kind, confidence, file, line FROM edges WHERE kind = 'WRITES_TABLE' AND dst = 'table:store_books';"
+sqlite3 out/api.db "SELECT node_id, entry_kind, entry_count, sample_entry FROM node_entry WHERE entry_kind = 'http_route' LIMIT 10;"
 ```
 
 On a combined DB only, `payload_checks(endpoint, route, kind, severity, message, client_at, server_at, details JSON)` holds the request/response field check ([payload / field check](architecture.md#payload--field-check)).
@@ -34,6 +44,9 @@ On a combined DB only, `payload_checks(endpoint, route, kind, severity, message,
 | Bridges | `endpoint` | Capacitor, React Native (modules, native UI components, events), Flutter (MethodChannel, EventChannel, BasicMessageChannel, Pigeon), Cordova, Electron IPC, Tauri. Missed Java / Kotlin / Swift / ObjC receivers are `method` nodes with `attrs.bridge_stub`. Objective-C methods the plugin indexed keep `method:objc:<Class>.<selector>`. [Web / native bridges](bridges.md) |
 | Native binaries | `binary`, `library`, `export` | `binary:<path>` (`name`, `sha256`, `arch`, `timestamp`, `format`); imported OS symbol `library:<dll>#<symbol>`; export `export:<path>#<symbol>`. [Native binaries](native-binaries.md) |
 | Live web targets | `observed_route`, `client_source`, `client_sink` | `observed_route:<METHOD> <path>` from a proxy export (`attrs.source` `burp` / `zap` / `caido`, `count`, `status`, `query_keys`, `body_keys`). Client sources / sinks from rebuilt or minified JS. Minified fallback files set `attrs.minified = true`. [Live web targets](live-web-targets.md) |
+| Value facts | `request_key`, `setting`, `resolution` | `request_key:<name>` is an HTTP request key (`$request->input('k')`, `$validated['k']`). [Value facts](value-facts.md) |
+| GraphQL | `operation` | `operation:graphql:<name>` for a query or mutation. |
+| Packages | `package` | Go `package:<module/path>`, Java / Kotlin package nodes. |
 
 Route paths use `{param}`, `{param?}`, `{rest*}` and `{rest*?}`. A Laravel `route` node may carry `attrs.inline_guards`: objects `{name, kind, at, conditional}` with `kind` one of `policy`, `permission`, `secret`, `role`. `cg routes --json` returns the same list. See [PHP](php.md#inline-guards).
 
@@ -66,12 +79,14 @@ Ids and which spellings resolve: the language pages ([Swift](swift.md), [Kotlin]
 | Calls and types | `CALLS`✓, `IMPLEMENTED_BY`✓, `OVERRIDDEN_BY`✓, `BOUND_TO`✓, `EXTENDS`, `IMPLEMENTS`, `USES_TRAIT`, `INSTANTIATES`, `INJECTS`, `REFERENCES`, `REFERENCES_TYPE`. `INSTANTIATES` / JSX and Vue `RENDERS` inside `if` / `switch` / `when` / `match` / `v-if` carry `attrs.branch` and `attrs.branch_line`; `impact` follows them |
 | HTTP and jobs | `ROUTES_TO`✓, `USES_MIDDLEWARE`✓, `HANDLED_BY`✓, `SCHEDULES`✓, `DISPATCHES`✓, `LISTENED_BY`✓, `OBSERVED_BY`, `BINDS` |
 | Data | `READS_COLUMN`✓, `WRITES_COLUMN`✓, `MENTIONS_COLUMN`✓, `READS_TABLE`✓, `WRITES_TABLE`✓, `USES_CONNECTION`✓, `REGISTERS_CONNECTION`✓, `READS_CONFIG`✓, `WRITES_CONFIG`✓, `READS_ENV`✓, `REFERS_TO`✓, `CONFIGURED_BY`✓, `CONFIG_CONTAINS`✓, `MAPS_TO_TABLE`, `HAS_RELATION`, `CONTAINS`, `DEFINES` |
+| Request keys and validation | `READS_INPUT`✓ (code reads an HTTP request key), `VALIDATES`✓ (`FormRequest::rules()` declares a request key), `VALIDATED_BY`✓ (controller action validated by a FormRequest) |
+| Value resolution | `HAS_RESOLUTION`✓ (code resolves a value through a fallback chain), `FALLS_BACK_TO`✓ (resolution chain step to its source node; `attrs.order`). [Value facts](value-facts.md) |
 | UI | `RENDERS`✓, `USES_COMPOSABLE`✓, `USES_STORE`✓, `HTTP_CALLS`✓, `MATCHES_ROUTE`✓ (combined DB, or one graph that holds both frontend and backend), `USES_LAYOUT`, `USES_I18N`✓, `NAVIGATES_TO` |
 | Settings | `setting:<ns.>key` nodes; `READS_SETTING`, `WRITES_SETTING` (`attrs.via`, `attrs.default`), see [settings and feature flags](php.md#settings-and-feature-flags-181) |
 | Properties | `READS_PROP`✓, `WRITES_PROP`✓ (Swift, Kotlin, Python, TypeScript, PHP; see the language pages), `SHARES_STORAGE` (two Swift fields persist under the same `@AppStorage` or `@SceneStorage` key; `attrs.wrapper`, `attrs.key`) |
 | Constants | `READS_CONST`✓ (PHP class constants, enum cases, global constants; TS/JS exported constants, enum members and `const` object members; the other languages keep `USES_VALUE`) |
 | Native | `USES_TYPE`✓, `ACCESSES_FIELD`✓, `USES_VALUE`✓, `REFERENCES_FN`✓, `USES_UNSAFE`✓, `GATED_BY`✓, `INCLUDES`✓ |
-| Boundaries | `SENDS_TO`✓, `RECEIVED_BY`✓, `MATCHES_ENDPOINT`✓, `REGISTERS_CALLBACK` (function -> the app's own route whose URL it registers with an external party; `attrs.body_key`, `attrs.endpoint`, `attrs.via`), `CONNECTS_TO`✓, `CREDENTIAL_FROM`, `OFFERS_TOOL`✓, `HANDS_OFF_TO`✓, `GRAPH_NEXT`✓ (LangGraph node handler -> successor), `USES_MODEL`✓ (agent -> `external:llm:<provider>`) |
+| Boundaries | `SENDS_TO`✓, `RECEIVED_BY`✓, `MATCHES_ENDPOINT`✓, `QUEUE_ROUTES` (job queue endpoint -> a task routed to it; never propagating), `REGISTERS_CALLBACK` (function -> the app's own route whose URL it registers with an external party; `attrs.body_key`, `attrs.endpoint`, `attrs.via`), `CONNECTS_TO`✓, `CREDENTIAL_FROM`, `OFFERS_TOOL`✓, `HANDS_OFF_TO`✓, `GRAPH_NEXT`✓ (LangGraph node handler -> successor), `USES_MODEL`✓ (agent -> `external:llm:<provider>`) |
 | Broadcast | `AUTHORIZES_CHANNEL`✓, `BROADCASTS_ON`, `SUBSCRIBES_CHANNEL`✓, `MATCHES_CHANNEL`✓, `LISTENS_FOR` |
 | Tests | `TEST_CALLS`, `TEST_USES`, `TEST_HTTP`, `TEST_VISITS` (none propagate) |
 | Other | `IMPORTS`, `COPY_OF` (with `--include-generated`), `EMITS_STATE`, `HANDLES_STATE`, `PARSES_JSON`, `USES_SCHEMA` |

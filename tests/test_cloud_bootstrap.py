@@ -176,8 +176,8 @@ def test_cloud_bootstrap_docs_are_linked():
         "--budget",
         "--kind",
         "cg install --yes --project",
-        "cargo install",
-        "Not a Rust crate",
+        "cg install --dry-run",
+        "cloud agent",
     ):
         assert phrase in page
     assert "touches" not in page.lower()

@@ -1,8 +1,10 @@
 # Cloud agent bootstrap
 
-A clean cloud or CI machine has no `cg` on PATH and no MCP host config. Install the Python package, fix PATH, check freshness, read `cg doctor`, then register MCP without a prompt.
+A **cloud agent** is an automated coding agent that runs on a fresh remote or CI machine, with no local checkout tools already on PATH.
 
-cg is a Python package on PyPI named `cg-code-graph`. It is not a Rust crate. `cargo install cg-code-graph` does not apply.
+A clean cloud or CI machine has no `cg` on PATH and no MCP host config. Install the Python package, fix PATH, restore or build the graph, check freshness, read `cg doctor`, then register MCP without a prompt.
+
+cg is a Python package on PyPI named `cg-code-graph`. Other install options: [Install](install.md).
 
 ## Install
 
@@ -22,6 +24,8 @@ With only pip:
 python -m pip install --user cg-code-graph
 ```
 
+## PATH
+
 pip may install `cg`, `cg-mcp` and `cg-code-graph` into a user scripts directory that is not on PATH. Do not edit shell startup files from an agent. `cg doctor` prints one `export PATH="..."` line (on Windows, `set PATH=...`) when it can see that script. Until the directory is on PATH, start cg with the interpreter that installed it:
 
 ```console
@@ -31,7 +35,9 @@ python -m cg_code_graph doctor
 
 `python -m cg_code_graph` raises `ModuleNotFoundError` on a different interpreter than the one that ran pip. Use that interpreter, or the PATH line `cg doctor` printed.
 
-## Prebuilt graph
+## Index or restore a graph
+
+<a id="prebuilt-graph"></a>
 
 A fresh runner can restore a graph that CI packed on `main`, then catch up with `cg refresh`, instead of a cold `cg index`. After the graph is in place, `cg onboard --db out/graph.db --output out/onboard.md` writes a compact orientation map that agents can read without walking the tree.
 
@@ -76,13 +82,15 @@ cg fetch /mnt/cache --db out/graph.db --refresh --root .
 cg fetch https://example.test/code-graph.tar.gz --auth-env CG_GRAPH_TOKEN --db out/graph.db --refresh --fallback-index
 ```
 
-Details: [CLI pack and fetch](cli.md#pack-and-fetch).
-
-## Freshness
+When no prebuilt graph is available, index the checkout:
 
 ```console
 cg index . --db out/graph.db
 ```
+
+Details: [CLI pack and fetch](cli.md#pack-and-fetch).
+
+## Freshness
 
 Indexing records the git commit in the database and in `out/.cg-head`:
 
@@ -105,7 +113,7 @@ The MCP `graphs` tool reports that commit and a freshness word:
 
 `unknown` is a read failure. An absent stamp is `missing`, not `unknown`.
 
-## Heuristic is not a broken install
+## Doctor
 
 `cg doctor` prints one row per language present in the project:
 
@@ -125,7 +133,7 @@ cg setup ci
 
 `cg doctor --ci` classifies each language as exact, heuristic, or unavailable, says whether heuristic is the supported fallback on that image, and prints the bootstrap command for exact mode. Queries on a heuristic graph print a `coverage note:` (`Swift heuristic only`, and the same for Kotlin, Java, Rust, C / C++, Go and C#). An empty `cg search` on that graph is not proof of absence.
 
-## Exact toolchains on a Linux image
+### Exact toolchains on a Linux image
 
 A typical Ubuntu / Debian cloud image has Python and often Node. Swift, PHP, `scip-java`, and a working `rust-analyzer` are usually missing, so doctor stays on the heuristic (or unavailable) layer. Heuristic Swift, Kotlin, Java, Rust, C / C++, Go and C# is the supported fallback on that image. PHP, TypeScript and Dart have no heuristic layer: without the runtime those files are not indexed.
 
@@ -150,12 +158,30 @@ export CG_KOTLIN_SCIP=1                 # or CG_JAVA_SCIP=1; one scip-java run s
 rustup component add rust-analyzer      # or install.sh --with rust
 
 # Go exact mode (on by default once go and scip-go are installed)
-cg setup go                             # or install.sh --with go
+cg setup go                             # or: install.sh --with go
 ```
 
 `cg setup ci` prints this recipe and the current `cg doctor --ci` classification. It does not download toolchains. `cg setup ci swift php` limits the recipe to those languages. After a bootstrap, re-run `cg doctor --ci` and re-index.
 
-## Compact queries
+## Register MCP
+
+**Warning:** `cg install` writes `.cursor/mcp.json` and agent rules (`AGENTS.md`, `.cursor/rules/cg.mdc`) into the repo. Preview the edit first:
+
+```console
+cg install --dry-run --project
+```
+
+Then register without a prompt:
+
+```console
+cg install --yes --project
+```
+
+`--yes` skips the confirmation prompt. When no MCP host config is present, it writes the Cursor project entry at `.cursor/mcp.json` and the agent rules. `--no-rules` skips the rules. `--dry-run` prints the edit and writes nothing. Pass `--host` for another host (`claude`, `codex`, `vscode`, and the others `cg install --help` lists).
+
+The CLI works without `cg install`. Query with `cg` and `--db` when the MCP server is not registered.
+
+## Query
 
 ```console
 cg search Name --db out/graph.db --kind function --limit 20
@@ -170,15 +196,5 @@ cg explore "who writes the ledger" --db out/graph.db --budget 1500 --max-symbols
 Open a source file after `search` finds nothing for a computed property, a resource key, or a closure assignment. Those often have no symbol of their own.
 
 An empty `cg detect` is not proof the tree has no sources. Check `cg coverage` and `cg doctor` before treating the repository as empty.
-
-## MCP when no host is configured
-
-```console
-cg install --yes --project
-```
-
-`--yes` skips the confirmation prompt. When no MCP host config is present, it writes the Cursor project entry at `.cursor/mcp.json` and the agent rules. `--no-rules` skips the rules. `--dry-run` prints the edit and writes nothing. Pass `--host` for another host (`claude`, `codex`, `vscode`, and the others `cg install --help` lists).
-
-The CLI works without `cg install`. Query with `cg` and `--db` when the MCP server is not registered.
 
 More install options: [Install](install.md). First queries: [Quick start](quickstart.md). Pack and restore flags: [CLI](cli.md#pack-and-fetch).

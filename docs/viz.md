@@ -1,14 +1,28 @@
 # Visual view
 
+`cg serve` opens a local web page that draws the indexed graph so you can search a symbol, follow callers, and inspect evidence without running query commands by hand.
+
 ## Open
 
 ```bash
-cg serve --db out/graph.db [--port 8177] [--host 127.0.0.1] [--plans-dir examples/plans] [--presets FILE]
+cg serve --db out/graph.db
 ```
 
-Read-only stdlib HTTP server. Cytoscape.js and fcose are vendored (MIT, versions in `VERSIONS.txt`) and served locally, so the UI works offline. Open `http://127.0.0.1:8177/`. There is no auth; keep the host on localhost. Flags: `cg serve -h`.
+Optional flags, only when you need them: `--port 8177`, `--host 127.0.0.1`, `--plans-dir examples/plans`, `--presets FILE`. Do not type square brackets; they are not part of the command.
+
+This is a read-only HTTP server from the Python standard library. Cytoscape.js (the graph drawing library) and fcose (the layout that places nodes) are vendored: copies ship inside cg (MIT, versions in `VERSIONS.txt`) and are served locally, so the UI works offline. Stdlib here means no extra web framework is required. Open `http://127.0.0.1:8177/`. There is no auth; keep the host on localhost. Flags: `cg serve -h`.
 
 Watch the [visual view demo](media/cg-view-demo.mp4).
+
+## What you should see
+
+The landing page is a dotted canvas with a search box, a few starter query chips, and a quiet `N files · M symbols` line. Type a name, press Enter, and the graph for that query appears. Click a node to open its file:line, a source snippet, and the evidence edges.
+
+## Troubleshooting
+
+- **Port in use.** Another process already holds 8177. Pass a free port: `cg serve --db out/graph.db --port 8178`, then open `http://127.0.0.1:8178/`.
+- **Empty view.** The graph has no matching nodes, or `--db` points at the wrong file. Confirm `cg stats --db out/graph.db` prints node counts, then search for a name that `cg search` finds. A missing or invalid database exits with `Error: graph database not found` (or `not a valid code-graph database`) and does not start the server.
+- **`cg serve` cannot find the DB.** Run `cg index . --db out/graph.db` first.
 
 ## What you can do
 

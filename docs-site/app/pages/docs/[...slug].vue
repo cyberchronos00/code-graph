@@ -25,6 +25,17 @@ if (!page.value) {
 stripDocChrome(page.value)
 
 const surround = computed(() => surroundForDocPath(routePath.value))
+const hasToc = computed(() => Boolean(page.value?.body?.toc?.links?.length))
+const pageUi = computed(() => hasToc.value
+  ? {
+      root: 'flex flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_13.5rem] lg:gap-8',
+      center: 'lg:col-span-1 min-w-0',
+      right: 'lg:col-span-1 order-first lg:order-last'
+    }
+  : {
+      root: 'flex flex-col lg:grid lg:grid-cols-[minmax(0,1fr)]',
+      center: 'lg:col-span-1 min-w-0'
+    })
 
 const title = page.value.seo?.title || page.value.title
 const description = page.value.seo?.description || page.value.description
@@ -58,7 +69,10 @@ const links = computed(() => {
 </script>
 
 <template>
-  <UPage v-if="page">
+  <UPage
+    v-if="page"
+    :ui="pageUi"
+  >
     <UPageHeader
       :title="page.title"
       :headline="headline"
@@ -73,7 +87,7 @@ const links = computed(() => {
     </UPageBody>
 
     <template
-      v-if="page.body?.toc?.links?.length"
+      v-if="hasToc"
       #right
     >
       <UContentToc

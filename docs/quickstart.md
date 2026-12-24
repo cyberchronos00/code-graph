@@ -1,19 +1,28 @@
 # Quick start
 
-Install cg, index a sample, ask four questions, and connect an agent. Python 3.11+.
+Install cg, index a sample, ask five questions, and connect an agent.
 
-## Install
+## Before you start
+
+- Python 3.11 or newer (`python3 --version`)
+- `git`
+- `uv` or `pipx` (recommended). `pip` works inside a virtual environment.
+
+Other install options: [Install](install.md). A clean cloud or CI image: [Cloud agents](cloud-agents.md).
+
+## 1. Install
+
 ```bash
 pipx install cg-code-graph
 # or: uv tool install cg-code-graph
+cg --version
 cg doctor
 ```
 
-`cg doctor` shows which languages index exact or heuristic on this machine. A heuristic row is not a broken install. Other options: [Install](install.md). On a clean cloud or CI image (PATH, `.cg-head` freshness, `cg install --yes --project`): [Cloud agent bootstrap](cloud-agents.md).
+`cg --version` should print `cg 0.52.0` (or a newer release). `cg doctor` shows which languages index exact or heuristic on this machine. A heuristic row is not a broken install.
 
-cg is a Python package (`pip install cg-code-graph`). It is not a Rust crate; `cargo install` does not apply. If `cg` is not on PATH after `python -m pip install --user`, run `python -m cg_code_graph doctor` and use the `export PATH` line it prints. Do not edit shell startup files from an agent.
+## 2. Index a sample
 
-## Index a sample
 The Django sample needs nothing but Python.
 
 ```bash
@@ -22,6 +31,7 @@ cg index examples/bookstore-django --name bookstore-django --db out/api.db
 ```
 
 Stdout is stats JSON (nodes/edges, plus `starters`: queries that resolve in this graph). Stderr ends with coverage. `out/` is created for you. For your own repo: `cg index . --db out/graph.db`.
+
 ```text
 coverage: python 32 exact
   frameworks: django, django-ninja, djangorestframework | presets: common, python, django, django-ninja, djangorestframework | config: no .cg.yaml
@@ -29,14 +39,23 @@ coverage: python 32 exact
 
 A supported language that could not be indexed (PHP without `php` / Composer / `cg setup php`, TypeScript without Node) prints `cg index: WARNING: php 1515 files not indexed: …; fix: …` and is listed under `incomplete` in the stats JSON. When those files are at least half of the supported source files, `cg index` also prints `cg index: ERROR: incomplete graph` and exits 3, so a script that checks the exit status does not accept a near-empty graph. The graph is still written. `--allow-incomplete` keeps exit status 0.
 
-## Ask questions
+## 3. Ask questions
+
+Each edge is labelled `exact` (syntax is certain), `resolved` (a type or name was looked up), or `heuristic` (a best-effort guess). An **entry point** is a place the outside world starts the program (an HTTP route, a job, a CLI command). A **guard** is an auth or permission check on a route. **MCP** is the protocol agents use to call cg as a tool server.
+
 ### What reaches a table
 
-`cg reaches table:store_books --db out/api.db`
+```bash
+cg reaches table:store_books --db out/api.db
+```
+
 ```text
-targets: table:store_books -> 1 node(s): table:store_books
-dependents: 18 nodes  (code: 6, entry points: 9, other: 3)
-== RUNTIME (reached from http_route / ... / queue_job / listener): 5 functions/methods
+targets:
+  table:store_books -> 1 node(s): table:store_books
+dependents: 25 nodes  (code: 7, entry points: 10, other: 8) min_confidence=heuristic
+
+== RUNTIME (reached from http_route / websocket / scheduled / queue_job / listener / main / ffi_export / app_intent / widget / live_activity / message_handler / channel_auth / llm_tool): 6 functions/methods
+  [catalog]
     catalog.api.create_book  depth=1 conf=resolved  http_route(1)
         path: function:catalog.api.create_book
           -WRITES_TABLE[resolved @ catalog/api.py:27]-> table:store_books
@@ -44,12 +63,15 @@ dependents: 18 nodes  (code: 6, entry points: 9, other: 3)
         path: function:catalog.signals.review_saved
           -DISPATCHES[exact @ catalog/signals.py:12]-> job:catalog.tasks.recompute_rating
           -HANDLED_BY[exact @ catalog/tasks.py:13]-> function:catalog.tasks.recompute_rating
-          -READS_TABLE[resolved @ catalog/tasks.py:14]-> table:store_books
+          -READS_COLUMN[resolved @ catalog/tasks.py:14]-> column:store_books.id
 ```
 
 ### Who writes it
 
-`cg writers store_books --db out/api.db`
+```bash
+cg writers store_books --db out/api.db
+```
+
 ```text
 [catalog] catalog.admin.BookAdmin  WRITES_TABLE table:store_books  @catalog/admin.py:6 (resolved)  entries: admin_panel
 [catalog] catalog.api.create_book  WRITES_TABLE table:store_books  @catalog/api.py:27 (resolved)  entries: http_route
@@ -60,7 +82,10 @@ dependents: 18 nodes  (code: 6, entry points: 9, other: 3)
 
 ### Unguarded routes that write
 
-`cg routes --writes --unguarded --db out/api.db`
+```bash
+cg routes --writes --unguarded --db out/api.db
+```
+
 ```text
 routes reaching a write (any table): 2 of 19 routes | filter: no auth guard -> 1
 POST /api/books/  @catalog/api.py:25  NO AUTH
@@ -70,7 +95,11 @@ POST /api/books/  @catalog/api.py:25  NO AUTH
 
 ### Impact of a change, and its source
 
-`cg impact catalog.api.create_book --db out/api.db` then `cg snippet catalog.api.create_book --db out/api.db`
+```bash
+cg impact catalog.api.create_book --db out/api.db
+cg snippet catalog.api.create_book --db out/api.db
+```
+
 ```text
 callers (transitive): 0
 entry points: 1
@@ -86,11 +115,13 @@ catalog/api.py:26-28
 28|     return 201, book
 ```
 
-Every edge carries `exact`, `resolved` or `heuristic`. `--min-confidence resolved` hides guesses. See [CLI reference](cli.md) and [Query targets (specs)](cli.md#query-targets-specs).
+`--min-confidence resolved` hides guesses. See [CLI reference](cli.md) and [Query targets (specs)](cli.md#query-targets-specs).
 
 ### Tests a change affects
 
-`cg affected catalog/api.py --db out/api.db` on that index (`cg index examples/bookstore-django --name bookstore-django --db out/api.db`):
+```bash
+cg affected catalog/api.py --db out/api.db
+```
 
 ```text
 changed: 1 file, 12 symbols
@@ -113,7 +144,8 @@ entry points: 6
 
 `--base main` keeps only the affected lines. `--quiet` prints the test files. See [CLI reference](cli.md#affected).
 
-## Link a frontend and a backend
+## 4. Link a frontend and a backend
+
 Flutter app plus Django API. Needs the Dart SDK; `cg doctor` shows `dart exact`.
 
 ```bash
@@ -123,7 +155,7 @@ cg link --backend out/api.db --frontend out/app.db \
 cg routes --db out/graph.db
 ```
 
-Link stats: `"client": "bookstore-flutter", "server": "bookstore-django", "endpoints": 7, "endpoints_matched": 6`.
+Link stats: `"backend": "bookstore-django", "frontend": "bookstore-flutter", "endpoints": 7, "endpoints_matched": 6`.
 
 ```text
 GET /api/books/  @bookstore-django/catalog/api.py:15  NO AUTH
@@ -131,27 +163,49 @@ GET /api/books/  @bookstore-django/catalog/api.py:15  NO AUTH
     called from: BookRepository.fetchBooks (book_repository.dart) @book_repository.dart:10
 ```
 
-`cg reaches table:store_books --db out/graph.db` now also lists Flutter UI code (for example `lib/blocs/books/books_bloc.dart#BooksBloc._onLoad ... ui_page(1)`). The Laravel API and Nuxt sample (`examples/bookstore-api`, `examples/bookstore-web`; needs PHP 8.2+, Composer, Node 20+) and the Nest, Next and Express samples link the same way. Several apps: [Workspace](cli.md#workspace).
+```bash
+cg reaches table:store_books --db out/graph.db
+```
 
-## Connect an agent (MCP)
-`cg install --host cursor` (or `claude`, `codex`, `vscode`, …) registers the MCP server and writes a short "use cg first" rule to `AGENTS.md` and `.cursor/rules/cg.mdc` (`--no-rules` skips that). The key is `cg`:
+now also lists Flutter UI code (for example `lib/blocs/books/books_bloc.dart#BooksBloc._onLoad ... ui_page(1)`). The Laravel API and Nuxt sample (`examples/bookstore-api`, `examples/bookstore-web`; needs PHP 8.2+, Composer, Node 20+) and the Nest, Next and Express samples link the same way. Several apps: [Workspace](cli.md#workspace).
+
+## 5. Connect an agent (MCP)
+
+`cg install --host cursor` (or `claude`, `codex`, `vscode`, …) registers the MCP server and writes a short "use cg first" rule to `AGENTS.md` and `.cursor/rules/cg.mdc` (`--no-rules` skips that). Point the server at the Django graph from step 2. If you ran the optional Flutter link step above, you can also use `--db out/graph.db`. The key is `cg`:
+
 ```json
 {"mcpServers": {"cg": {
   "command": "cg-mcp",
-  "args": ["--db", "out/graph.db"]}}}
+  "args": ["--db", "out/api.db"]}}}
 ```
 
-`cg agents install --mcp` previews the change and asks before writing. It adds rules to `AGENTS.md`, `CLAUDE.md` or `.cursor/rules` and the entry to `.cursor/mcp.json`. See [MCP server](mcp.md).
+`cg agents install --mcp` is an alternative that previews changes first, then asks before writing. It adds rules to `AGENTS.md`, `CLAUDE.md` or `.cursor/rules` and the entry to `.cursor/mcp.json`. See [MCP server](mcp.md).
 
-## See it
+## 6. See it
 
-`cg serve --db out/graph.db`, then open http://127.0.0.1:8177/ .
+```bash
+cg serve --db out/api.db
+```
+
+Then open http://127.0.0.1:8177/ . If you ran the optional Flutter link step above, you can also use `--db out/graph.db`.
+
 [![cg visual view: the graph around the warehouse connection, a selected node with its evidence paths and source, then the planned-change overlay for the preorders plan](media/cg-view-preview.gif)](media/cg-view-demo.mp4)
 
 [Visual view](viz.md).
 
+## If something goes wrong
+
+- `cg: command not found`: the install directory is not on PATH. Run `python -m cg_code_graph doctor` and copy the `export PATH=...` line it prints, or run `uv tool update-shell` / `pipx ensurepath` and open a new shell. Until then, `python -m cg_code_graph --version` uses the interpreter that installed cg.
+- `Error: graph database not found`: run the `cg index … --db …` command from step 2 (or step 4) before querying or serving.
+- A `heuristic` row in `cg doctor` is the syntax layer, not a failed install. The `fix:` line under that row is how to get exact mode.
+- Incomplete index (`exit status 3`): install the missing toolchain named in the WARNING line, then re-run `cg index`.
+
 ## Next
 
+- [Install](install.md)
+- [CLI reference](cli.md)
+- [MCP server](mcp.md)
+- [Cloud agents](cloud-agents.md)
 - [Configuration](configuration.md)
 - [Python](python.md)
 - [TypeScript / JavaScript frameworks](ts-frameworks.md)

@@ -365,3 +365,52 @@ def test_viz_export_static_html(tmp_path):
     assert 'src="app.js"' not in html and 'src="app.css"' not in html
     assert 'rel="icon"' in html and "wheelSensitivity" not in APP_JS.read_text()
     assert "method:A.target" in html or "A.target" in html
+
+
+def _serve_cli(db: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-m", "cg_code_graph.cli", "serve", "--db", str(db), "--port", "8199"],
+        capture_output=True, text=True, timeout=10,
+    )
+
+
+def test_serve_missing_db_exits_cleanly(tmp_path):
+    missing = tmp_path / "missing.db"
+    result = _serve_cli(missing)
+    assert result.returncode == 1
+    assert "graph database not found" in result.stderr
+    assert str(missing) in result.stderr
+    assert "cg index" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert "OperationalError" not in result.stderr
+    assert not missing.exists()
+
+
+def test_serve_invalid_db_exits_cleanly(tmp_path):
+    import sqlite3
+
+    empty = tmp_path / "empty.db"
+    empty.write_bytes(b"")
+    result = _serve_cli(empty)
+    assert result.returncode == 1
+    assert "not a valid code-graph database" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert empty.exists() and empty.stat().st_size == 0
+
+    junk = tmp_path / "junk.db"
+    junk.write_text("not sqlite", encoding="utf-8")
+    result = _serve_cli(junk)
+    assert result.returncode == 1
+    assert "not a valid code-graph database" in result.stderr
+    assert "Traceback" not in result.stderr
+
+    bare = tmp_path / "bare.db"
+    conn = sqlite3.connect(bare)
+    conn.execute("CREATE TABLE unrelated(x INTEGER)")
+    conn.commit()
+    conn.close()
+    result = _serve_cli(bare)
+    assert result.returncode == 1
+    assert "not a valid code-graph database" in result.stderr
+    assert "meta" in result.stderr
+    assert "Traceback" not in result.stderr

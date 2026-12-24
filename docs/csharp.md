@@ -122,4 +122,4 @@ With the .NET SDK, scip-dotnet, and `CG_CSHARP_SCIP=1`: `csharp 9 exact`. Nested
 - Blazor (`.razor`), .NET MAUI, Razor Pages / MVC views (`.cshtml`), SignalR hubs, and gRPC services are not extracted.
 - Dapper / ADO.NET raw SQL, Azure Functions, F#, and Visual Basic are out of scope.
 - Source-generator output beyond the generated-file rules is not indexed.
-- Exact vs heuristic precision on a public corpus such as `dotnet/eShop` is not measured in this tree: this environment has no .NET SDK or scip-dotnet. The hermetic synthetic SCIP fixture in `tests/csharp_exact_fixture` covers definition mapping and the replacement of heuristic calls. See [validation](validation.md).
+- Exact vs heuristic precision on a public corpus such as `dotnet/eShop` is recorded on the [validation](validation.md) page when that corpus has been indexed. The hermetic synthetic SCIP fixture in `tests/csharp_exact_fixture` covers definition mapping and the replacement of heuristic calls.

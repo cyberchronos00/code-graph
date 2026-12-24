@@ -5,14 +5,6 @@ export default defineAppConfig({
       secondary: 'cg-violet',
       neutral: 'zinc'
     },
-    page: {
-      slots: {
-        root: 'flex flex-col lg:grid lg:grid-cols-[16rem_minmax(0,1fr)_13.25rem] lg:gap-8',
-        left: 'lg:col-span-1',
-        center: 'lg:col-span-1 min-w-0',
-        right: 'lg:col-span-1 order-first lg:order-last'
-      }
-    },
     contentToc: {
       slots: {
         link: 'group relative text-sm flex items-start rounded-sm outline-primary/25 focus-visible:outline-3 py-1',
