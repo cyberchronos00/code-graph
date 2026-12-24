@@ -325,6 +325,10 @@ def _file_languages(root: Path, langs: dict, fw: dict) -> None:
             continue
         if plug.detect(project):
             langs[lang] = [token]
+    from ..plugins.binaries.plugin import BinaryPlugin
+    bplug = BinaryPlugin()
+    if bplug.detect(project):
+        langs["binaries"] = ["*.dll", "*.exe", "*.so", "*.dylib"]
 
 
 def _read_frameworks(path: str, package: bool) -> set[str]:

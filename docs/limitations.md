@@ -152,3 +152,4 @@ cg describes the indexed code. It does not model what a process does at run time
 | Protocols | [Protocol links](protocols.md) |
 | Bridges | [Web / native bridges](bridges.md). Objective-C is a heuristic regex layer ([Objective-C](objc.md)); a native `invokeMethod` still needs a resolvable channel name. |
 | Objective-C | [Objective-C](objc.md) |
+| Native binaries | PE tables always; ELF / Mach-O need optional `lief`; Ghidra is opt-in ([Native binaries](native-binaries.md)) |

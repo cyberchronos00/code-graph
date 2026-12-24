@@ -54,9 +54,11 @@ from .plugins.go.plugin import GoPlugin
 from .plugins.goweb.plugin import GoWebPlugin
 from .plugins.csharp.plugin import CsharpPlugin
 from .plugins.aspnetcore.plugin import AspNetCorePlugin
+from .plugins.binaries.plugin import BinaryPlugin
 
 LANGUAGE_PLUGINS = [PhpPlugin(), TypeScriptPlugin(), PythonPlugin(), DartPlugin(), RustPlugin(), CFamilyPlugin(),
                     KotlinPlugin(), JavaPlugin(), SwiftPlugin(), ObjcPlugin(), GoPlugin(), CsharpPlugin(),
+                    BinaryPlugin(),
                     *SCIP_PLUGINS]
 FRAMEWORK_PLUGINS = [LaravelPlugin(), NuxtPlugin(), DjangoPlugin(), FastAPIPlugin(), FlaskPlugin(), FlutterPlugin(), NestPlugin(), NextPlugin(), ExpressPlugin(), AstroPlugin(), SvelteKitPlugin(), GoWebPlugin(), AspNetCorePlugin()]
 
@@ -181,7 +183,7 @@ def _existing_salt(db_path) -> str | None:
 
 def index_project(root: str | Path, db_path: str | Path, name: str | None = None, scip: list[str] | None = None,
                   gates: str | None = None, python_roots: list[str] | None = None, include_generated: bool = False,
-                  redact_salt: str | None = None, config: dict | None = None) -> dict:
+                  redact_salt: str | None = None, config: dict | None = None, ghidra: bool = False) -> dict:
     """Index `root` into a new graph DB. The project config file (.cg.yaml at the root) is read automatically;
     python_roots (`cg index --python-root`) overrides its python.source_roots and `gates` its gates. Generated, copied
     and vendored files (cg_code_graph/core/generated.py) stay out of the graph unless include_generated
@@ -190,20 +192,22 @@ def index_project(root: str | Path, db_path: str | Path, name: str | None = None
     with fast_ast_walk():
         try:
             return _index_project(root, db_path, name, scip, gates, python_roots, include_generated, redact_salt,
-                                  config)
+                                  config, ghidra)
         finally:
             shutdown_pools()
 
 
 def _index_project(root: str | Path, db_path: str | Path, name: str | None = None, scip: list[str] | None = None,
                    gates: str | None = None, python_roots: list[str] | None = None, include_generated: bool = False,
-                   redact_salt: str | None = None, config: dict | None = None) -> dict:
+                   redact_salt: str | None = None, config: dict | None = None, ghidra: bool = False) -> dict:
     from .config import ConfigError, load as load_config, norm_root, resolve_path
     t0 = time.time()
     timings = Timings()
     jobs = job_count()
     project = Project(root=Path(root).resolve(), name=name or Path(root).name)
     project.options["config"] = cfg = config if config is not None else load_config(project.root)
+    if ghidra:
+        project.options["ghidra"] = True
     if scip:
         project.options["scip"] = list(scip)     # a language plugin may consume its own index (Kotlin: scip-java)
     if python_roots:
@@ -438,6 +442,18 @@ def _index_project(root: str | Path, db_path: str | Path, name: str | None = Non
     if (l10n := apply_l10n(project, builder)):
         l10n["seconds"] = round(time.time() - t_l10n, 2)
         stats["l10n"] = l10n
+    # source -> OS library edges (#128 Stage 2), then optional Ghidra call graphs (Stage 4)
+    from .os_libs import apply as apply_os_libs
+    t_ol = time.time()
+    if (ol := apply_os_libs(project, builder)):
+        ol["seconds"] = round(time.time() - t_ol, 2)
+        stats["os_libs"] = ol
+    from .ghidra import apply as apply_ghidra
+    t_gh = time.time()
+    gh = apply_ghidra(project, builder)
+    if gh:
+        gh["seconds"] = round(time.time() - t_gh, 2)
+        stats["ghidra"] = gh
     # test code (tests/, *.spec.ts ...) never feeds the application graph: its edges become TEST_* kinds
     from .tests_index import isolate_tests
     stats["tests"] = isolate_tests(builder)

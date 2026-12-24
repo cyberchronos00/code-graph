@@ -104,6 +104,13 @@ const stacks = [
       { name: 'i-simple-icons-c', label: 'C' },
       { name: 'i-simple-icons-cplusplus', label: 'C++' }
     ]
+  },
+  {
+    title: 'Native binaries',
+    detail: 'PE / DLL imports, OS library edges, DFIR queries',
+    icons: [
+      { name: 'i-simple-icons-windows', label: 'PE / DLL' }
+    ]
   }
 ]
 </script>

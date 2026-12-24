@@ -406,6 +406,9 @@ def _main(argv=None):
                    help="also index generated, copied and vendored files (labelled attrs.generated); default: excluded and listed by `cg coverage`")
     p.add_argument("--incremental", action="store_true",
                    help="re-extract only changed, added or deleted files when DB already exists")
+    p.add_argument("--ghidra", action="store_true",
+                   help="opt-in Ghidra headless: import internal binary call edges and resolved dynamic imports "
+                        "(needs CG_GHIDRA_HOME or analyzeHeadless on PATH; skipped with a note when absent)")
     p = sub.add_parser("status", help="whether the graph matches the working tree: git HEAD, dirty files, freshness")
     p.add_argument("--db", default="out/graph.db")
     p.add_argument("--root", help="checkout to compare (default: the root recorded in the DB)")
@@ -561,6 +564,15 @@ def _main(argv=None):
     p.add_argument("--check", action="store_true",
                    help="flag hard-coded credentials, plaintext protocols on non-internal hosts, and one system "
                         "used by several repos with different credentials; exit 1 when any finding remains")
+    p.add_argument("--max-items", type=int, default=60)
+    p = sub.add_parser("dfir", aliases=["os-apis"],
+                       help="DFIR: binaries and source paths that reach an OS API category, with call paths; "
+                            "optional on-disk hash matching")
+    p.add_argument("category", nargs="?", default="all",
+                   help="process-injection, credential-access, persistence, crypto, anti-analysis, networking, or all")
+    p.add_argument("--db", required=True); p.add_argument("--json", action="store_true")
+    p.add_argument("--match-dir", "--samples", dest="match_dir",
+                   help="directory (or file) of samples: join graph binary nodes by basename and SHA-256")
     p.add_argument("--max-items", type=int, default=60)
     p = sub.add_parser("surface", help="security views over recorded facts: inbound / outbound attack surface and findings "
                                         "(hardcoded credentials, plaintext protocols, disabled TLS / SSH verification, unverified "
@@ -1044,7 +1056,7 @@ def _main(argv=None):
                 pr.enable()
                 try:
                     st = index_project(a.root, a.db, a.name, a.scip, gates=a.gates, python_roots=a.python_root,
-                                       include_generated=a.include_generated)
+                                       include_generated=a.include_generated, ghidra=getattr(a, "ghidra", False))
                 finally:
                     pr.disable()
                 report = profile_report(pr, st.get("timings"))
@@ -1059,7 +1071,7 @@ def _main(argv=None):
                 print(report, file=sys.stderr)
             else:
                 st = index_project(a.root, a.db, a.name, a.scip, gates=a.gates, python_roots=a.python_root,
-                                   include_generated=a.include_generated)
+                                   include_generated=a.include_generated, ghidra=getattr(a, "ghidra", False))
         except ConfigError as ex:
             print(f"cg index: {ex}", file=sys.stderr)
             return 2
@@ -1382,6 +1394,15 @@ def _main(argv=None):
             n = endpoint_note(st)
             if n:
                 print(n)
+        return
+    if a.cmd in ("dfir", "os-apis"):
+        from .dfir import dfir, render_dfir
+        try:
+            res = dfir(st, a.category, match_dir=a.match_dir, max_items=a.max_items)
+        except ValueError as ex:
+            print(f"cg dfir: {ex}", file=sys.stderr)
+            return 2
+        print(json.dumps(res, indent=1, default=str) if a.json else render_dfir(res, max_items=a.max_items))
         return
     if a.cmd == "surface":
         return surface_cmd(a, st)

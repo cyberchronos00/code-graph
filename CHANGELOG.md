@@ -8,6 +8,12 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+### Added
+- Native binaries and OS libraries (#128): PE import / export tables (`binary:<path>`, `library:<dll>#<symbol>`, `export:<path>#<symbol>`) with optional `pefile` and a stdlib PE fallback; ELF / Mach-O via optional `lief`. Source edges (`CALLS_LIBRARY`, `LOADS_LIBRARY`, `IMPORTS`) from C/C++ `LoadLibrary` / `GetProcAddress` / `#pragma comment(lib)`, C# P/Invoke, Python `ctypes` / `cffi`, COM `CoCreateInstance` CLSIDs, Rust `#[link]` / `extern "C"`, and Go `cgo_import_dynamic` / `syscall`. `cg dfir` / `cg os-apis` (MCP `dfir`) query curated API categories and match graph binaries to on-disk files by name and SHA-256. Optional Ghidra headless (`--ghidra`, `CG_GHIDRA_HOME`) degrades cleanly when absent. See [native binaries](docs/native-binaries.md).
+
+### Fixed
+- Installer CI Windows steps no longer use `shell: ${{ matrix.shell }}` (rejected by GitHub Actions YAML validation); PowerShell and pwsh steps are split with literal `shell:` values.
+
 ## [0.51.0] - 2026-12-24
 
 ### Added

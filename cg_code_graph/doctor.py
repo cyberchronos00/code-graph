@@ -41,7 +41,8 @@ PLUGIN_PACKAGES = {"python": ("python", "pyweb", "django"), "typescript": ("ts",
                    "php": ("php", "laravel"), "dart": ("dart", "flutter"), "rust": ("rust", "native", "scip"),
                    "c_cpp": ("cfamily", "native", "scip"), "kotlin": ("kotlin", "scip"), "java": ("java",),
                    "swift": ("swift",), "objc": ("objc",), "go": ("go", "goweb", "native", "scip"),
-                   "csharp": ("csharp", "aspnetcore", "native", "scip")}
+                   "csharp": ("csharp", "aspnetcore", "native", "scip"),
+                   "binaries": ("binaries",)}
 
 
 def _script_dirs() -> list[str]:
@@ -163,6 +164,7 @@ def _tools() -> dict:
         "java": find_java(), "swift": find_swift(), "git": shutil.which("git"),
         "go": find_go(), "scip-go": find_scip_go(),
         "dotnet": find_dotnet(), "scip-dotnet": find_scip_dotnet(),
+        "ghidra": __import__("cg_code_graph.ghidra", fromlist=["find_analyze_headless"]).find_analyze_headless(),
     }
     vargs = {"java": ("-version",), "dart": ("--version",), "go": ("version",), "dotnet": ("--version",)}
     out = {}
@@ -352,6 +354,12 @@ def _languages(tools: dict, root: Path | None, cfg: dict) -> list[dict]:
             "cg setup csharp  (or install.sh --with csharp)")
     else:
         add("csharp", "exact", f"scip-dotnet ({tools['scip-dotnet']['version']}); opt-in CG_CSHARP_SCIP=1")
+    # Native binaries: PE always (stdlib), ELF / Mach-O when lief is installed
+    pe_how = "pefile" if _module("pefile") else "stdlib PE parser"
+    elf_how = "lief" if _module("lief") else "ELF / Mach-O skipped until lief is installed"
+    ghidra_how = "Ghidra headless available" if tools.get("ghidra", {}).get("path") else "Ghidra absent (Stages 1-3 still run)"
+    add("binaries", "exact", f"{pe_how}; {elf_how}; {ghidra_how}",
+        None if _module("lief") else "pip install lief   # optional, for ELF / Mach-O")
     return out
 
 
@@ -483,7 +491,7 @@ def report(root: str | Path | None = None, scip: list | None = None, ci: bool = 
         "os": f"{platform.system()} {platform.machine()}",
         "extractors": {k: extractors.status(k) for k in extractors.SPECS}, "cache": str(extractors.cache_root()),
         "cache_usage": cache.usage(),
-        "tools": tools, "python_modules": {m: _module(m) for m in (*PIP_NAMES, "yaml", "mcp")},
+        "tools": tools, "python_modules": {m: _module(m) for m in (*PIP_NAMES, "yaml", "mcp", "pefile", "lief")},
         "modules": imports, "root": str(rootp) if rootp else None, "config_error": cfg_error, "languages": langs,
         **({"project": project_checks(rootp, present)} if rootp is not None else {}),
         "mcp": _mcp(rootp),
@@ -628,6 +636,7 @@ CI_FALLBACK = {
     "swift": "heuristic",
     "go": "heuristic",
     "csharp": "heuristic",
+    "binaries": None,
 }
 CI_BOOTSTRAP = {
     "python": None,
@@ -642,6 +651,7 @@ CI_BOOTSTRAP = {
              "put swift on PATH, then CG_SWIFT_INDEX=1 (SwiftPM) or CG_SWIFT_INDEX_STORE. install.sh --with swift prints the steps",
     "go": "cg setup go  (or install.sh --with go; scip-go into ~/.local/bin)",
     "csharp": "cg setup csharp  (or install.sh --with csharp; needs the .NET SDK), then CG_CSHARP_SCIP=1",
+    "binaries": None,
 }
 
 

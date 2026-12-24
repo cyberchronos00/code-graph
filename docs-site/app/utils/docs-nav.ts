@@ -48,6 +48,7 @@ export const docGroups: DocGroup[] = [
       { slug: 'go', title: 'Go' },
       { slug: 'csharp', title: 'C#' },
       { slug: 'native', title: 'Rust, C, C++' },
+      { slug: 'native-binaries', title: 'Native binaries' },
       { slug: 'ts-frameworks', title: 'TS frameworks' }
     ]
   },

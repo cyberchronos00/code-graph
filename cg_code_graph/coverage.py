@@ -27,6 +27,7 @@ SUPPORTED = {
     "objc": (".m", ".mm"),
     "go": (".go",),
     "csharp": (".cs",),
+    "binaries": (".exe", ".dll", ".sys", ".ocx", ".scr", ".cpl", ".drv", ".efi", ".so", ".dylib", ".bundle"),
 }
 # source types without a native plugin. A generic "looks like source" rule:
 # text source extensions of programming / scripting languages, plus a shebang for extensionless scripts (SHEBANGS).
@@ -58,7 +59,7 @@ BUCKET_SHORT = {"parse_failed": "parse failed", "skipped_oversize": "over size l
                 "excluded": "excluded"}
 LANG_LABEL = {"php": "PHP", "typescript": "TypeScript / JavaScript", "python": "Python", "dart": "Dart", "rust": "Rust",
               "c_cpp": "C / C++", "kotlin": "Kotlin", "java": "Java", "swift": "Swift", "objc": "Objective-C", "go": "Go",
-              "csharp": "C#"}
+              "csharp": "C#", "binaries": "native binaries"}
 MAX_PATHS = 500      # file paths stored per bucket in the index (counts are always exact)
 SHOW_PATHS = 5       # shown per bucket by default (`cg coverage --all-files` / coverage(all_files=true) for all)
 HINTS = {
@@ -89,6 +90,7 @@ HINTS = {
               "or pass `--scip index.scip`. `cg setup csharp` / `install.sh --with csharp` install scip-dotnet. "
               "docs/csharp.md#exact-mode",
     "objc": "heuristic mode (regex method / call layer over .m / .mm; no compiler index){layer}",
+    "binaries": "PE import / export tables (stdlib parser; pefile when installed). ELF / Mach-O need optional lief{layer}",
 }
 # tree-sitter modules of the syntax layer per language: the hint names the ones missing (none: no install hint, #75)
 LAYER_MODULES = {"rust": ("tree_sitter", "tree_sitter_rust"), "c_cpp": ("tree_sitter", "tree_sitter_c", "tree_sitter_cpp"),

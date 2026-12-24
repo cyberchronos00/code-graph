@@ -23,7 +23,9 @@ CALL_LIKE = ["CALLS", "IMPLEMENTED_BY", "OVERRIDDEN_BY", "BOUND_TO", "ROUTES_TO"
              # realtime: broadcasting auth route -> channel callbacks; client subscriptions -> backend channels
              "AUTHORIZES_CHANNEL", "SUBSCRIBES_CHANNEL", "MATCHES_CHANNEL", "LISTENS_FOR",
              # protocol endpoints: web / native bridges (JS / Dart call -> endpoint -> Kotlin / Swift handler)
-             "SENDS_TO", "RECEIVED_BY"]
+             "SENDS_TO", "RECEIVED_BY",
+             # OS libraries (#128)
+             "CALLS_LIBRARY", "LOADS_LIBRARY"]
 TS_CODE_KINDS = ("composable", "store", "component", "module")
 CODE_KINDS = ("method", "function", "script") + TS_CODE_KINDS
 ENTRY_NODE_KINDS = ("route", "command", "schedule", "job", "listener", "admin", "observer", "page", "layout", "app", "message",
