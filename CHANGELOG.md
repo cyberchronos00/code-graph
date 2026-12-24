@@ -8,6 +8,16 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.52.1] - 2026-12-24
+
+### Fixed
+- `cg serve --db PATH` exits 1 with a plain error when `PATH` is missing, is not a file, or is not an initialized code-graph database, instead of printing a traceback or leaving a 0-byte file behind.
+
+### Changed
+- Onboarding docs match 0.52.0: Quick start uses the sample database it creates (`out/api.db`) for the serve and agent steps, shows current `reaches` output and `cg link` JSON keys, numbers its steps, and adds a short key for confidence labels and entry points. Install, cloud-agent, and visual-view pages gained verification, upgrade, and troubleshooting notes.
+- Technical reference docs match 0.52.0: `schema.md` lists the `node_entry_live` and `gate_predicates` tables, the `edges.gate` column, and the newer edge and node kinds; `cli.md` documents the missing flags and adds exit codes and output formats; `configuration.md` lists the `CG_*` environment variables, the framework names, and the precedence order; `mcp.md` groups the tools by workflow and lists their parameters and defaults. Internal change notes were removed from `live-web-targets.md` and `csharp.md`. `tests/test_docs_drift.py` checks the reference pages against the CLI, MCP tools, schema, config keys, and environment variables.
+- Docs site: regrouped sidebar that lists every docs page and highlights the active one, Prev/Next links that follow the sidebar order, working "Edit this page" links, in-page anchors that match generated heading ids, readable inline links, inline code that wraps on narrow screens, a wide article column, a light-mode hero scrim, a wrapping "On this page" list, search that finds the visual view for "serve", a version badge and changelog link, and `/llms.txt`, `/llms-full.txt`, and `/sitemap.xml`.
+
 ## [0.52.0] - 2026-12-24
 
 ### Added
