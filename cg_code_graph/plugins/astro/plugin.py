@@ -7,12 +7,15 @@
   components   <Card /> in the template -> RENDERS; imports from .ts and other .astro files resolve
   getStaticPaths  recorded as attrs.get_static_paths when the frontmatter exports it (not evaluated)
   is:inline    <script is:inline> counted on the file node as attrs.inline_scripts
-  config       literal srcDir, base, trailingSlash, redirects and i18n from astro.config affect page and route names
+  config       literal srcDir, base, trailingSlash, redirects and i18n (locales, domains, fallback, routing) from astro.config affect page and route names
   redirects    config entries become redirect pages; Astro.redirect, rewrite and context.redirect are navigation
   middleware   onRequest is USES_MIDDLEWARE from every page and route, in sequence order
   actions      POST /_actions/<name> routes, plus CALLS from actions.x() and <form action={actions.x}>
   markdown     .md / .mdx / .html pages under pages/ (frontmatter layout is RENDERS; MDX imports and calls)
   collections  content.config.ts (or legacy content/config.ts) -> table nodes; getCollection / getEntry / render read them
+  injectRoute  literal injectRoute({ pattern, entrypoint }) in astro.config and local integrations -> page nodes
+  starlight    @astrojs/starlight docs collection entries -> pages; sidebar links are navigation
+  i18n extra   domains, fallback, fallbackType and routing: 'manual' from astro.config
 """
 from __future__ import annotations
 
@@ -117,6 +120,8 @@ def read_astro_config(root) -> dict:
         "file": None, "src_dir": "src", "base": "", "trailing_slash": None,
         "redirects": {}, "redirect_status": {}, "redirect_lines": {},
         "locales": None, "default_locale": None, "prefix_default_locale": False,
+        "routing_manual": False, "fallback": {}, "fallback_type": "redirect",
+        "domains": {}, "site": None,
     }
     root = Path(root)
     path = next((root / f for f in CONFIG_FILES if (root / f).is_file()), None)
@@ -155,6 +160,8 @@ def read_astro_config(root) -> dict:
             out["redirect_lines"][key] = _key_line(src, key)
             if status is not None:
                 out["redirect_status"][key] = status
+    if isinstance(val.get("site"), str):
+        out["site"] = val["site"]
     i18n = val.get("i18n")
     if isinstance(i18n, dict):
         locs = _locales_of(i18n.get("locales"))
@@ -163,8 +170,23 @@ def read_astro_config(root) -> dict:
         if isinstance(i18n.get("defaultLocale"), str):
             out["default_locale"] = i18n["defaultLocale"]
         routing = i18n.get("routing")
-        if isinstance(routing, dict) and isinstance(routing.get("prefixDefaultLocale"), bool):
-            out["prefix_default_locale"] = routing["prefixDefaultLocale"]
+        if routing == "manual":
+            out["routing_manual"] = True
+        elif isinstance(routing, dict):
+            if isinstance(routing.get("prefixDefaultLocale"), bool):
+                out["prefix_default_locale"] = routing["prefixDefaultLocale"]
+            if routing.get("fallbackType") in ("redirect", "rewrite"):
+                out["fallback_type"] = routing["fallbackType"]
+        domains = i18n.get("domains")
+        if isinstance(domains, dict):
+            for loc, url in domains.items():
+                if isinstance(loc, str) and isinstance(url, str) and not _sentinel(url):
+                    out["domains"][loc] = url.rstrip("/")
+        fallback = i18n.get("fallback")
+        if isinstance(fallback, dict):
+            for loc, dest in fallback.items():
+                if isinstance(loc, str) and isinstance(dest, str) and not _sentinel(dest):
+                    out["fallback"][loc] = dest
     return out
 
 
@@ -240,6 +262,23 @@ def _locale_of(route: str, base: str, locales: list[str], default: str | None, p
     if not prefix_default and default:
         return default
     return None
+
+
+def _domain_route(route: str, base: str, locale: str | None, default: str | None, prefix_default: bool) -> str:
+    """Path a domain-mapped locale serves: the locale prefix is dropped (`/fr/about` → `/about`)."""
+    rest = route
+    b = _norm_base(base)
+    if b and (rest == b or rest.startswith(b + "/")):
+        rest = rest[len(b):] or "/"
+    segs = [s for s in rest.split("/") if s]
+    if locale and segs and segs[0] == locale:
+        segs = segs[1:]
+    elif locale and locale == default and not prefix_default:
+        pass
+    path = "/" + "/".join(segs) if segs else "/"
+    if not b:
+        return path
+    return b if path == "/" else b + path
 
 
 def _walk_actions(desc, prefix=""):
@@ -335,7 +374,8 @@ class AstroPlugin(FrameworkPlugin):
         src_dir, base = ac["src_dir"], ac["base"]
         locales = ac["locales"] or []
         st = {"pages": 0, "endpoints": 0, "layouts": 0, "components": 0, "inline_scripts": 0, "get_static_paths": 0,
-              "redirects": 0, "actions": 0, "middleware": 0, "locales": len(locales)}
+              "redirects": 0, "actions": 0, "middleware": 0, "locales": len(locales),
+              "injected_routes": 0, "starlight_pages": 0, "i18n_fallbacks": 0}
         for n in b.nodes.values():
             if not n.file or not n.file.endswith(".astro") or n.kind not in ("page", "layout", "component"):
                 continue
@@ -353,6 +393,13 @@ class AstroPlugin(FrameworkPlugin):
                     loc = _locale_of(route, base, locales, ac["default_locale"], ac["prefix_default_locale"]) if locales else None
                     if loc:
                         n.attrs["locale"] = loc
+                    if ac.get("routing_manual"):
+                        n.attrs["i18n_routing"] = "manual"
+                    domain = (ac.get("domains") or {}).get(loc) if loc else None
+                    if domain:
+                        n.attrs["domain"] = domain
+                        n.attrs["domain_route"] = _domain_route(route, base, loc, ac["default_locale"],
+                                                                ac["prefix_default_locale"])
                     pre = _prerender(_split(text)[0])
                     if pre is not None:
                         n.attrs["prerender"] = pre
@@ -434,6 +481,8 @@ class AstroPlugin(FrameworkPlugin):
                 for loc in site.get("locs") or []:
                     if loc.get("kind") == "path":
                         loc["value"] = _prefix_nav(loc.get("value"), base)
+        from .integrations import contribute_integrations
+        contribute_integrations(project, b, ac, sites, st)
         handlers = self._actions(project, b, mods, src_dir, base, st)
         self._action_calls(b, calls, handlers)
         self._forms(project, b, handlers, src_dir)

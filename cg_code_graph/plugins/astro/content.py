@@ -269,6 +269,12 @@ def read_collections(root, src_dir: str = "src") -> list[dict]:
             item["base"] = f"{pre}content/{name}"
         if item["loader"] == "glob" and item["pattern"] and item["base"] is not None:
             item["entries"] = count_glob(root, item["base"], item["pattern"])
+        elif item["loader"] == "docsLoader":
+            item["base"] = item["base"] or f"{pre}content/docs"
+            folder = root / item["base"]
+            item["entries"] = (sum(1 for p in folder.rglob("*")
+                                   if p.is_file() and p.suffix.lower() in _ENTRY_EXT)
+                               if folder.is_dir() else 0)
         elif item["loader"] is None and item["base"]:
             folder = root / item["base"]
             exts = _DATA_EXT if item["type"] == "data" else _ENTRY_EXT
@@ -495,6 +501,14 @@ def contribute_content(project: Project, b: GraphBuilder, ac: dict, calls: list,
             loc = _locale_of(route, base, locales, ac.get("default_locale"), ac.get("prefix_default_locale")) if locales else None
             if loc:
                 attrs["locale"] = loc
+            if ac.get("routing_manual"):
+                attrs["i18n_routing"] = "manual"
+            domain = (ac.get("domains") or {}).get(loc) if loc else None
+            if domain:
+                attrs["domain"] = domain
+                from .plugin import _domain_route
+                attrs["domain_route"] = _domain_route(route, base, loc, ac.get("default_locale"),
+                                                      ac.get("prefix_default_locale"))
             if fm.get("title", ("",))[0]:
                 attrs["title"] = fm["title"][0]
             layout_rel = _resolve(rel, fm["layout"][0]) if fm.get("layout", ("",))[0] else None

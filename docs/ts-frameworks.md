@@ -159,20 +159,25 @@ An Astro project is detected from an `astro` dependency or an `astro.config.mjs`
 `.mts` / `.cjs` file. Frontmatter between the `---` fences and `<script>` blocks are indexed as
 TypeScript at their real lines in the `.astro` file, and the template is read too. `.astro` files
 are parsed as TSX, so a `<T>x` cast or a `<T>() =>` arrow in a `.astro` file is a syntax error.
-Literal `srcDir`, `base`, `trailingSlash`, `redirects` and `i18n` are read from `astro.config.*`,
-and routes carry `base`.
+Literal `srcDir`, `base`, `trailingSlash`, `redirects` and `i18n` (`locales`, `defaultLocale`,
+`routing`, `domains`, `fallback`) are read from `astro.config.*`, and routes carry `base`.
+Literal `injectRoute({ pattern, entrypoint })` calls in `astro.config.*` and in local
+integration files become pages. `@astrojs/starlight` turns each `docs` collection entry into
+a page.
 
 | feature | graph |
 |---|---|
 | pages | `src/pages/**.astro` (or `<srcDir>/pages`) → page (`ui_page`). `index` is `/`, `[slug]` is `{slug}`, `[...rest]` is `{rest*}`. A segment starting with `_` is skipped |
 | endpoints | files under the pages directory exporting `GET` / `POST` / … (`ALL` → `ANY`) become routes |
-| srcDir / base / i18n | literal `srcDir`, `base`, `trailingSlash` and `i18n` from `astro.config.*`. Routes carry `base`. A locale segment sets `attrs.locale`; otherwise the default locale when `prefixDefaultLocale` is false |
+| srcDir / base / i18n | literal `srcDir`, `base`, `trailingSlash` and `i18n` from `astro.config.*`. Routes carry `base`. A locale segment sets `attrs.locale`; otherwise the default locale when `prefixDefaultLocale` is false. `i18n.domains` sets `attrs.domain` and `attrs.domain_route` (locale prefix dropped). `i18n.fallback` adds a fallback page for a missing locale route, with NAVIGATES_TO (`via: fallback`) to the source locale; `routing.fallbackType` is `redirect` (default) or `rewrite`. `routing: 'manual'` sets `attrs.i18n_routing` and leaves fallback to middleware |
 | redirects | config entries become redirect pages (an external destination is only `attrs.redirect`), and `Astro.redirect` / `rewrite` / `context.redirect` are NAVIGATES_TO |
 | middleware | USES_MIDDLEWARE from every page and route, in `sequence` order |
 | actions | `POST /_actions/<name>` routes (nested: `shelf.clear`), plus CALLS from `actions.x()` calls and `<form action={actions.x}>` in any `.astro` file |
 | components | `<Card />` → RENDERS. Imports from `.ts` and other `.astro` files resolve |
 | template | `{…}` expressions, attribute values and `define:vars` are code at their real lines; `is:raw` children are text |
-| islands | `client:load` / `idle` / `visible` / `media` / `only` and `server:defer` → RENDERS `attrs.client` / `client_value` / `server`; React/Preact `.tsx`, Vue `.vue` |
+| islands | `client:load` / `idle` / `visible` / `media` / `only` and `server:defer` → RENDERS `attrs.client` / `client_value` / `server`; React/Preact `.tsx`, Vue `.vue`, Svelte `.svelte` (the island's calls, HTTP clients and stores stay on the `.svelte` component) |
+| injectRoute | literal `injectRoute({ pattern, entrypoint })` in `astro.config.*` or a local integration → page (`ui_page`). A project entrypoint is `page:<file>` and RENDERS that file; a package entrypoint is `page:astro:inject:<route>` with `attrs.entrypoint` |
+| Starlight | `@astrojs/starlight` / `starlight({ sidebar })`: each `docs` collection entry (`docsLoader()`, default `src/content/docs`) → page. Catch-all `/{slug*}` and `/404` are injected pages. Sidebar `slug` / `link` / `autogenerate` → NAVIGATES_TO. A missing locale copy falls back to the default locale |
 | links | `<a href>` → NAVIGATES_TO, also inside expressions |
 | props / params | `attrs.props`, `attrs.params` |
 | functions | functions in a `.astro` file are nodes; the page CALLS `getStaticPaths` |
@@ -250,11 +255,11 @@ Overrides: `.cg.yaml` [`http_wrappers`](configuration.md#settings-accessors-and-
 - Express middleware order is known inside one file. Dynamic `require(path)` is not followed.
 - Untyped JavaScript resolves when the checker can see the object literal or the CommonJS
   export.
-- Astro `.svelte` islands are not resolved. MDX expressions resolve by imported name (`resolved`),
+- Astro MDX expressions resolve by imported name (`resolved`),
   not by the type checker, and only relative or root-relative imports. Content reads need a literal
   collection name (a `reference()` value passed to `getEntry` is not followed); relative Markdown
   links, Markdoc, custom loaders' entries and MDX inside collection entries are not read. Computed
-  config values, `injectRoute` from integrations, and i18n `domains` / `fallback` are not read.
+  config values and computed `injectRoute` arguments are not read.
 - Angular signals / `computed` / `effect`, NgRx, Universal SSR server routes, Analog file routes,
   template pipes, `ng-template` / `ngTemplateOutlet`, dynamic components and AngularJS 1.x are not
   modelled. `router.navigate(..., { relativeTo })` stays unresolved.

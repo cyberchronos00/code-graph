@@ -8,6 +8,9 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+### Added
+- Astro integration routes, i18n domains / fallback, and Svelte islands (#171): literal `injectRoute({ pattern, entrypoint })` in `astro.config.*` and local integrations becomes a page; `@astrojs/starlight` docs collection entries are pages and sidebar links are navigation; `i18n.domains`, `fallback`, `fallbackType` and `routing: 'manual'` are recorded on localized routes; `.svelte` islands in `.astro` pages RENDERS the component with `client:*` attrs and keep the island’s HTTP calls and stores. See [TS frameworks](docs/ts-frameworks.md#astro).
+
 ## [0.50.0] - 2026-12-24
 
 ### Added
