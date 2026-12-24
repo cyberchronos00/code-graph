@@ -8,6 +8,8 @@ commands, output and the graph schema; such changes are listed under **Changed**
 
 ## [Unreleased]
 
+## [0.52.0] - 2026-12-24
+
 ### Added
 - Visual view polish (#82): `cg serve` opens on a search-first starter strip (`N files · M symbols` from `/api/stats`), a single-row toolbar, layered impact columns with caller clusters, a floating inspector, and keyboard / WCAG AA contrast in light and dark themes. `/api/graph`, `/api/node`, `/api/presets` and `/api/search` stay compatible. `viz-export` and `viz-plan` reuse the same `app.js` / `app.css`.
 - Live web targets (#127): `cg sourcemaps` rebuilds original sources from JS bundles and source maps (`webpack://` normalisation, dedupe, skip `node_modules`, path-traversal refusal, `manifest.json`); a missing map falls back to the minified bundle with `attrs.minified = true`. `cg import-traffic` reads Burp XML, ZAP HAR / API JSON, and Caido JSON / HAR (localhost Caido API only) into `observed_route` nodes and never sends traffic to a target. `cg observed-routes` links those routes to frontend call sites and lists observed-but-unlinked routes and unobserved client calls. `cg client-flows` reports `dom-xss`, `open-redirect`, and `tainted-fetch` paths labelled exact / resolved / heuristic. `cg live-web` is the combined report. MCP: `observed_routes`, `client_flows`, `live_web`. Authorized security testing only. See [live web targets](docs/live-web-targets.md).

@@ -23,6 +23,7 @@ Server: `code-graph`, DB: combined graph of `examples/bookstore-api` + `examples
 - `protocol_links`: Use for every protocol endpoint in one view (HTTP, websocket, GraphQL, gRPC, queues) and which side lacks a partner.
 - `external_systems`: Use for the outside systems the code connects to (databases, caches, brokers, mail, DNS, SNMP, syslog, StatsD, OTLP).
 - `attack_surface`: Use for security review: findings plus inbound / outbound surface.
+- `dfir`: Use for DFIR triage of OS APIs: which binaries or source paths reach a category
 - `llm_tools`: Use for LLM tools / MCP primitives the code offers to a model.
 - `tests_covering`: Use for which tests exercise a symbol, route or table (direct and transitive). affected starts from changed files instead.
 - `affected`: Use with a list of changed files (or a git base): the tests and entry points they reach. For a review of a whole diff with callers and siblings use diff_impact. tests_for adds runner-ready commands and uncovered symbols.
@@ -48,6 +49,9 @@ Server: `code-graph`, DB: combined graph of `examples/bookstore-api` + `examples
 - `path`: Use for "how does A reach B": the shortest forward chain between two nodes.
 - `platforms`: Use to list platform targets and platform-specific code.
 - `platform_divergence`: Use when per-platform implementations may differ.
+- `observed_routes`: Use after importing a proxy export: observed routes linked to frontend call sites, plus observed-but-unlinked routes and unobserved client calls. Authorized testing only.
+- `client_flows`: Use for client-side source-to-sink paths (DOM XSS, open redirect, tainted fetch), each labelled exact / resolved / heuristic.
+- `live_web`: Use for the live-web report: observed vs linked vs unlinked routes and source-to-sink paths. Authorized testing only; the importer never sends traffic.
 - `api_calls`: Use for frontend -> backend HTTP calls with their call sites and matched routes. routes lists the backend side.
 - `plan_list`: Use to list planned-change files (plans/*.yaml).
 - `plan_load`: Use to show one plan's planned nodes, edges and forbidden paths.
