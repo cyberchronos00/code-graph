@@ -81,37 +81,104 @@ jobs:
         if: matrix.shell == 'powershell'
         shell: powershell
         run: |
+          $hide = @()
+          function Add-ToLaterSteps([string]$dir) {
+            # $env:Path only lasts for this step; GITHUB_PATH carries directories into later steps.
+            if ($dir -and -not (($env:Path -split ';') -contains $dir)) {
+              Add-Content -Path $env:GITHUB_PATH -Value $dir -Encoding ASCII
+              Write-Host "added to later steps: $dir"
+            }
+          }
           if ("${{ matrix.installer }}" -eq "uv") {
             irm https://astral.sh/uv/install.ps1 | iex
             $env:Path = "$HOME\.local\bin;$env:USERPROFILE\.local\bin;$env:Path"
+            Add-ToLaterSteps "$HOME\.local\bin"
+            Add-ToLaterSteps "$env:USERPROFILE\.local\bin"
           } elseif ("${{ matrix.installer }}" -eq "pipx") {
             python -m pip install --user pipx
             python -m pipx ensurepath
             $env:Path = "$HOME\.local\bin;$env:USERPROFILE\.local\bin;$env:Path"
+            $userScripts = (python -c "import sysconfig; print(sysconfig.get_path('scripts', 'nt_user'))").Trim()
+            Add-ToLaterSteps $userScripts
+            Add-ToLaterSteps (python -c "import sysconfig; print(sysconfig.get_path('scripts'))").Trim()
+            Add-ToLaterSteps "$HOME\.local\bin"
+            Add-ToLaterSteps "$env:USERPROFILE\.local\bin"
+            # install.ps1 prefers uv when both are present: keep uv out of the pipx jobs
+            $hide = @("uv")
           } else {
-            # fallback: neither uv nor pipx; install.ps1 installs uv for this user
-            $env:Path = ($env:Path -split ';' | Where-Object { $_ -and ($_ -notmatch 'uv') }) -join ';'
+            # fallback: neither uv nor pipx; install.ps1 installs uv for this user.
+            # The runner image ships pipx (C:\Program Files (x86)\pipx_bin), so hide both.
+            $hide = @("uv", "pipx")
+          }
+          # GITHUB_PATH can only add folders and install.ps1 re-reads the registry PATH, so move the
+          # executables of the installers this job must not see out of their folders instead.
+          foreach ($n in $hide) {
+            foreach ($c in @(Get-Command $n -All -ErrorAction SilentlyContinue)) {
+              if ($c.Source -and (Test-Path -LiteralPath $c.Source)) {
+                $leaf = Split-Path -Leaf $c.Source
+                Rename-Item -LiteralPath $c.Source -NewName "$leaf.cg-ci-hidden"
+                Write-Host "hid $($c.Source)"
+              }
+            }
+          }
+          foreach ($n in @("uv", "pipx")) {
+            $c = Get-Command $n -ErrorAction SilentlyContinue
+            if ($c) { Write-Host "visible: $n -> $($c.Source)" } else { Write-Host "not visible: $n" }
           }
       - name: Prepare installer (${{ matrix.installer }}, pwsh)
         if: matrix.shell == 'pwsh'
         shell: pwsh
         run: |
+          $hide = @()
+          function Add-ToLaterSteps([string]$dir) {
+            # $env:Path only lasts for this step; GITHUB_PATH carries directories into later steps.
+            if ($dir -and -not (($env:Path -split ';') -contains $dir)) {
+              Add-Content -Path $env:GITHUB_PATH -Value $dir -Encoding ASCII
+              Write-Host "added to later steps: $dir"
+            }
+          }
           if ("${{ matrix.installer }}" -eq "uv") {
             irm https://astral.sh/uv/install.ps1 | iex
             $env:Path = "$HOME\.local\bin;$env:USERPROFILE\.local\bin;$env:Path"
+            Add-ToLaterSteps "$HOME\.local\bin"
+            Add-ToLaterSteps "$env:USERPROFILE\.local\bin"
           } elseif ("${{ matrix.installer }}" -eq "pipx") {
             python -m pip install --user pipx
             python -m pipx ensurepath
             $env:Path = "$HOME\.local\bin;$env:USERPROFILE\.local\bin;$env:Path"
+            $userScripts = (python -c "import sysconfig; print(sysconfig.get_path('scripts', 'nt_user'))").Trim()
+            Add-ToLaterSteps $userScripts
+            Add-ToLaterSteps (python -c "import sysconfig; print(sysconfig.get_path('scripts'))").Trim()
+            Add-ToLaterSteps "$HOME\.local\bin"
+            Add-ToLaterSteps "$env:USERPROFILE\.local\bin"
+            # install.ps1 prefers uv when both are present: keep uv out of the pipx jobs
+            $hide = @("uv")
           } else {
-            # fallback: neither uv nor pipx; install.ps1 installs uv for this user
-            $env:Path = ($env:Path -split ';' | Where-Object { $_ -and ($_ -notmatch 'uv') }) -join ';'
+            # fallback: neither uv nor pipx; install.ps1 installs uv for this user.
+            # The runner image ships pipx (C:\Program Files (x86)\pipx_bin), so hide both.
+            $hide = @("uv", "pipx")
+          }
+          # GITHUB_PATH can only add folders and install.ps1 re-reads the registry PATH, so move the
+          # executables of the installers this job must not see out of their folders instead.
+          foreach ($n in $hide) {
+            foreach ($c in @(Get-Command $n -All -ErrorAction SilentlyContinue)) {
+              if ($c.Source -and (Test-Path -LiteralPath $c.Source)) {
+                $leaf = Split-Path -Leaf $c.Source
+                Rename-Item -LiteralPath $c.Source -NewName "$leaf.cg-ci-hidden"
+                Write-Host "hid $($c.Source)"
+              }
+            }
+          }
+          foreach ($n in @("uv", "pipx")) {
+            $c = Get-Command $n -ErrorAction SilentlyContinue
+            if ($c) { Write-Host "visible: $n -> $($c.Source)" } else { Write-Host "not visible: $n" }
           }
       - name: Parse and dry-run install.ps1
         if: matrix.shell == 'powershell'
         shell: powershell
         run: |
           $PSVersionTable.PSVersion
+          $errs = $null
           $null = [System.Management.Automation.Language.Parser]::ParseFile("$pwd\install.ps1", [ref]$null, [ref]$errs)
           if ($errs) { $errs | ForEach-Object { $_.ToString() }; throw "install.ps1 parse errors" }
           & .\install.ps1 -DryRun -NoExtractors -Source "$pwd"
@@ -120,6 +187,7 @@ jobs:
         shell: pwsh
         run: |
           $PSVersionTable.PSVersion
+          $errs = $null
           $null = [System.Management.Automation.Language.Parser]::ParseFile("$pwd\install.ps1", [ref]$null, [ref]$errs)
           if ($errs) { $errs | ForEach-Object { $_.ToString() }; throw "install.ps1 parse errors" }
           & .\install.ps1 -DryRun -NoExtractors -Source "$pwd"
