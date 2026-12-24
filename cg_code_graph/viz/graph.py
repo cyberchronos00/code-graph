@@ -343,14 +343,27 @@ def search(st: GraphStore, q: str, kind: str | None = None, limit=30, fuzzy: boo
 
 
 def stats(st: GraphStore) -> dict:
-    """Landing-page overview: node / edge counts by kind, entry points by kind, edges by confidence."""
+    """Landing-page overview: node / edge counts by kind, entry points by kind, edges by confidence.
+
+    `files` and `symbols` are extra fields for the search-first landing line (`N files · M symbols`).
+    Older clients that only read nodes / edges / kinds keep working.
+    """
     m = st.meta()
     nk = {r["kind"]: r["c"] for r in st.q("SELECT kind, COUNT(*) c FROM nodes GROUP BY kind ORDER BY c DESC, kind")}
     ek = {r["kind"]: r["c"] for r in st.q("SELECT kind, COUNT(*) c FROM edges GROUP BY kind ORDER BY c DESC, kind")}
     ent = {r["entry_kind"]: r["c"] for r in st.q(
         "SELECT entry_kind, COUNT(*) c FROM nodes WHERE entry_kind IS NOT NULL AND entry_kind != '' GROUP BY entry_kind ORDER BY c DESC, entry_kind")}
     conf = {r["confidence"]: r["c"] for r in st.q("SELECT confidence, COUNT(*) c FROM edges GROUP BY confidence")}
-    return {"project": m.get("project"), "indexed_at": m.get("indexed_at"), "nodes": sum(nk.values()), "edges": sum(ek.values()),
+    files = 0
+    try:
+        files = st.q("SELECT COUNT(*) c FROM files")[0]["c"]
+    except Exception:  # noqa: BLE001  older graphs without a files table
+        files = 0
+    if not files:
+        files = st.q("SELECT COUNT(DISTINCT file) c FROM nodes WHERE file IS NOT NULL AND file != ''")[0]["c"]
+    symbols = sum(nk.values())
+    return {"project": m.get("project"), "indexed_at": m.get("indexed_at"), "nodes": symbols, "edges": sum(ek.values()),
+            "files": files, "symbols": symbols,
             "node_kinds": nk, "edge_kinds": ek, "entry_points": sum(ent.values()), "entry_kinds": ent,
             "confidence": {k: conf.get(k, 0) for k in ("exact", "resolved", "heuristic")}}
 

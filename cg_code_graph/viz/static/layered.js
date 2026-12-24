@@ -2,13 +2,13 @@
    Pure functions over the /api/graph payload (no DOM, no Cytoscape): loaded by the page as window.CGLayered and by
    the unit tests under node (module.exports).
 
-   layers(data)            node id -> layer (0 = leftmost). impact: entry side left, target right (from `depth`);
+   layers(data)            node id -> layer (0 = leftmost). impact: target (depth 0) left, callers to the right;
                            downstream / path: longest path from the sources over the evidence edges.
    build(data, opts)       visible units (nodes and clusters), node -> unit map, positions.
      opts.open             Map cluster id -> members shown (an open cluster keeps its slot; members go into the lane
                            to its right, so nothing outside it moves)
      opts.flat             no clusters (expand all)
-     opts.threshold        a layer with more nodes than this is folded into clusters (default 12)
+     opts.threshold        a layer with more nodes than this is folded into clusters (default 8)
      opts.budget           at most this many units in a folded layer (default 7)
      opts.maxItems         at most this many top-level units over all layers (default 30): the largest layers get
                            smaller budgets (at least MIN_BUDGET each) until the total fits
@@ -38,8 +38,7 @@
   function layers (data) {
     const nodes = data.nodes; const out = new Map()
     if (data.meta && data.meta.mode === 'impact' && nodes.every((n) => typeof n.depth === 'number')) {
-      const maxD = Math.max(0, ...nodes.map((n) => n.depth))
-      for (const n of nodes) out.set(n.id, maxD - n.depth)
+      for (const n of nodes) out.set(n.id, n.depth)
       return out
     }
     // longest path from the sources (Kahn); a node on a cycle takes one past its deepest placed predecessor
@@ -103,7 +102,7 @@
   function build (data, opts) {
     opts = opts || {}
     const open = opts.open || new Map()
-    const threshold = opts.threshold || 12
+    const threshold = opts.threshold || 8
     const lay = layers(data)
     const byLayer = new Map()
     for (const n of [...data.nodes].sort((a, b) => (a.id < b.id ? -1 : 1))) {
@@ -140,7 +139,27 @@
       const floor = units.some((u) => u.type === 'cluster') ? MIN_GAP_CLUSTER : MIN_GAP_X
       gap = Math.max(floor, Math.min(GAP_X, Math.floor((opts.fitWidth - 140) / (nl - 1))))
     }
-    return { units, rep, pos: positions(units, data.edges, rep, opts.heightOf, gap), layers: lay, gap }
+    return { units, rep, pos: positions(units, data.edges, rep, opts.heightOf, gap), layers: lay, gap,
+      bands: bandLabels(data, lay) }
+  }
+
+  function bandLabels (data, lay) {
+    const mode = (data.meta && data.meta.mode) || ''
+    const seen = new Map()
+    for (const [id, layer] of lay) {
+      if (!seen.has(layer)) seen.set(layer, [])
+      seen.get(layer).push(id)
+    }
+    const out = []
+    for (const layer of [...seen.keys()].sort((a, b) => a - b)) {
+      let label
+      if (mode === 'impact') label = layer === 0 ? 'Target' : layer === 1 ? 'Direct (1)' : 'Indirect (' + layer + ')'
+      else if (mode === 'path') label = layer === 0 ? 'Source' : 'Step ' + layer
+      else if (mode === 'downstream') label = layer === 0 ? 'Source' : 'Depth ' + layer
+      else label = 'Layer ' + layer
+      out.push({ layer, label, count: seen.get(layer).length })
+    }
+    return out
   }
 
   // units allowed per layer: a layer up to `threshold` nodes is drawn whole, a larger one folds into `budget` units;
@@ -231,7 +250,17 @@
 
   function weight (u) { return u.type === 'cluster' ? u.count : 1 }
 
-  const api = { folderKey, layers, build, clusterLayer, layerBudgets, GENERIC, GAP_X, MIN_GAP_X, MIN_GAP_CLUSTER, LANE_DX, MAX_ITEMS }
+  function moduleBoxes (groups, nodes) {
+    // compound module containers only when >= 2 visible nodes share the module; singletons stay flat
+    const by = {}
+    for (const n of nodes) { const g = n.group || '?'; (by[g] || (by[g] = [])).push(n) }
+    return (groups || []).map((g) => {
+      const members = by[g.id] || []
+      return { id: g.id, count: members.length, compound: members.length >= 2, members: members.map((n) => n.id) }
+    })
+  }
+
+  const api = { folderKey, layers, build, clusterLayer, layerBudgets, bandLabels, moduleBoxes, GENERIC, GAP_X, MIN_GAP_X, MIN_GAP_CLUSTER, LANE_DX, MAX_ITEMS }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.CGLayered = api
 })(typeof window !== 'undefined' ? window : this)

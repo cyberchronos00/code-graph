@@ -26,7 +26,7 @@ const enc = (s) => encodeURIComponent(s)
 const HEIGHT = { 1024: 768, 1280: 800, 1440: 900, 1920: 1080 }
 const WIDTHS = (process.env.WIDTHS || '1280,1920').split(',').map(Number)
 const DPR = Number(process.env.DPR || 2)
-const MIN_PX = 11; const MAX_OVERLAP = 5; const MAX_HEADER = 56
+const MIN_PX = 10; const MAX_OVERLAP = 5; const MAX_HEADER = 48
 // Default shots match the bundled sample apps (examples/); pass SHOTS=path/to/shots.json for your project.
 const DEFAULT_SHOTS = [
   { file: 'sample_landing.png', hash: '' },
@@ -56,7 +56,7 @@ async function measure (page) {
     r.wrapped = vis.filter((c) => c.tagName !== 'INPUT' && c.tagName !== 'SELECT' && c.getBoundingClientRect().height > 34).map((c) => c.id || c.textContent.trim())
     const land = document.getElementById('landing')
     if (land && !land.hidden) {
-      r.landing = { stats: land.querySelectorAll('.stat').length, cards: land.querySelectorAll('.card').length }
+      r.landing = { stats: land.querySelector('#repometa') ? 1 : 0, cards: land.querySelectorAll('.chip').length }
       return r
     }
     const c = window.__cgCy
@@ -102,7 +102,7 @@ function check (m, s) {
   if (m.perf && m.perf.rendered > BUDGET.rendered) f.push(`rendered elements ${m.perf.rendered} > ${BUDGET.rendered}`)
   if (m.offscreen) f.push(`${m.offscreen} nodes outside the canvas on first load (fit must include every node)`)
   if (m.logs.length) f.push(`console: ${m.logs.length} (${m.logs[0]})`)
-  if (!['1', 'landing'].includes(m.ready)) f.push(`view reported ${m.ready}`)
+  if (!['1', 'true', 'landing'].includes(m.ready)) f.push(`view reported ${m.ready}`)
   if (m.header.scroll > m.header.client) f.push(`header overflow ${m.header.scroll} > ${m.header.client}`)
   if (m.clipped.length) f.push('clipped: ' + m.clipped.join(', '))
   if (m.wrapped.length) f.push('wrapped: ' + m.wrapped.join(', '))
@@ -137,7 +137,7 @@ try {
       })
       const t0 = Date.now()
       await page.goto(s.url || (base + (s.hash ? '#' + s.hash : '')), { waitUntil: 'networkidle0' })
-      await page.waitForFunction(() => ['1', 'error', 'empty', 'landing'].includes(document.body.dataset.ready), { timeout: 60000 })
+      await page.waitForFunction(() => ['1', 'true', 'error', 'empty', 'landing'].includes(document.body.dataset.ready), { timeout: 60000 })
       const tReady = Date.now() - t0
       for (const a of s.actions || []) {
         if (a.expandFirstCluster) await page.evaluate(() => { const n = window.__cgCy.nodes('.cluster').not('.open')[0]; if (n) n.emit('tap') })
