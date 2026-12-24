@@ -31,6 +31,7 @@ class ScipIndexerPlugin(LanguagePlugin):
 SCIP_PLUGINS = []
 # Java is plugins/java. A `--scip` file with Java documents is consumed by that plugin's exact layer.
 # Go is plugins/go. A `--scip` file with Go documents is consumed by that plugin's exact layer.
+# C# is plugins/csharp. A `--scip` file with C# documents is consumed by that plugin's exact layer.
 # Other stub languages still use plugins/scip/importer.py.
 
 # TypeScript/Vue/Nuxt moved to plugins/ts (language) and plugins/nuxt (framework); Python to plugins/python

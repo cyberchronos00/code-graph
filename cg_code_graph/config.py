@@ -72,7 +72,7 @@ SCHEMA: dict[str, set | None] = {     # top-level key -> allowed sub-keys (None:
     "platforms": {"targets", "paths", "file_suffixes", "path_conventions", "xcode_membership", "cmake_membership",
                   "processes", "compile_commands", "jvm", "swift_index_stores", "kotlin_scip", "c_scip"},
     "include": None, "apps": None,
-    "rust": {"targets"}, "go": {"scip"}, "protocols": {"external", "contracts"}, "jobs": {"wrappers"}, "lossy": None, "surface": {"ignore"},
+    "rust": {"targets"}, "go": {"scip"}, "csharp": {"scip", "project"}, "protocols": {"external", "contracts"}, "jobs": {"wrappers"}, "lossy": None, "surface": {"ignore"},
     "diff_impact": {"deep_paths", "siblings", "siblings_limit", "duplicates"},
     "dbs": None, "default_db": None, "settings": None, "http_wrappers": None, "stale": None,
     "entry_points": None, "auto_refresh": None, "boundaries": None, "forbidden_imports": None,
@@ -83,7 +83,7 @@ KNOWN_KEYS = set(SCHEMA)
 PYTHON_KEYS = SCHEMA["python"]
 VIZ_MODES = ("reaches", "impact", "downstream", "path", "plan")
 # framework plugins of cg_code_graph/indexer.py FRAMEWORK_PLUGINS (frameworks.add / remove also take preset names)
-FRAMEWORK_PLUGIN_NAMES = ("laravel", "nuxt", "django", "fastapi", "flask", "flutter", "nest", "nextjs", "express", "astro", "goweb", "sveltekit")
+FRAMEWORK_PLUGIN_NAMES = ("laravel", "nuxt", "django", "fastapi", "flask", "flutter", "nest", "nextjs", "express", "astro", "goweb", "sveltekit", "aspnetcore")
 
 
 class ConfigError(ValueError):

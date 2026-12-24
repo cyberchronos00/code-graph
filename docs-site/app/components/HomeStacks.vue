@@ -84,6 +84,13 @@ const stacks = [
     ]
   },
   {
+    title: 'C#',
+    detail: 'ASP.NET Core',
+    icons: [
+      { name: 'i-simple-icons-csharp', label: 'C#' }
+    ]
+  },
+  {
     title: 'Rust',
     detail: 'Supported natively',
     icons: [
@@ -110,7 +117,7 @@ const stacks = [
       Languages the index reads
     </h2>
     <p class="mt-2 max-w-2xl text-sm text-zinc-600 dark:text-zinc-300">
-      Go and other languages can be imported through SCIP.
+      Other languages can be imported through SCIP.
     </p>
     <ul class="mt-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
       <li

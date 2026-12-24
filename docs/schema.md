@@ -39,20 +39,21 @@ A guard on `attrs.middleware` may carry `checks`: `rejects` (every status the ho
 
 ## Enum cases and constants
 
-Every language indexes them as `CONTAINS` children of the type or module. A reference is an edge only where the binding is certain. Nothing `CALLS` these nodes. Query across languages with `kind IN ('enum_case', 'variant', 'enumerator')`. C# has no plugin. Java enum constants are `enum_case` nodes. Dart enums stay `class` nodes. `cg coverage --details` adds a `values:` line.
+Every language indexes them as `CONTAINS` children of the type or module. A reference is an edge only where the binding is certain. Nothing `CALLS` these nodes. Query across languages with `kind IN ('enum_case', 'variant', 'enumerator')`. C# and Java enum constants are `enum_case` nodes. Dart enums stay `class` nodes. `cg coverage --details` adds a `values:` line.
 
 | language | case | constant | edge |
 |---|---|---|---|
 | Swift | `enum_case` | `constant` | `USES_VALUE` |
 | Kotlin | `enum_case` | `constant` | `USES_VALUE` |
 | Java | `enum_case` | | a constant is a node; `USES_VALUE` is not emitted yet |
+| C# | `enum_case` | | a constant is a node; `USES_VALUE` is not emitted yet |
 | TypeScript / JavaScript | `enum_case` | `constant` | `USES_VALUE` |
 | Python | `enum_case` | `constant` | `USES_VALUE` |
 | PHP | `enum_case` | `constant` | `USES_VALUE` |
 | Rust | `variant` | `const`, `static` | `ACCESSES_FIELD`, `USES_VALUE` |
 | C / C++ | `enumerator` | `global`, object-like `macro` | `USES_VALUE` |
 
-Ids and which spellings resolve: the language pages ([Swift](swift.md), [Kotlin](kotlin.md), [Java](java.md), [Rust, C and C++](native.md), [Python](python.md)).
+Ids and which spellings resolve: the language pages ([Swift](swift.md), [Kotlin](kotlin.md), [Java](java.md), [C#](csharp.md), [Rust, C and C++](native.md), [Python](python.md)).
 
 ## Edge kinds
 

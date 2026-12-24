@@ -123,11 +123,11 @@ cg doctor --ci --json
 cg setup ci
 ```
 
-`cg doctor --ci` classifies each language as exact, heuristic, or unavailable, says whether heuristic is the supported fallback on that image, and prints the bootstrap command for exact mode. Queries on a heuristic graph print a `coverage note:` (`Swift heuristic only`, and the same for Kotlin, Java, Rust, C / C++ and Go). An empty `cg search` on that graph is not proof of absence.
+`cg doctor --ci` classifies each language as exact, heuristic, or unavailable, says whether heuristic is the supported fallback on that image, and prints the bootstrap command for exact mode. Queries on a heuristic graph print a `coverage note:` (`Swift heuristic only`, and the same for Kotlin, Java, Rust, C / C++, Go and C#). An empty `cg search` on that graph is not proof of absence.
 
 ## Exact toolchains on a Linux image
 
-A typical Ubuntu / Debian cloud image has Python and often Node. Swift, PHP, `scip-java`, and a working `rust-analyzer` are usually missing, so doctor stays on the heuristic (or unavailable) layer. Heuristic Swift, Kotlin, Java, Rust, C / C++ and Go is the supported fallback on that image. PHP, TypeScript and Dart have no heuristic layer: without the runtime those files are not indexed.
+A typical Ubuntu / Debian cloud image has Python and often Node. Swift, PHP, `scip-java`, and a working `rust-analyzer` are usually missing, so doctor stays on the heuristic (or unavailable) layer. Heuristic Swift, Kotlin, Java, Rust, C / C++, Go and C# is the supported fallback on that image. PHP, TypeScript and Dart have no heuristic layer: without the runtime those files are not indexed.
 
 Bootstrap into user directories (no sudo for the toolchains themselves). `install.sh --with` is the same recipe when the install script is at hand.
 

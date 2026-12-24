@@ -28,6 +28,10 @@ if ! python3 -c "import tree_sitter_go" >/dev/null 2>&1; then
   python3 -m pip install "tree-sitter-go>=0.23"
 fi
 
+if ! python3 -c "import tree_sitter_c_sharp" >/dev/null 2>&1; then
+  python3 -m pip install "tree-sitter-c-sharp>=0.23"
+fi
+
 if command -v go >/dev/null 2>&1 && ! command -v scip-go >/dev/null 2>&1; then
   go install github.com/scip-code/scip-go/cmd/scip-go@v0.2.10
 fi

@@ -29,18 +29,19 @@ DISTRIBUTION = (
 )
 REPO = "https://github.com/cyberchronos00/code-graph"
 GRAMMARS = {"rust": "tree_sitter_rust", "c_cpp": "tree_sitter_c", "kotlin": "tree_sitter_kotlin", "swift": "tree_sitter_swift",
-            "go": "tree_sitter_go"}
+            "go": "tree_sitter_go", "csharp": "tree_sitter_c_sharp"}
 PIP_NAMES = {"tree_sitter": "tree-sitter", "tree_sitter_rust": "tree-sitter-rust", "tree_sitter_c": "tree-sitter-c",
              "tree_sitter_cpp": "tree-sitter-cpp", "tree_sitter_kotlin": "tree-sitter-kotlin",
              "tree_sitter_java": "tree-sitter-java", "tree_sitter_swift": "tree-sitter-swift",
-             "tree_sitter_go": "tree-sitter-go"}
+             "tree_sitter_go": "tree-sitter-go", "tree_sitter_c_sharp": "tree-sitter-c-sharp"}
 
 
 # language -> the plugin packages its `cg index` run loads (besides the indexer, which loads all of them)
 PLUGIN_PACKAGES = {"python": ("python", "pyweb", "django"), "typescript": ("ts", "tsweb", "nuxt", "nest", "nextjs", "express"),
                    "php": ("php", "laravel"), "dart": ("dart", "flutter"), "rust": ("rust", "native", "scip"),
                    "c_cpp": ("cfamily", "native", "scip"), "kotlin": ("kotlin", "scip"), "java": ("java",),
-                   "swift": ("swift",), "objc": ("objc",), "go": ("go", "goweb", "native", "scip")}
+                   "swift": ("swift",), "objc": ("objc",), "go": ("go", "goweb", "native", "scip"),
+                   "csharp": ("csharp", "aspnetcore", "native", "scip")}
 
 
 def _script_dirs() -> list[str]:
@@ -144,6 +145,7 @@ def module_imports() -> dict:
 def _tools() -> dict:
     from .plugins.dart.plugin import find_dart
     from .plugins.go.setup_scip import find_go, find_scip_go
+    from .plugins.csharp.setup_scip import find_dotnet, find_scip_dotnet
     from .plugins.kotlin.exact import find_java
     from .plugins.native.runner import find_tool
     from .plugins.swift.exact import find_swift
@@ -160,8 +162,9 @@ def _tools() -> dict:
                                                                        home / ".local" / "share" / "coursier" / "bin"]),
         "java": find_java(), "swift": find_swift(), "git": shutil.which("git"),
         "go": find_go(), "scip-go": find_scip_go(),
+        "dotnet": find_dotnet(), "scip-dotnet": find_scip_dotnet(),
     }
-    vargs = {"java": ("-version",), "dart": ("--version",), "go": ("version",)}
+    vargs = {"java": ("-version",), "dart": ("--version",), "go": ("version",), "dotnet": ("--version",)}
     out = {}
     for k, v in found.items():
         ver, ok = _run(v, vargs.get(k, ("--version",)))
@@ -327,6 +330,28 @@ def _languages(tools: dict, root: Path | None, cfg: dict) -> list[dict]:
             "cg setup go  (or install.sh --with go)")
     else:
         add("go", "exact", f"scip-go ({tools['scip-go']['version']}); turn off with CG_GO_SCIP=0")
+    # C#: exact mode is opt-in (scip-dotnet runs `dotnet restore`).
+    if not ts_ok or not _module("tree_sitter_c_sharp"):
+        add("csharp", "unavailable", "tree-sitter grammar missing", _pip("tree_sitter", "tree_sitter_c_sharp"))
+    elif env.get("CSHARP_SCIP_FILE"):
+        add("csharp", "exact", "CG_CSHARP_SCIP_FILE")
+    elif env.get("CSHARP_SCIP") != "1":
+        why = "tree-sitter layer with receiver-type call resolution"
+        if not has("dotnet") or not has("scip-dotnet"):
+            miss = " and ".join(t for t in ("dotnet", "scip-dotnet") if not has(t))
+            why += f"; {miss} not found"
+        add("csharp", "heuristic", why,
+            "cg setup csharp  (or install.sh --with csharp), then CG_CSHARP_SCIP=1")
+    elif not has("dotnet") or not has("scip-dotnet"):
+        miss = " and ".join(t for t in ("dotnet", "scip-dotnet") if not has(t))
+        add("csharp", "heuristic", f"{miss} not found: tree-sitter layer with receiver-type call resolution",
+            "cg setup csharp  (or install.sh --with csharp)")
+    elif tools["scip-dotnet"].get("runs") is False:
+        add("csharp", "heuristic", f"scip-dotnet at {tools['scip-dotnet']['path']} does not run "
+            f"({tools['scip-dotnet']['version'] or 'no output'}): tree-sitter layer",
+            "cg setup csharp  (or install.sh --with csharp)")
+    else:
+        add("csharp", "exact", f"scip-dotnet ({tools['scip-dotnet']['version']}); opt-in CG_CSHARP_SCIP=1")
     return out
 
 
@@ -600,6 +625,7 @@ CI_FALLBACK = {
     "java": "heuristic",
     "swift": "heuristic",
     "go": "heuristic",
+    "csharp": "heuristic",
 }
 CI_BOOTSTRAP = {
     "python": None,
@@ -613,6 +639,7 @@ CI_BOOTSTRAP = {
     "swift": "install a Swift toolchain with swiftly into the user directory (https://www.swift.org/install/linux/), "
              "put swift on PATH, then CG_SWIFT_INDEX=1 (SwiftPM) or CG_SWIFT_INDEX_STORE. install.sh --with swift prints the steps",
     "go": "cg setup go  (or install.sh --with go; scip-go into ~/.local/bin)",
+    "csharp": "cg setup csharp  (or install.sh --with csharp; needs the .NET SDK), then CG_CSHARP_SCIP=1",
 }
 
 
@@ -715,17 +742,19 @@ def setup_ci(want: list[str] | None = None, quiet: bool = False) -> int:
         print("  Kotlin / Java: install.sh --with kotlin  (or --with java), then CG_KOTLIN_SCIP=1 / CG_JAVA_SCIP=1")
         print("  Rust:    rustup component add rust-analyzer  (or install.sh --with rust)")
         print("  Go:      cg setup go  (or install.sh --with go)")
+        print("  C#:      cg setup csharp  (or install.sh --with csharp), then CG_CSHARP_SCIP=1")
         print("  C / C++: install.sh --with c, plus compile_commands.json")
-        print("Heuristic Swift / Kotlin / Java / Rust / C / Go is the supported fallback when those toolchains are absent.")
+        print("Heuristic Swift / Kotlin / Java / Rust / C / Go / C# is the supported fallback when those toolchains are absent.")
         print("PHP, TypeScript and Dart have no heuristic layer: install the runtime, then `cg setup`.")
         print("Details: docs/cloud-agents.md#exact-toolchains-on-a-linux-image")
     return 0
 
 
 def setup(langs: list[str] | None = None, quiet: bool = False) -> int:
-    """`cg setup [typescript php dart java go]`: install the extractor dependencies for the languages whose toolchain is
+    """`cg setup [typescript php dart java go csharp]`: install the extractor dependencies for the languages whose toolchain is
     present (typescript, php, dart by default). `java` prints the JDK 17+ hint and reuses the Kotlin scip-java
-    install path; `go` installs the checksum-verified scip-go binary (or `go install`). Returns 1 if an explicitly
+    install path; `go` installs the checksum-verified scip-go binary (or `go install`); `csharp` installs
+    scip-dotnet with `dotnet tool install --global` when the .NET SDK is present. Returns 1 if an explicitly
     named one failed."""
     from .plugins.dart.plugin import DartPlugin, find_dart
     want = langs or list(extractors.SPECS)
@@ -737,6 +766,10 @@ def setup(langs: list[str] | None = None, quiet: bool = False) -> int:
         if lang == "go":
             from .plugins.go.setup_scip import setup_go
             rc = rc or setup_go(quiet)
+            continue
+        if lang == "csharp":
+            from .plugins.csharp.setup_scip import setup_csharp
+            rc = rc or setup_csharp(quiet)
             continue
         tool = {"typescript": "npm", "php": "composer", "dart": None}[lang]
         need = {"typescript": "node", "php": "php", "dart": None}[lang]

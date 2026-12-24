@@ -46,6 +46,7 @@ export const docGroups: DocGroup[] = [
       { slug: 'swift', title: 'Swift' },
       { slug: 'objc', title: 'Objective-C' },
       { slug: 'go', title: 'Go' },
+      { slug: 'csharp', title: 'C#' },
       { slug: 'native', title: 'Rust, C, C++' },
       { slug: 'ts-frameworks', title: 'TS frameworks' }
     ]
