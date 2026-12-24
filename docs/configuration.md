@@ -234,5 +234,6 @@ Starter cards are built in this order: `serve --presets FILE` or `viz.presets`; 
 | `CG_KOTLIN_SCIP=1`, `CG_KOTLIN_SCIP_FILE` | same scip-java run and index as the `CG_JAVA_SCIP*` names. Either opt-in starts the one run ([Kotlin exact mode](kotlin.md#exact-mode)) |
 | `CG_CSHARP_SCIP=1` | run scip-dotnet (opt-in; it runs `dotnet restore`). [C# exact mode](csharp.md#exact-mode) |
 | `CG_CSHARP_SCIP_FILE` | prebuilt scip-dotnet index |
+| `CG_GHIDRA=1`, `CG_GHIDRA_HOME` | opt-in Ghidra headless for native binaries (`cg index --ghidra`). `analyzeHeadless` is also taken from `PATH`. Absent Ghidra, Stages 1–3 still run ([native binaries](native-binaries.md)) |
 
 The `CODEGRAPH_*` names were removed in 0.19.0: rename `CODEGRAPH_<NAME>` to `CG_<NAME>`, and rename `CODEGRAPH_CACHE` and `CODEGRAPH_CACHE_DIR` to `CG_CACHE`.

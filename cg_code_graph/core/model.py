@@ -113,6 +113,10 @@ EDGE_KINDS: dict[str, tuple[bool, str]] = {
     "USES_MODEL": (True, "agent -> external:llm:<provider> it is configured to call"),
     # generated / copied files (cg_code_graph/core/generated.py), only with --include-generated
     "COPY_OF": (False, "copied file (Capacitor / Cordova web assets in a native project) -> the source file it is copied from"),
+    # native binaries and OS libraries (#128)
+    "EXPORTS": (False, "binary -> exported symbol (export:<path>#<name>)"),
+    "CALLS_LIBRARY": (True, "source code calls an OS library symbol (library:<dll>#<symbol>); attrs.via, runtime_name"),
+    "LOADS_LIBRARY": (True, "source code loads an OS library (LoadLibrary, ctypes.CDLL, dlopen, NewLazyDLL); attrs.via"),
     # test code (tests/, *.spec.ts, ...). Never propagating: tests do not change blast radius, caller counts or entry
     # tagging; the `tests` query walks these on purpose
     "TEST_CALLS": (False, "test code calls / dispatches to code (attrs.orig = the original edge kind)"),

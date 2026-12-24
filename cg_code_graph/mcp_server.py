@@ -1547,6 +1547,21 @@ def attack_surface(inbound: bool = False, outbound: bool = False, protocol: str 
 
 
 @tool
+def dfir(category: str = "all", match_dir: str | None = None, samples: str | None = None, max_items: int = 60) -> str:
+    """Use for DFIR triage of OS APIs: which binaries or source paths reach a category
+    (process-injection, credential-access, persistence, crypto, anti-analysis, networking, or all), with the
+    evidence path. match_dir / samples joins graph binary nodes to files on disk by basename and SHA-256.
+    Example: dfir(category="crypto")"""
+    from .dfir import dfir as run, render_dfir
+    try:
+        res = run(_st(), category, match_dir=match_dir or samples, max_items=max_items)
+    except ValueError as ex:
+        return f"dfir: {ex}"
+    _EXTRA.set({"dfir": res})
+    return render_dfir(res, max_items=max_items)
+
+
+@tool
 def llm_tools(pattern: str | None = None, framework: str | None = None, unmatched: bool = False, agent: str | None = None) -> str:
     """LLM tools and MCP primitives (#66): tools offered to a model (OpenAI / Anthropic schema literals, LangChain @tool /
     StructuredTool / BaseTool, Agents SDK @function_tool, LlamaIndex FunctionTool, dict registries and if / match branches

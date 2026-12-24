@@ -28,6 +28,8 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 watch = ["watchfiles>=0.21"]
+binary = ["pefile>=2023.2.7"]
+binary-lief = ["lief>=0.14"]
 
 [project.scripts]
 cg = "cg_code_graph.cli:main"
