@@ -3,7 +3,7 @@
 Run:  .venv/bin/python -m cg_code_graph.mcp_server --db out/graph.db [--root path/to/project --gates path/to/gates.json] [--plans plans/]
 
 Tools: how, brief, onboard, check, explore, diff_impact, verify, reuse, primitives, overlap, reaches, impact, callers, siblings, writers, readers, roundtrip, lint_async_state, routes, node, search, stats, status, starters, index, downstream, path,
-api_calls, resolutions, channels, bridges, protocol_links, llm_tools, external_systems, tests_covering, affected, tests_for, pack, coverage, platforms, platform_divergence, plan_list, plan_load, plan_validate, plan_check, plan_baseline (planned-change layer,
+api_calls, observed_routes, client_flows, live_web, resolutions, channels, bridges, protocol_links, llm_tools, external_systems, tests_covering, affected, tests_for, pack, coverage, platforms, platform_divergence, plan_list, plan_load, plan_validate, plan_check, plan_baseline (planned-change layer,
 plans/<name>.yaml).
 Point --db at a combined graph (`cg link`, any number of repos) to query across repos (pages -> routes -> tables).
 All results are plain text: grouped by module / entry-point kind, one line per item, each with the
@@ -2154,6 +2154,52 @@ def platform_divergence(target: str | None = None, kind: str | None = None, max_
     if kind and kind not in ("variants", "api_surface", "missing_callee", "missing_callee_tests", "dead_branch"):
         return f"unknown kind {kind!r}: use variants, api_surface, missing_callee, missing_callee_tests or dead_branch"
     return render_divergence(divergence(st, kind=kind, target=t), limit=max_items)
+
+
+@tool
+def observed_routes(max_items: int = 80) -> str:
+    """Match observed_route nodes (from a Burp / ZAP / Caido export) to frontend HTTP call sites.
+    Lists linked routes, observed-but-unlinked routes (proxy saw them; the bundle never calls them),
+    and unobserved client calls. Authorized testing only; the importer never sends traffic.
+    Example: observed_routes()"""
+    from .live_web import observed_report, render_observed
+    res = observed_report(_st())
+    _EXTRA.set({"observed_routes": res})
+    return render_observed(res, max_items=max_items)
+
+
+@tool
+def client_flows(category: str = "all", max_items: int = 60) -> str:
+    """Client-side source-to-sink paths in the indexed JS / TS: dom-xss, open-redirect, tainted-fetch.
+    Each path is labelled exact / resolved / heuristic with file:line evidence.
+    Example: client_flows(category="dom-xss")"""
+    from .client_flows import client_flows as run, record_flows, render_flows
+    from .live_web import graph_root
+    st = _st()
+    root = graph_root(st) or STATE.get("root")
+    if root and not st.q("SELECT 1 FROM nodes WHERE kind='client_source' LIMIT 1"):
+        record_flows(st.path, root)
+        st = _st()
+    res = run(st, category=None if category == "all" else category, scan_root=root)
+    _EXTRA.set({"client_flows": res})
+    return render_flows(res, max_items=max_items)
+
+
+@tool
+def live_web() -> str:
+    """Live-web report: observed vs linked vs unlinked routes, plus client-side source-to-sink paths.
+    Minified-only coverage is marked. Authorized security testing only.
+    Example: live_web()"""
+    from .client_flows import record_flows
+    from .live_web import graph_root, live_web_report, render_live_web
+    st = _st()
+    root = graph_root(st) or STATE.get("root")
+    if root:
+        record_flows(st.path, root)
+        st = _st()
+    res = live_web_report(st, scan_root=root)
+    _EXTRA.set({"live_web": res})
+    return render_live_web(res)
 
 
 @tool

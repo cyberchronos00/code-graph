@@ -33,6 +33,11 @@
   python -m cg_code_graph.cli tools [PATTERN] --db ... [--framework F] [--agent A] [--unmatched]   (LLM / MCP tools: handler, tables, agents, checks)
   python -m cg_code_graph.cli protocols [PATTERN] --db ... [--protocol P] [--side send|receive] [--unmatched] [--listeners]   (every protocol endpoint: senders, receivers, checks; listening sockets)
   python -m cg_code_graph.cli platforms [summary|divergence] --db ... [--target ios]   (platform-specific code, gaps between variants)
+  python -m cg_code_graph.cli sourcemaps BUNDLE... -o DIR [--index --db DB]   (rebuild sources from JS bundles + source maps)
+  python -m cg_code_graph.cli import-traffic EXPORT --db DB   (read-only Burp / ZAP / Caido history -> observed_route)
+  python -m cg_code_graph.cli observed-routes --db DB   (link observed routes to frontend call sites)
+  python -m cg_code_graph.cli client-flows --db DB   (client-side source-to-sink paths)
+  python -m cg_code_graph.cli live-web --db DB   (observed vs linked vs unlinked routes and source-to-sink paths)
   reaches / impact / downstream / path / routes / search take --platform TARGET: only code built for that target
 spec forms: table.column | connection:<name> (glob *) | env:<KEY*> | config:<a.b> | Class.method or Class::method (either
   separator, every language) | Class
@@ -565,6 +570,43 @@ def _main(argv=None):
                    help="flag hard-coded credentials, plaintext protocols on non-internal hosts, and one system "
                         "used by several repos with different credentials; exit 1 when any finding remains")
     p.add_argument("--max-items", type=int, default=60)
+    p = sub.add_parser("sourcemaps", aliases=["rebuild-sources"],
+                       help="rebuild original sources from JS bundles and source maps; "
+                            "missing maps fall back to the minified bundle (attrs.minified)")
+    p.add_argument("inputs", nargs="+", help=".js bundles, .map files, or URLs (URLs need --fetch)")
+    p.add_argument("-o", "--out", required=True, help="output project directory")
+    p.add_argument("--include-vendor", action="store_true", help="keep node_modules sources from the maps")
+    p.add_argument("--fetch", action="store_true",
+                   help="download bundle / map URLs the user named (size-capped; never crawls a site)")
+    p.add_argument("--max-bytes", type=int, default=20 * 1024 * 1024, help="per-file size cap (default 20 MiB)")
+    p.add_argument("--map", dest="maps", action="append", default=[],
+                   help="BUNDLE=MAP pairing (repeatable) when the bundle has no sourceMappingURL")
+    p.add_argument("--index", action="store_true", help="index the rebuilt tree into --db")
+    p.add_argument("--db", help="graph DB written when --index is set")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("import-traffic", aliases=["proxy-import"],
+                       help="read-only: parse a Burp XML, ZAP HAR / API JSON, or Caido export into observed_route nodes; "
+                            "never sends traffic to a target")
+    p.add_argument("export", nargs="?", help="Burp XML, HAR, ZAP JSON, or Caido JSON export")
+    p.add_argument("--db", required=True)
+    p.add_argument("--source", choices=["burp", "zap", "caido", "har"], help="override format detection")
+    p.add_argument("--caido-api", help="localhost Caido API URL only (127.0.0.1 / localhost); never a remote target")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("observed-routes",
+                       help="match observed_route nodes to frontend HTTP call sites; "
+                            "lists observed-but-unlinked routes and unobserved client calls")
+    p.add_argument("--db", required=True); p.add_argument("--json", action="store_true")
+    p.add_argument("--max-items", type=int, default=80)
+    p = sub.add_parser("client-flows", aliases=["dom-flows"],
+                       help="client-side source-to-sink paths (dom-xss, open-redirect, tainted-fetch), "
+                            "each labelled exact / resolved / heuristic")
+    p.add_argument("--db", required=True); p.add_argument("--json", action="store_true")
+    p.add_argument("--category", choices=["all", "dom-xss", "open-redirect", "tainted-fetch"], default="all")
+    p.add_argument("--scan", action="store_true", help="re-scan the indexed sources and record flows")
+    p.add_argument("--max-items", type=int, default=60)
+    p = sub.add_parser("live-web",
+                       help="report: observed vs linked vs unlinked routes and client-side source-to-sink paths")
+    p.add_argument("--db", required=True); p.add_argument("--json", action="store_true")
     p = sub.add_parser("dfir", aliases=["os-apis"],
                        help="DFIR: binaries and source paths that reach an OS API category, with call paths; "
                             "optional on-disk hash matching")
@@ -1282,6 +1324,8 @@ def _main(argv=None):
     if getattr(a, "plans_dir", None) is None and a.cmd in ("plan", "serve", "viz-plan", "impact") and getattr(a, "db", None):
         from .plans import resolve_plans_dir
         a.plans_dir = resolve_plans_dir(None, a.db)     # plans.dir of the indexed project, else <root>/plans
+    if a.cmd in ("sourcemaps", "rebuild-sources"):
+        return sourcemaps_cmd(a)
     if a.cmd == "detect":
         from .core.detect import detect
         print(json.dumps(detect(a.root), indent=2))
@@ -1394,6 +1438,25 @@ def _main(argv=None):
             n = endpoint_note(st)
             if n:
                 print(n)
+        return
+    if a.cmd in ("import-traffic", "proxy-import"):
+        return import_traffic_cmd(a, st)
+    if a.cmd == "observed-routes":
+        from .live_web import observed_report, render_observed
+        res = observed_report(st)
+        print(json.dumps(res, indent=1, default=str) if a.json else render_observed(res, max_items=a.max_items))
+        return
+    if a.cmd in ("client-flows", "dom-flows"):
+        return client_flows_cmd(a, st)
+    if a.cmd == "live-web":
+        from .live_web import graph_root, live_web_report, render_live_web
+        from .client_flows import record_flows
+        root = graph_root(st)
+        if root:
+            record_flows(a.db, root)
+            st = GraphStore(a.db)
+        res = live_web_report(st, scan_root=root)
+        print(json.dumps(res, indent=1, default=str) if a.json else render_live_web(res))
         return
     if a.cmd in ("dfir", "os-apis"):
         from .dfir import dfir, render_dfir
@@ -2138,6 +2201,65 @@ def diff_impact_cmd(a) -> int:
         print(res["phpunit_command"])
     else:
         print(DI.render(res))
+    return 0
+
+
+def sourcemaps_cmd(a) -> int:
+    from .sourcemaps import SourceMapError, mark_minified_nodes, rebuild, render_rebuild
+    maps = {}
+    for spec in a.maps or []:
+        if "=" not in spec:
+            print(f"cg sourcemaps: --map {spec!r} must be BUNDLE=MAP", file=sys.stderr)
+            return 2
+        b, m = spec.split("=", 1)
+        maps[b] = m
+    try:
+        manifest = rebuild(a.inputs, a.out, include_vendor=a.include_vendor, fetch=a.fetch,
+                           max_bytes=a.max_bytes, maps=maps)
+    except SourceMapError as ex:
+        print(f"cg sourcemaps: {ex}", file=sys.stderr)
+        return 2
+    if a.index:
+        if not a.db:
+            print("cg sourcemaps: --index needs --db", file=sys.stderr)
+            return 2
+        from .indexer import index_project
+        from .client_flows import record_flows
+        index_project(a.out, a.db, os.path.basename(os.path.abspath(a.out)))
+        mark_minified_nodes(a.db, manifest.get("minified") or [])
+        record_flows(a.db, a.out)
+    print(json.dumps(manifest, indent=1, default=str) if a.json else render_rebuild(manifest))
+    return 0
+
+
+def import_traffic_cmd(a, st) -> int:
+    from .live_web import import_into_db, link_observed, render_observed
+    from .proxy_traffic import TrafficError
+    try:
+        res = import_into_db(a.db, a.export, source=a.source, caido_api=a.caido_api)
+        report = link_observed(GraphStore(a.db))
+    except (TrafficError, ValueError) as ex:
+        print(f"cg import-traffic: {ex}", file=sys.stderr)
+        return 2
+    if a.json:
+        print(json.dumps({"import": {"source": res["source"], "requests": res["requests"],
+                                     "routes": res["routes"]}, "link": report}, indent=1, default=str))
+    else:
+        print(f"imported {res['requests']} requests -> {len(res['routes'])} observed routes (source {res['source']})")
+        print(render_observed(report))
+    return 0
+
+
+def client_flows_cmd(a, st) -> int:
+    from .client_flows import client_flows, record_flows, render_flows
+    from .live_web import graph_root
+    root = graph_root(st)
+    if a.scan or not st.q("SELECT 1 FROM nodes WHERE kind='client_source' LIMIT 1"):
+        if root:
+            record_flows(a.db, root)
+            st = GraphStore(a.db)
+    res = client_flows(st, category=None if a.category == "all" else a.category, scan_root=root)
+    print(json.dumps(res, indent=1, default=str) if a.json else render_flows(res, max_items=a.max_items))
     return 0
 
 

@@ -60,6 +60,7 @@ export const docGroups: DocGroup[] = [
       { slug: 'protocols', title: 'Protocols' },
       { slug: 'external', title: 'External' },
       { slug: 'surface', title: 'Attack surface' },
+      { slug: 'live-web-targets', title: 'Live web targets' },
       { slug: 'ai-tools', title: 'AI tools' },
       { slug: 'channels-and-tests', title: 'Channels, tests' }
     ]

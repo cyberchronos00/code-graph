@@ -91,6 +91,15 @@ HEADS: dict[str, tuple[str, str]] = {
                "table or miss a guard. api_calls is the frontend side.", 'routes(unguarded=true)'),
     "api_calls": ("Use for frontend -> backend HTTP calls with their call sites and matched routes. routes lists "
                   "the backend side.", 'api_calls(filter="unmatched")'),
+    "observed_routes": ("Use after importing a proxy export: observed routes linked to frontend call sites, "
+                        "plus observed-but-unlinked routes and unobserved client calls. Authorized testing only.",
+                        'observed_routes()'),
+    "client_flows": ("Use for client-side source-to-sink paths (DOM XSS, open redirect, tainted fetch), "
+                     "each labelled exact / resolved / heuristic.",
+                     'client_flows(category="dom-xss")'),
+    "live_web": ("Use for the live-web report: observed vs linked vs unlinked routes and source-to-sink paths. "
+                 "Authorized testing only; the importer never sends traffic.",
+                 'live_web()'),
     "resolutions": ("Use to list every place a concept (timezone, currency, locale) is resolved and how; spots "
                     "places that resolve it differently.", 'resolutions(concept="currency")'),
     "roundtrip": ("Use when a stored property may be lost through a transform (rounding, truncation) on the way "
