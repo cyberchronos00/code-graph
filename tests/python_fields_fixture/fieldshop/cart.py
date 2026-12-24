@@ -42,6 +42,18 @@ def checkout(c: Cart):
     return d.size
 
 
+def screen(kind: str, editing: bool):
+    match kind:
+        case "cart":
+            return Cart("a")
+        case _:
+            pass
+    if editing:
+        return Item("x")
+    else:
+        return Cart("b")
+
+
 class Registry:
     def __init__(self):
         self.cache: dict = {}

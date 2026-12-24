@@ -18,6 +18,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 pytestmark = pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
+from cg_code_graph import query as Q  # noqa: E402
+from cg_code_graph.core.store import GraphStore  # noqa: E402
 from cg_code_graph.indexer import index_project  # noqa: E402
 
 _S: dict = {}
@@ -93,3 +95,15 @@ def test_vue_options_template_reads_and_writes():
     assert (comp, v + "labels", "READS_PROP", 3) in e and (comp, v + "label", "READS_PROP", 3) not in e
     assert (comp, v + "label", "WRITES_PROP", 4) in e and (comp, v + "label", "READS_PROP", 4) in e
     assert (comp, v + "count", "WRITES_PROP", 5) in e
+
+
+def test_vue_template_construction_branches():
+    """A Vue child rendered under `v-if` / `v-else` carries attrs.branch / branch_line on its RENDERS edge."""
+    e = edges("vue_options_fixture", ("RENDERS",))
+    src = "component:src/components/Shell.vue"
+    dst = "component:src/components/Badge.vue"
+    assert e[(src, dst, "RENDERS", 2)]["branch"] == "if (editing)"
+    assert e[(src, dst, "RENDERS", 3)]["branch"] == "else of if (editing)"
+    callers = {c["id"]: c for c in Q.impact(GraphStore(db("vue_options_fixture")), "Badge")["callers"]}
+    assert src in callers
+    assert callers[src].get("branch") in ("if (editing)", "else of if (editing)")

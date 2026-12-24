@@ -7,4 +7,8 @@ final class StoreTests: XCTestCase {
         s.save(2)
         XCTAssertEqual(s.level, 1)
     }
+
+    func testPickerConstructed() {
+        _ = Picker(store: Store())
+    }
 }

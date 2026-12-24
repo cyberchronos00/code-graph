@@ -13,6 +13,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from cg_code_graph import query as Q  # noqa: E402
+from cg_code_graph.core.store import GraphStore  # noqa: E402
 from cg_code_graph.indexer import index_project  # noqa: E402
 
 FIX = ROOT / "tests" / "kotlin_fields_fixture"
@@ -88,6 +90,15 @@ def test_compose_construction_branches():
     assert e[(h, "class:app.Banner", "INSTANTIATES", 21)] == {"branch": "when 1", "branch_line": 21}
     assert e[(h, "function:app.Feed", "CALLS", 22)]["branch"] == "else of when (tab)"
     assert "branch" not in e[(h, "function:app.Spinner", "CALLS", 24)]
+
+
+def test_impact_follows_compose_construction():
+    """A composable that is only called from Home still has callers; impact prints the enclosing branch."""
+    st = GraphStore(db())
+    callers = {c["id"]: c for c in Q.impact(st, "Spinner")["callers"]}
+    assert "function:app.Home" in callers
+    banners = {c["id"]: c for c in Q.impact(st, "app.Banner")["callers"]}
+    assert banners["function:app.Home"].get("branch") == "when 1"
 
 
 def test_copy_guesses_are_heuristic_in_db_and_viz():

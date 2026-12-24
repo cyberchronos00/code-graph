@@ -77,8 +77,8 @@ A registry entry may set `tools` (written by `cg install --migrate` from that ho
 | `routes` | routes with guards; filter by writes, reaches, missing or unguarded ([routes and guards](cli.md#routes-and-guards)) |
 | `verify` | a ```` ```cg-plan ```` block from an issue / PR (number or URL through gh, a file, or `issue_text` / `pr_text`) checked against the graph plus the PR overlay: the "Plan check" Markdown table; `draft=true` proposes a block ([verify](verify.md)) |
 | `writers` / `readers` | writers or readers of a table, a column (`table.column`, `column:table.column`), a stored property (`Type.prop`, `Class::$prop`) or, for `readers`, a constant / enum case (`Class::NAME`, `NAME`; several matches list the candidates); the same specs, groups and errors as `cg writers` / `cg readers` ([spec forms](cli.md#readers-and-writers-specs)); `connection` keeps one database connection |
-| `roundtrip` | heuristic: a lossy write of `Type.prop` read back into UI state |
-| `lint_async_state` | heuristic async-state lints |
+| `roundtrip` | heuristic: a lossy write of `Type.prop` read back into UI state (`format` `text`\|`json`; findings labelled `heuristic`) |
+| `lint_async_state` | heuristic async-state lints (`stale-async-result`, `two-writers`, `incomplete-cache-key`, `echo-suppression`; `format` `text`\|`json`) |
 | `api_calls` | client HTTP calls, request keys and the matched route. `route:VERB /path` matches that route only (exact; `*` or `route:*` widens). An unknown route returns `no such route` and the nearest routes |
 | `channels` | broadcast channels ([Channels and tests](channels-and-tests.md)) |
 | `bridges` | web / native bridge endpoints ([Web / native bridges](bridges.md)) |

@@ -221,6 +221,7 @@ not. React `useState` / `useReducer` and Vue `ref` / `reactive` in a
 component or composable are `property: state`; `setCount(...)` is `via: setter`. Passing the
 setter on is not a write. A `RENDERS` or `INSTANTIATES` edge inside `if` / `switch` / `&&`
 carries `branch` and `branch_line`. Two branches that render the same component on one line are two edges (`cond ? <Badge /> : <Badge />`).
+A Vue template child under `v-if` / `v-else-if` / `v-else` records the same `branch` attrs on its `RENDERS` edge.
 
 `cg readers` / `cg writers` take `Class.field`. Public numbers:
 [TypeScript / JavaScript frameworks](validation-log.md#typescript--javascript-frameworks).

@@ -96,6 +96,21 @@ def test_mcp_tool(monkeypatch):
     fn = getattr(M.roundtrip, "fn", M.roundtrip)
     out = fn("LevelStore.level")
     assert "findings (1, heuristic)" in out and "un-narrowed range 0…100" in out
+    j = json.loads(fn("LevelStore.level", format="json"))
+    assert j["confidence"] == "heuristic" and j["findings"][0]["confidence"] == "heuristic"
+
+
+def test_codegraph_toml_lossy(tmp_path):
+    """`.codegraph.toml` `lossy` names are extra lossy transforms for `cg roundtrip`, same as `.cg.yaml`."""
+    root = tmp_path / "py"
+    shutil.copytree(FIX / "python", root)
+    (root / ".cg.yaml").unlink()
+    (root / ".codegraph.toml").write_text('lossy = ["squash"]\n', encoding="utf-8")
+    d = tmp_path / "g.db"
+    index_project(root, d, "rt-toml")
+    r = RT.roundtrip(GraphStore(d), "LevelStore.speed")
+    assert r["lossy_sources"] == ["built-in", ".codegraph.toml lossy", "@cg-lossy"]
+    assert r["writes"][1]["lossy"]["calls"] == ["squash"]
 
 
 def test_read_back_exclusions():

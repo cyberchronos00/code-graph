@@ -53,8 +53,8 @@ def test_reads_and_writes():
     assert (f"method:{C}Cart.size", f"field:{C}Cart.items", "READS_PROP", 22) in e      # inside a property
     assert e[(co, f"field:{C}Cart.items", "WRITES_PROP", 39)] == {"receiver": "d", "via": "mutating"}   # a local
     assert (co, f"field:{C}Cart.total", "WRITES_PROP", 40) in e                         # del
-    assert e[(f"method:{C}Registry.put", f"field:{C}Registry.cache", "WRITES_PROP", 50)]["via"] == "item"
-    assert (f"method:{C}Registry.put", f"field:{C}Registry.cache", "READS_PROP", 51) in e
+    assert e[(f"method:{C}Registry.put", f"field:{C}Registry.cache", "WRITES_PROP", 62)]["via"] == "item"
+    assert (f"method:{C}Registry.put", f"field:{C}Registry.cache", "READS_PROP", 63) in e
     t = [k for k in e if k[2] == "TEST_USES" and k[1] == f"field:{C}Cart.owner"]
     assert t and e[t[0]]["orig"] == "READS_PROP"
     st = _S["stats"]["plugins"]["python"]
@@ -67,3 +67,23 @@ def test_queries_and_calls():
         (f"method:{C}Cart.__init__", 18), (f"method:{C}Cart.add", 26), (f"function:{C}checkout", 36),
         (f"function:{C}checkout", 40)}
     assert not any(k[1].startswith("field:") for k in edges(("CALLS", "TEST_CALLS")))
+
+
+def test_construction_branches():
+    """A `Cart(...)` / `Item(...)` inside `if` / `else` / `match` carries attrs.branch / branch_line."""
+    e = edges(("INSTANTIATES",))
+    fn = f"function:{C}screen"
+    assert e[(fn, f"class:{C}Cart", "INSTANTIATES", 48)] == {"branch": "case 'cart'", "branch_line": 47}
+    assert e[(fn, f"class:{C}Item", "INSTANTIATES", 52)]["branch"] == "if editing"
+    assert e[(fn, f"class:{C}Cart", "INSTANTIATES", 54)]["branch"] == "else of if editing"
+    assert "branch" not in e[(f"function:{C}checkout", f"class:{C}Cart", "INSTANTIATES", 38)]
+
+
+def test_impact_and_tests_follow_construction():
+    st = GraphStore(db())
+    callers = {c["id"]: c for c in Q.impact(st, "Cart")["callers"]}
+    assert f"function:{C}checkout" in callers
+    assert f"function:{C}screen" in callers
+    assert callers[f"function:{C}screen"].get("branch") in ("case 'cart'", "else of if editing")
+    covering = Q.tests_covering(st, "Cart")
+    assert any(t.get("name") == "test_owner" or "test_owner" in (t.get("fqn") or "") for t in covering["direct"])
