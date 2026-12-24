@@ -87,6 +87,7 @@ Go web facts (net/http, Gin, Echo, Chi) are in [Go](https://code-graph.cyberchro
 - Across repos: `cg link` matches client HTTP calls (frontends and Laravel / Guzzle backends) to server routes, and checks request keys (Laravel FormRequest, Elysia schemas, Nuxt / TypeScript bodies).
 - Route guards: `cg routes --writes --unguarded` lists routes that write with no auth guard. Laravel checks inside the action count as inline guards unless `--strict`.
 - Security views: `cg surface` lists the inbound / outbound attack surface and findings (hardcoded credentials, plaintext protocols, unverified webhooks, unguarded handlers, listeners on all interfaces, disabled TLS / SSH verification, plaintext gRPC, exposed IPC, outbound URLs built from request input) as text, JSON or SARIF, with `--fail-on` for CI.
+- Live web targets (authorized testing only): `cg sourcemaps` rebuilds sources from JS bundles and source maps; `cg import-traffic` reads a Burp / ZAP / Caido export (never sends traffic); `cg observed-routes` links observed routes to frontend call sites; `cg client-flows` lists DOM XSS, open redirect, and tainted fetch paths. Minified-only coverage is marked `attrs.minified`. See [Live web targets](docs/live-web-targets.md).
 - MCP server (`cg-mcp`) so agents query the graph instead of grepping. One server can serve many graphs (`graphs` plus an optional `graph` argument); a single `--db` stays one graph. See [MCP](https://code-graph.cyberchronos00.workers.dev/docs/mcp).
 - Visual view (`cg serve`) and plan checks (`cg plan check`) for planned changes.
 

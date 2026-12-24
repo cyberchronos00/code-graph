@@ -26,7 +26,9 @@ def repo_of(n: dict) -> str:
 
 def side_of(n: dict) -> str:
     """'fe' for frontend (TS/Vue) nodes, 'be' otherwise; used only for box colours."""
-    return "fe" if (n.get("lang") in ("ts", "vue", "js") or n.get("kind") in ("http", "page", "component", "composable", "store", "layout")) else "be"
+    return "fe" if (n.get("lang") in ("ts", "vue", "js") or n.get("kind") in (
+        "http", "page", "component", "composable", "store", "layout",
+        "observed_route", "client_source", "client_sink")) else "be"
 
 
 def group_of(n: dict) -> tuple[str, str]:
@@ -37,6 +39,10 @@ def group_of(n: dict) -> tuple[str, str]:
         return f"table:{t}", f"table {t}"
     if k == "http":
         return f"{repo or 'frontend'}:http", f"{repo or 'frontend'} · HTTP calls"
+    if k == "observed_route":
+        return f"{repo or 'live'}:observed", "observed routes"
+    if k in ("client_source", "client_sink"):
+        return f"{repo or 'live'}:client-flows", "client sources / sinks"
     if k in ("setting", "request_key", "config", "env", "connection"):
         return f"{repo}:{k}", f"{repo} · {k}s"
     if k == "external":
@@ -73,7 +79,8 @@ def _edge_key(h):
 
 
 CROSS_KINDS = ("SENDS_TO", "RECEIVED_BY", "MATCHES_ENDPOINT", "HTTP_CALLS", "MATCHES_ROUTE", "DISPATCHES",
-               "LISTENED_BY", "HANDLED_BY", "CONNECTS_TO", "QUEUE_ROUTES", "BROADCASTS_ON", "SUBSCRIBES_CHANNEL")
+               "LISTENED_BY", "HANDLED_BY", "CONNECTS_TO", "QUEUE_ROUTES", "BROADCASTS_ON", "SUBSCRIBES_CHANNEL",
+               "MATCHES_OBSERVED", "FLOWS_TO")
 
 
 def _node_protocol(n: dict | None, nid: str) -> str | None:

@@ -117,6 +117,9 @@ EDGE_KINDS: dict[str, tuple[bool, str]] = {
     "EXPORTS": (False, "binary -> exported symbol (export:<path>#<name>)"),
     "CALLS_LIBRARY": (True, "source code calls an OS library symbol (library:<dll>#<symbol>); attrs.via, runtime_name"),
     "LOADS_LIBRARY": (True, "source code loads an OS library (LoadLibrary, ctypes.CDLL, dlopen, NewLazyDLL); attrs.via"),
+    # live web targets (#127): proxy history and client-side source-to-sink flows
+    "MATCHES_OBSERVED": (True, "client HTTP endpoint matched to an observed proxy route (attrs.source burp|zap|caido)"),
+    "FLOWS_TO": (True, "client-side source flows to a sink (dom-xss, open-redirect, tainted-fetch)"),
     # test code (tests/, *.spec.ts, ...). Never propagating: tests do not change blast radius, caller counts or entry
     # tagging; the `tests` query walks these on purpose
     "TEST_CALLS": (False, "test code calls / dispatches to code (attrs.orig = the original edge kind)"),
