@@ -1,0 +1,109 @@
+# Install-path CI (#98). Does not publish to PyPI: that stays in publish.yml (trusted publishing, already live).
+name: Installer CI
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "install.sh"
+      - "install.ps1"
+      - ".github/workflows/installer-ci.yml"
+      - "cg_code_graph/toolchains.py"
+      - "cg_code_graph/doctor.py"
+      - "pyproject.toml"
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+        extras: ["none", "node"]
+    runs-on: ubuntu-latest
+    container: python:${{ matrix.python }}-slim
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages for the installer
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends curl git ca-certificates
+          if [ "${{ matrix.extras }}" = "node" ]; then
+            apt-get install -y --no-install-recommends nodejs npm
+          fi
+      - name: install.sh from this checkout
+        run: sh install.sh --source "$GITHUB_WORKSPACE"
+      - name: cg doctor and index a Python sample
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          cg doctor
+          mkdir -p /tmp/sample
+          printf 'def greet(name):\n    return name\n' > /tmp/sample/app.py
+          cg index /tmp/sample --db /tmp/sample.db --allow-incomplete
+      - name: TypeScript sample when Node is present
+        if: matrix.extras == 'node'
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          cg setup typescript
+          cg index examples/bookstore-react-router --db /tmp/rr.db --allow-incomplete
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install.sh from this checkout
+        run: sh install.sh --source "$GITHUB_WORKSPACE"
+      - name: cg doctor and index a Python sample
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          cg doctor
+          mkdir -p /tmp/sample
+          printf 'def greet(name):\n    return name\n' > /tmp/sample/app.py
+          cg index /tmp/sample --db /tmp/sample.db --allow-incomplete
+
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: ["powershell", "pwsh"]
+        installer: ["uv", "pipx", "fallback"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Prepare installer (${{ matrix.installer }})
+        shell: ${{ matrix.shell }}
+        run: |
+          if ("${{ matrix.installer }}" -eq "uv") {
+            irm https://astral.sh/uv/install.ps1 | iex
+            $env:Path = "$HOME\.local\bin;$env:USERPROFILE\.local\bin;$env:Path"
+          } elseif ("${{ matrix.installer }}" -eq "pipx") {
+            python -m pip install --user pipx
+            python -m pipx ensurepath
+            $env:Path = "$HOME\.local\bin;$env:USERPROFILE\.local\bin;$env:Path"
+          } else {
+            # fallback: neither uv nor pipx; install.ps1 installs uv for this user
+            $env:Path = ($env:Path -split ';' | Where-Object { $_ -and ($_ -notmatch 'uv') }) -join ';'
+          }
+      - name: Parse and dry-run install.ps1
+        shell: ${{ matrix.shell }}
+        run: |
+          $PSVersionTable.PSVersion
+          $null = [System.Management.Automation.Language.Parser]::ParseFile("$pwd\install.ps1", [ref]$null, [ref]$errs)
+          if ($errs) { $errs | ForEach-Object { $_.ToString() }; throw "install.ps1 parse errors" }
+          & .\install.ps1 -DryRun -NoExtractors -Source "$pwd"
+      - name: Real install
+        shell: ${{ matrix.shell }}
+        run: |
+          & .\install.ps1 -Source "$pwd"
+          $env:Path = "$HOME\.local\bin;$env:USERPROFILE\.local\bin;$env:Path"
+          cg doctor
+          New-Item -ItemType Directory -Force -Path "$env:TEMP\cgsample" | Out-Null
+          Set-Content -Path "$env:TEMP\cgsample\app.py" -Value "def greet(name):`n    return name`n"
+          cg index "$env:TEMP\cgsample" --db "$env:TEMP\cgsample.db" --allow-incomplete

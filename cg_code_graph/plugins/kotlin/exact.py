@@ -122,7 +122,11 @@ def find_java() -> str | None:
     jh = os.environ.get("JAVA_HOME")
     if jh and (Path(jh) / "bin" / "java").exists():
         return str(Path(jh) / "bin" / "java")
-    return shutil.which("java")
+    w = shutil.which("java")
+    if w:
+        return w
+    from ...toolchains import find_user_java
+    return find_user_java()
 
 
 def find_target_indexes(project, files: list[str], lang: str = "kotlin") -> list[tuple[str | None, Path | None, dict]]:
@@ -289,7 +293,9 @@ def scip_java_candidates() -> list[str]:
         return [p for p in v.split(os.pathsep) if p and (Path(p).exists() or shutil.which(p))]
     out = []
     home = Path.home()
-    dirs = [home / "tools", home / ".local" / "bin", home / ".local" / "share" / "coursier" / "bin"]
+    from ...core import cache as _cache
+    dirs = [home / "tools", home / ".local" / "bin", home / ".local" / "share" / "coursier" / "bin",
+            _cache.root() / "tools"]
     main = runner.find_tool("CG_SCIP_JAVA", ["scip-java"], dirs)
     if main:
         out.append(main)
@@ -443,7 +449,7 @@ def _android_convention_ids(root: Path) -> set[str]:
         d = root / base
         if not d.is_dir():
             continue
-        for f in list(d.rglob("*.gradle.kts")) + list(d.rglob("*.gradle")):
+        for f in list(d.rglob("*.gradle.kts")) + list(d.rglob("*.gradle")) + list(d.rglob("*.kt")):
             try:
                 text = f.read_text(errors="replace")
             except OSError:
@@ -451,19 +457,68 @@ def _android_convention_ids(root: Path) -> set[str]:
             if not ANDROID_PLUGIN.search(text) and "com.android" not in text:
                 continue
             stem = f.name
-            for suf in (".gradle.kts", ".gradle"):
+            for suf in (".gradle.kts", ".gradle", ".kt"):
                 if stem.endswith(suf):
                     stem = stem[: -len(suf)]
                     break
+            if stem.endswith("ConventionPlugin"):
+                # AndroidApplicationConventionPlugin -> android.application is not the id; keep the stem and
+                # also the dotted form used by `id("...")` when the file registers a plugin id.
+                ids.add(stem)
             if stem and stem not in ("build", "settings"):
                 ids.add(stem)
+            for m in re.finditer(r"""(?:id|pluginId)\s*[=(]\s*["']([^"']+)["']""", text):
+                ids.add(m.group(1))
     return ids
+
+
+def _catalog(root: Path) -> dict:
+    path = root / "gradle" / "libs.versions.toml"
+    try:
+        import tomllib
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _catalog_plugin_ids(root: Path) -> dict[str, str]:
+    """`libs.plugins.<alias>` -> plugin id from gradle/libs.versions.toml."""
+    plugins = _catalog(root).get("plugins") or {}
+    out = {}
+    if not isinstance(plugins, dict):
+        return out
+    for key, spec in plugins.items():
+        pid = spec if isinstance(spec, str) else (spec.get("id") if isinstance(spec, dict) else None)
+        if not isinstance(pid, str):
+            continue
+        dashed = str(key).replace(".", "-")
+        dotted = str(key).replace("-", ".")
+        out[str(key)] = pid
+        out[dashed] = pid
+        out[dotted] = pid
+    return out
+
+
+def _alias_plugin_id(text: str, catalog: dict[str, str]) -> list[str]:
+    ids = []
+    for m in re.finditer(r"libs\.plugins\.([A-Za-z0-9_.-]+)", text):
+        alias = m.group(1)
+        pid = catalog.get(alias) or catalog.get(alias.replace(".", "-")) or catalog.get(alias.replace("-", "."))
+        if pid:
+            ids.append(pid)
+    return ids
+
+
+def _is_android_plugin_id(pid: str) -> bool:
+    return bool(re.search(r"(?:^|\.)android\.(?:application|library|dynamic-feature|test)$", pid)
+                or pid.startswith("com.android."))
 
 
 def android_modules(root: Path) -> list[str]:
     """Gradle modules (up to two levels deep) that apply the Android Gradle plugin, including through a
     convention plugin (`alias(libs.plugins.x.android.application)` or a buildSrc id)."""
     conv = _android_convention_ids(root)
+    catalog = _catalog_plugin_ids(root)
     out = []
     for pat in ("*/build.gradle.kts", "*/build.gradle", "*/*/build.gradle.kts", "*/*/build.gradle"):
         for f in sorted(root.glob(pat)):
@@ -474,7 +529,9 @@ def android_modules(root: Path) -> list[str]:
                 text = f.read_text(errors="replace")
             except OSError:
                 continue
-            if ANDROID_PLUGIN.search(text) or any(cid in text for cid in conv):
+            aliased = _alias_plugin_id(text, catalog)
+            if (ANDROID_PLUGIN.search(text) or any(cid in text for cid in conv)
+                    or any(_is_android_plugin_id(pid) or pid in conv for pid in aliased)):
                 out.append(rel)
     return sorted(out)
 
@@ -512,18 +569,73 @@ def gradle_index_tail(root: Path, build: str | None, android: bool) -> list[str]
     return [exe, "--init-script", str(INIT_SCRIPT), *tasks]
 
 
+def _parse_kv(text: str) -> tuple | None:
+    for rx in _KV:
+        m = rx.search(text)
+        if m:
+            return tuple(int(x) for x in m.group(1).split("."))
+    return None
+
+
+def _catalog_kotlin_version(root: Path) -> tuple | None:
+    data = _catalog(root)
+    versions = data.get("versions") or {}
+    plugins = data.get("plugins") or {}
+    if isinstance(versions, dict):
+        for key in ("kotlin", "kotlinVersion", "kotlin-version", "kotlin_version"):
+            raw = versions.get(key)
+            if isinstance(raw, str) and re.fullmatch(r"\d+\.\d+(?:\.\d+)?", raw):
+                return tuple(int(x) for x in raw.split("."))
+    if isinstance(plugins, dict):
+        for spec in plugins.values():
+            if isinstance(spec, str):
+                continue
+            if not isinstance(spec, dict):
+                continue
+            pid = spec.get("id") or ""
+            if not str(pid).startswith("org.jetbrains.kotlin"):
+                continue
+            ver = spec.get("version")
+            if isinstance(ver, str) and re.fullmatch(r"\d+\.\d+(?:\.\d+)?", ver):
+                return tuple(int(x) for x in ver.split("."))
+            ref = None
+            v = spec.get("version")
+            if isinstance(v, dict):
+                ref = v.get("ref")
+            ref = ref or spec.get("version.ref")
+            if isinstance(ref, str) and isinstance(versions, dict):
+                raw = versions.get(ref)
+                if isinstance(raw, str) and re.fullmatch(r"\d+\.\d+(?:\.\d+)?", raw):
+                    return tuple(int(x) for x in raw.split("."))
+    return None
+
+
+def _kv_files(root: Path) -> list[Path]:
+    files = [root / f for f in KV_FILES]
+    for pat in ("*/build.gradle.kts", "*/build.gradle", "*/*/build.gradle.kts", "*/*/build.gradle",
+                "buildSrc/build.gradle", "build-logic/*.gradle.kts", "build-logic/*/build.gradle.kts"):
+        files.extend(sorted(root.glob(pat)))
+    seen, out = set(), []
+    for p in files:
+        if p in seen:
+            continue
+        seen.add(p)
+        out.append(p)
+    return out
+
+
 def kotlin_version(root: Path) -> tuple | None:
-    """The Kotlin (Gradle plugin) version the build declares, from the root build files / version catalog."""
-    for f in KV_FILES:
+    """The Kotlin (Gradle plugin) version the build declares: root or module build files, or a version-catalog
+    alias (`gradle/libs.versions.toml`)."""
+    for f in _kv_files(root):
         try:
-            t = (root / f).read_text(errors="replace")
+            t = f.read_text(errors="replace")
         except OSError:
             continue
-        for rx in _KV:
-            m = rx.search(t)
-            if m:
-                return tuple(int(x) for x in m.group(1).split("."))
-    return None
+        found = _parse_kv(t)
+        if found:
+            return found
+    return _catalog_kotlin_version(root)
 
 
 class ExactLayer:

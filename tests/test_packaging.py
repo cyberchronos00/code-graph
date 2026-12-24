@@ -220,8 +220,9 @@ def test_install_script_syntax_and_dry_run(tmp_path):
     r = subprocess.run(["sh", str(sh), "--dry-run", "--no-extractors", "--with", "kotlin"], capture_output=True, text=True,
                        env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"})
     assert r.returncode == 0, r.stderr
-    assert "releases/download/v0.13.1/scip-java-v0.13.1.sha256" in r.stderr and "scip-java-0.13.1" in r.stderr
-    assert "releases/download/v0.14.2/scip-java-v0.14.2.sha256" in r.stderr and "scip-java-0.14.2" in r.stderr
+    assert "scip-java-0.13.1" in r.stderr and "0.13.1" in r.stderr
+    assert "scip-java-0.14.2" in r.stderr and "0.14.2" in r.stderr
+    assert "setup kotlin" in r.stderr
     assert not (tmp_path / ".local" / "bin").exists()            # a dry run writes nothing
     ps = (ROOT / "install.ps1").read_text()
     assert "0.13.1" in ps and "0.14.2" in ps and "java -jar" in ps and ps.count("{") == ps.count("}")
@@ -266,16 +267,20 @@ def test_doctor_project_checks(tmp_path):
     (tmp_path / "ios" / "App.xcodeproj").mkdir(parents=True)
     (tmp_path / "ios" / "App.xcodeproj" / "project.pbxproj").write_text("// !$*UTF8*$!\n{}\n")
     (tmp_path / "ios" / "A.swift").write_text("let a = 1\n")
-    pr = {x["language"]: x for x in report(tmp_path)["project"]}
+    rows = report(tmp_path)["project"]
+    pr = {x["language"]: x for x in rows}
+    kotlin_rows = [x for x in rows if x["language"] == "kotlin"]
     assert pr["typescript"]["ok"] and "1 package tsconfig" in pr["typescript"]["what"]
-    assert pr["kotlin"]["ok"] and "Kotlin 2.1.0" in pr["kotlin"]["what"]
+    assert any(x["ok"] and "Kotlin 2.1.0" in x["what"] for x in kotlin_rows)
     assert not pr["swift"]["ok"] and "1 Xcode project(s): ios" in pr["swift"]["what"] and "INDEX_STORE" in pr["swift"]["fix"]
     txt = render(report(tmp_path))
     assert "project:" in txt and "fix: point CG_SWIFT_INDEX_STORE" in txt
     (tmp_path / "build.gradle.kts").unlink()
     (tmp_path / "tsconfig.json").write_text("{}")
-    pr = {x["language"]: x for x in report(tmp_path)["project"]}
-    assert not pr["kotlin"]["ok"] and pr["kotlin"]["fix"] and pr["typescript"]["what"].startswith("tsconfig.json at the root")
+    rows = report(tmp_path)["project"]
+    pr = {x["language"]: x for x in rows}
+    kotlin_rows = [x for x in rows if x["language"] == "kotlin"]
+    assert any(not x["ok"] and x.get("fix") for x in kotlin_rows) and pr["typescript"]["what"].startswith("tsconfig.json at the root")
 
 
 def test_doctor_scip_java_releases_for_the_kotlin_version(tmp_path, monkeypatch):

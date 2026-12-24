@@ -116,6 +116,12 @@ def find_swift() -> str | None:
     w = shutil.which("swift")
     if w:
         return w
+    swiftly = Path.home() / ".local" / "share" / "swiftly" / "bin" / "swift"
+    if swiftly.is_file():
+        return str(swiftly)
+    swiftly2 = Path.home() / ".swiftly" / "bin" / "swift"
+    if swiftly2.is_file():
+        return str(swiftly2)
     for pat in (str(Path.home() / "tools" / "swift-*" / "usr" / "bin" / "swift"), "/usr/share/swift/usr/bin/swift",
                 "/opt/swift/usr/bin/swift"):
         hits = sorted(glob.glob(pat))

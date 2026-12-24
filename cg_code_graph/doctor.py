@@ -424,7 +424,7 @@ def project_checks(root: Path, present: set) -> list[dict]:
             kv = kotlin_version(root)
             andr = android_modules(root)
             add("kotlin", True, f"{builds[0]} at the root" + (f"; Kotlin {'.'.join(map(str, kv))}" if kv else
-                "; Kotlin version not declared in the root build files")
+                "; Kotlin version not declared in the Gradle / Maven build files or version catalog")
                 + (f"; Android modules (convention plugins included): {', '.join(andr[:4])}" if andr else ""))
             from .plugins.kotlin.exact import _fit_rank, _release_range, _supports, scip_java_candidates
             tools = scip_java_candidates()
@@ -457,7 +457,8 @@ def project_checks(root: Path, present: set) -> list[dict]:
     return out
 
 
-def report(root: str | Path | None = None, scip: list | None = None, ci: bool = False) -> dict:
+def report(root: str | Path | None = None, scip: list | None = None, ci: bool = False,
+           check_updates: bool = False) -> dict:
     rootp = Path(root).resolve() if root else None
     cfg, cfg_error, present = {}, None, None
     if rootp is not None:
@@ -492,7 +493,7 @@ def report(root: str | Path | None = None, scip: list | None = None, ci: bool = 
         "update": "uv tool upgrade cg-code-graph  |  pipx upgrade cg-code-graph  |  install.sh --update",
         "distribution": DISTRIBUTION,
         "command": _command_status(),
-        "latest": _latest(),
+        "latest": _latest(check_updates),
         **({"scip": [scip_health(x) for x in scip]} if scip else {}),
     }
     if ci:
@@ -500,11 +501,12 @@ def report(root: str | Path | None = None, scip: list | None = None, ci: bool = 
     return out
 
 
-def _latest() -> dict:
-    """Newer-release check (#98): PyPI at most once a day, cached; never fails or blocks for long."""
+def _latest(check_updates: bool = False) -> dict:
+    """Newer-release check (#98): opt-in PyPI lookup, cached for a day; never fails or blocks for long.
+    Default doctor reads the cache only and never connects."""
     from .update_check import check
     try:
-        return check()
+        return check(check_updates=check_updates)
     except Exception:
         return {"current": __version__, "latest": None, "newer": False, "source": "none", "disabled": None}
 
@@ -751,17 +753,22 @@ def setup_ci(want: list[str] | None = None, quiet: bool = False) -> int:
 
 
 def setup(langs: list[str] | None = None, quiet: bool = False) -> int:
-    """`cg setup [typescript php dart java go csharp]`: install the extractor dependencies for the languages whose toolchain is
-    present (typescript, php, dart by default). `java` prints the JDK 17+ hint and reuses the Kotlin scip-java
-    install path; `go` installs the checksum-verified scip-go binary (or `go install`); `csharp` installs
-    scip-dotnet with `dotnet tool install --global` when the .NET SDK is present. Returns 1 if an explicitly
-    named one failed."""
+    """`cg setup [typescript php dart java kotlin swift go csharp]`: install the extractor dependencies for the languages whose toolchain is
+    present (typescript, php, dart by default). `java` / `kotlin` install a user-directory JDK, coursier and
+    scip-java; `swift` installs swiftly and a Swift toolchain when possible; `go` installs the checksum-verified
+    scip-go binary (or `go install`); `csharp` installs scip-dotnet with `dotnet tool install --global` when the
+    .NET SDK is present. Returns 1 if an explicitly named one failed."""
     from .plugins.dart.plugin import DartPlugin, find_dart
     want = langs or list(extractors.SPECS)
     rc = 0
     for lang in want:
-        if lang == "java":
-            rc = rc or _setup_java(quiet)
+        if lang in ("java", "kotlin"):
+            from .toolchains import setup_kotlin
+            rc = rc or setup_kotlin(quiet, label=lang)
+            continue
+        if lang == "swift":
+            from .toolchains import setup_swift
+            rc = rc or setup_swift(quiet)
             continue
         if lang == "go":
             from .plugins.go.setup_scip import setup_go
@@ -799,22 +806,3 @@ def setup(langs: list[str] | None = None, quiet: bool = False) -> int:
             print(f"{lang}: failed: {e}", file=sys.stderr)
             rc = 1
     return rc
-
-
-def _setup_java(quiet: bool) -> int:
-    """`cg setup java`: the same scip-java / JDK hint as `install.sh --with java`. Heuristic mode needs neither."""
-    from .plugins.kotlin.exact import find_java, scip_java_candidates
-    jdk = find_java()
-    tools = scip_java_candidates()
-    if jdk:
-        print(f"java: JDK found ({jdk}). scip-java needs JDK 17+ (17, 21 or 25).")
-    else:
-        print("java: no JDK found. Install JDK 17+ (17, 21 or 25; https://adoptium.net).", file=sys.stderr)
-    if tools:
-        print(f"java: scip-java found ({tools[0]}). Exact mode stays opt-in, because it runs the build: CG_JAVA_SCIP=1")
-    else:
-        print("java: scip-java not found. install.sh --with java installs it (the same path as --with kotlin).",
-              file=sys.stderr)
-    if not quiet:
-        print("java: heuristic indexing uses tree-sitter-java and does not need a JDK.")
-    return 0

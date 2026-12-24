@@ -215,7 +215,8 @@ Starter cards are built in this order: `serve --presets FILE` or `viz.presets`; 
 |---|---|
 | `CG_MCP_TOOLS=LIST` | tools `cg-mcp` lists: `core`, names, globs, `-name`. Unset or empty means all ([Choosing tools](mcp.md#choosing-tools)) |
 | `CG_NO_CACHE=1` | disable the TS, Dart and native SCIP caches (keyed by file content) |
-| `CG_NO_UPDATE_CHECK=1` | `cg doctor` does not ask PyPI for a newer release and `cg --version` does not show the cached notice ([CLI reference](cli.md)); also off when `CI` is set |
+| `CG_CHECK_UPDATES=1` | opt-in newer-release check: `cg doctor` / `cg --version --check-updates` may ask PyPI (cached 24 h). Default is offline ([CLI reference](cli.md)) |
+| `CG_NO_UPDATE_CHECK=1` | hide the newer-release notice even when the check is opted in ([CLI reference](cli.md)) |
 | `CG_NO_HOOKS=1` | git hooks installed by `cg hooks` do nothing for that command ([CLI reference](cli.md#hooks)) |
 | `CG_NO_STALE_CHECK=1` | MCP tool replies skip the staleness `index note:` ([MCP server](mcp.md#staleness)) |
 | `CG_NO_AUTO_REFRESH=1` | MCP answers do not incrementally refresh changed files; a stale graph is marked possibly stale instead |

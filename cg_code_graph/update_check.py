@@ -1,11 +1,12 @@
 """Newer-release notice for `cg doctor` and `cg --version` (#98).
 
-Only these two commands look, and only `cg doctor` goes to the network: one GET of PyPI's JSON for cg-code-graph with
-a short timeout, cached for a day in the user cache (`<cache root>/update-check.json`). `cg --version` reads that
-cache and never connects. Indexing, queries and the MCP server never check. Any failure (offline, slow, a proxy, an
-unreadable cache) is silent: the notice is left out.
+The check is opt-in: `CG_CHECK_UPDATES=1` or `--check-updates`. By default neither command opens a network
+connection, so the CLI and the test suite stay offline. When opted in, one GET of PyPI's JSON for cg-code-graph
+runs with a short timeout and the result is cached for a day in the user cache (`<cache root>/update-check.json`).
+`cg --version` without the flag reads that cache and never connects. Indexing, queries and the MCP server never
+check. Any failure (offline, slow, a proxy, an unreadable cache) is silent: the notice is left out.
 
-Off when `CG_NO_UPDATE_CHECK` is set to anything but `0` / empty, under CI (`CI`), and in tests (`PYTEST_CURRENT_TEST`).
+`CG_NO_UPDATE_CHECK` (anything but `0` / empty) forces the check off even when opted in.
 """
 from __future__ import annotations
 
@@ -20,21 +21,25 @@ MAX_AGE = 24 * 3600
 TIMEOUT = 2.0
 UPGRADE = "uv tool upgrade cg-code-graph  |  pipx upgrade cg-code-graph"
 
+# tests replace this; default check() must not call it unless opted in
+urlopen = None
 
-def disabled() -> str | None:
+
+def opted_in(flag: bool = False) -> bool:
+    if flag:
+        return True
+    from .core.env import flag as env_flag
+    return env_flag("CHECK_UPDATES")
+
+
+def disabled(flag: bool = False) -> str | None:
     """Why the check is off, or None when it may run."""
     v = os.environ.get("CG_NO_UPDATE_CHECK")
     if v not in (None, "", "0"):
         return "CG_NO_UPDATE_CHECK"
-    if os.environ.get("CI") not in (None, "", "0", "false"):
-        return "CI"
-    if _under_tests():
-        return "tests"
+    if not opted_in(flag):
+        return "opt-in"
     return None
-
-
-def _under_tests() -> bool:
-    return bool(os.environ.get("PYTEST_CURRENT_TEST"))
 
 
 def cache_file() -> Path | None:
@@ -82,9 +87,10 @@ def _write_cache(path: Path | None, latest: str, now: float) -> None:
 def fetch_latest(timeout: float = TIMEOUT) -> str | None:
     """The latest release on PyPI, or None on any failure."""
     import urllib.request
+    opener = urlopen or urllib.request.urlopen
     try:
         req = urllib.request.Request(PYPI_URL, headers={"Accept": "application/json", "User-Agent": "cg-update-check"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener(req, timeout=timeout) as resp:
             data = json.loads(resp.read(2_000_000).decode("utf-8", "replace"))
         v = (data.get("info") or {}).get("version")
         return v if isinstance(v, str) and v.strip() else None
@@ -92,19 +98,35 @@ def fetch_latest(timeout: float = TIMEOUT) -> str | None:
         return None
 
 
-def check(current: str | None = None, network: bool = True, now: float | None = None, timeout: float = TIMEOUT) -> dict:
-    """{current, latest, newer, source: cache | pypi | none, disabled}. network=False only reads the cache."""
+def check(current: str | None = None, network: bool | None = None, now: float | None = None,
+          timeout: float = TIMEOUT, check_updates: bool = False) -> dict:
+    """{current, latest, newer, source: cache | pypi | none, disabled}.
+
+    network=False only reads the cache. network=None fetches only when opted in (`CG_CHECK_UPDATES` /
+    `--check-updates`). Default CLI use never connects.
+    """
     if current is None:
         from . import __version__ as current
-    out = {"current": current, "latest": None, "newer": False, "source": "none", "disabled": disabled()}
-    if out["disabled"]:
+    want_net = opted_in(check_updates) if network is None else network
+    out = {"current": current, "latest": None, "newer": False, "source": "none",
+           "disabled": disabled(check_updates or bool(want_net and network is True))}
+    # cache-only reads still show a previously fetched notice
+    if out["disabled"] == "CG_NO_UPDATE_CHECK":
         return out
     now = time.time() if now is None else now
     path = cache_file()
     cached = _read_cache(path)
-    if cached and (not network or 0 <= now - cached["checked_at"] < MAX_AGE):
+    if not want_net:
+        if cached:
+            out.update(latest=cached["latest"], source="cache", disabled=None)
+            out["newer"] = is_newer(out["latest"], current)
+        return out
+    if out["disabled"] and out["disabled"] != "opt-in":
+        return out
+    out["disabled"] = None
+    if cached and 0 <= now - cached["checked_at"] < MAX_AGE:
         out.update(latest=cached["latest"], source="cache")
-    elif network:
+    else:
         latest = fetch_latest(timeout)
         if latest:
             _write_cache(path, latest, now)
