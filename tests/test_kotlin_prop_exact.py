@@ -112,7 +112,7 @@ def test_heuristic_java_reads_custom_and_stored_properties(tmp_path, isolated):
     _st, con = _index(tmp_path)
     calls = _edges(con, "CALLS")
     assert calls[("method:booth.FromJava.read", "method:booth.Cart.label", 4)][0] == "heuristic"
-    assert '"property": "read"' in calls[("method:booth.FromJava.read", "method:booth.Cart.label", 4)][1]
+    assert '"property":"read"' in calls[("method:booth.FromJava.read", "method:booth.Cart.label", 4)][1]
     writes = _edges(con, "WRITES_PROP")
     assert writes[("method:booth.FromJava.write", "field:booth.Cart.items", 6)][0] == "resolved"
 
@@ -125,9 +125,9 @@ def test_exact_property_edges_and_getter_clash(tmp_path, isolated):
     assert st["plugins"]["kotlin"]["scip_property_edges"] >= 4
     calls = _edges(con, "CALLS")
     label = calls[("method:booth.Cart.read", "method:booth.Cart.label", 9)]
-    assert label[0] == "exact" and '"property": "read"' in label[1]
+    assert label[0] == "exact" and '"property":"read"' in label[1]
     shown = calls[("function:booth.show", "method:booth.Cart.label", 18)]
-    assert shown[0] == "exact" and '"property": "read"' in shown[1]
+    assert shown[0] == "exact" and '"property":"read"' in shown[1]
     bump = calls.get(("method:booth.Cart.bump", "field:booth.Cart.items", 11))
     assert bump is None
     reads = _edges(con, "READS_PROP")
@@ -140,7 +140,7 @@ def test_exact_property_edges_and_getter_clash(tmp_path, isolated):
     assert plain[0] == "exact" and "property" not in plain[1]
     assert ("function:booth.plain", "field:booth.Cart.items", 20) not in reads
     java = calls[("method:booth.FromJava.read", "method:booth.Cart.label", 4)]
-    assert java[0] == "exact" and '"property": "read"' in java[1]
+    assert java[0] == "exact" and '"property":"read"' in java[1]
     assert writes[("method:booth.FromJava.write", "field:booth.Cart.items", 6)][0] == "exact"
     heur = [k for k, (c, a) in calls.items() if c == "heuristic" and '"property"' in (a or "")]
     assert heur == []

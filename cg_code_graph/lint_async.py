@@ -69,7 +69,7 @@ def _load_suspend(st: GraphStore) -> None:
     `.await()`: the indexed CALLS edges to nodes marked `suspend` give those lines."""
     _SUSP.clear()
     for r in st.q("""SELECT e.file, e.line FROM edges e JOIN nodes n ON n.id = e.dst
-                     WHERE e.kind = 'CALLS' AND n.attrs LIKE '%"suspend": true%' AND e.file IS NOT NULL"""):
+                     WHERE e.kind = 'CALLS' AND (n.attrs LIKE '%"suspend": true%' OR n.attrs LIKE '%"suspend":true%') AND e.file IS NOT NULL"""):
         _SUSP.setdefault(r["file"], set()).add(r["line"])
 
 

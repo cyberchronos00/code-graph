@@ -130,7 +130,7 @@ def test_swift_generic_chain_and_class_func():
     assert "method:Shop.engine" in calls["d"] and calls["d"]["method:Shop.engine"] is None   # typed, not by name
     assert "method:Shop.engine" in calls["i"] and calls["i"]["method:Shop.engine"] is None
     # `class func make() -> Self` through Sub: the call lands on Base.make with recv Sub, and its result is a Sub
-    assert '"recv": ["class:Sub"]' in calls["e"]["method:Base.make"]
+    assert '"recv":["class:Sub"]' in calls["e"]["method:Base.make"]
     assert calls["e"].get("method:Sub.ping") is None and "method:Base.ping" not in calls["e"]
 
 
@@ -142,10 +142,10 @@ def test_kotlin_generic_chain_and_factory_locals():
     assert "method:demo.Garage.get" in calls["c"]
     # companion factory through a subclass, and a local typed from Base.make()
     assert "method:demo.Base.Companion.make" in calls["f"]
-    assert '"recv": ["class:demo.Sub"]' in calls["f"]["method:demo.Base.Companion.make"]
+    assert '"recv":["class:demo.Sub"]' in calls["f"]["method:demo.Base.Companion.make"]
     assert "method:demo.Base.ping" in calls["f"] and calls["f"]["method:demo.Base.ping"] is None
     assert "method:demo.Base.ping" in calls["g"] and calls["g"]["method:demo.Base.ping"] is None
-    assert '"recv": ["class:demo.Sub"]' in calls["h"]["method:demo.Base.Companion.shared"]
-    assert '"recv": ["class:demo.Other"]' in calls["i"]["method:demo.Base.Companion.shared"]
+    assert '"recv":["class:demo.Sub"]' in calls["h"]["method:demo.Base.Companion.shared"]
+    assert '"recv":["class:demo.Other"]' in calls["i"]["method:demo.Base.Companion.shared"]
     rec = calls["j"].get("method:demo.Base.Companion.shared") or ""
     assert "class:demo.Sub" not in rec and "class:demo.Other" not in rec

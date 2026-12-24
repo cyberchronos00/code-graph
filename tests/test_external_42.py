@@ -169,6 +169,7 @@ def test_sdk_swift(tmp_path):
     assert "external:gcp:fcm" in e
 
 
+@pytest.mark.skipif(not shutil.which("dart"), reason="dart SDK not installed")
 def test_sdk_dart(tmp_path):
     st, _db = _index(tmp_path, "sdk42-dart")
     e = _ext(st)

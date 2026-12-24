@@ -80,15 +80,22 @@ count) is not a spot check; the spot check is the hand sample.
 
 ## Indexing speed (#123)
 
-Cold `cg index` of this repository and of `examples/bookstore-django`, with a fixed redact salt so node attrs match. Graph equality compares node ids, kinds, attrs, and edge tuples. External clones (netbox, immich, koel, elk, nowinandroid) are not run in CI.
+Cold `cg index` wall times on a 4-core Linux VM, `CG_NO_CACHE=1`. The source tree for "this repository" is a clean `main` checkout so both indexers see the same files. Graph equality compares node ids, kinds, docs, attrs, and edge tuples (`cg_code_graph.core.graph_diff`). External clones named in the issue (netbox, immich, koel, elk, nowinandroid) were not run on this VM.
 
-Measured on a 4-core Linux VM, cold cache, `CG_NO_CACHE=1`. Main before this change indexed this repository in 53.88 s. After the change, `CG_JOBS=1` took 45.69 s. Default `CG_JOBS` (4 workers) took 50.12 s: parse stays a small share of this tree, and worker startup plus AST handoff cost more than they save here. Larger parse-heavy trees are the case the pool is for.
+`main` already records `stats.timings` and runs per-file extraction with `CG_JOBS`. This change adds `--jobs`, compact sorted attrs JSON, a path-normalization cache, and the graph-diff helper. On this VM the remaining work does not move the repo wall time: `resolve` is 86.7 s of a 117 s `CG_JOBS=1` index.
 
-| tree | `CG_JOBS=1` wall s | default `CG_JOBS` wall s | graph `CG_JOBS=1` vs `4` | 3 parallel runs |
-|---|---|---|---|---|
-| this repository | 45.69 | 50.12 | identical | identical |
-| `examples/bookstore-django` | 0.40 | 0.47 | identical | identical |
+| tree | `main` `CG_JOBS=1` wall s | this change `CG_JOBS=1` wall s | this change default `CG_JOBS` wall s | graph `CG_JOBS=1` vs default | graph vs `main` |
+|---|---|---|---|---|---|
+| this repository (`/tmp/cg-main`) | 116.507 | 116.952 | 123.960 | identical (fixed redact salt) | identical (fixed redact salt) |
+| synthetic 81-file Python tree | 0.444 | 0.446 | 0.474 | identical | identical |
+| `examples/bookstore-django` | 0.518 | 0.518 | 0.555 | identical | identical |
+| `examples/bookstore-web` | 1.419 | 1.415 | 1.400 | identical | identical |
+| `examples/bookstore-api` | 0.656 | 0.621 | 0.602 | identical | identical |
+| `examples/bookstore-android` | 0.409 | 0.418 | 0.409 | identical | identical |
+| `examples/bookstore-flutter` | 0.444 | 0.456 | 0.449 | identical | identical |
+| `examples/bookstore-go` | 0.419 | 0.430 | 0.425 | identical | identical |
+| `examples/bookstore-spring` | 0.465 | 0.475 | 0.476 | identical | identical |
 
-The `examples/bookstore-django` graph from this indexer matches the graph from `main` on the same tree (fixed redact salt).
+Three `CG_JOBS=4` indexes of this repository with a fixed redact salt produced identical graphs.
 
-`stats.timings` records `discover`, `parse_extract`, `resolve`, `framework`, `db_write`, `completeness`, `starters`, `total`, `jobs`, and per-plugin seconds. `cg index --profile` prints that breakdown and a cProfile hotspot list. `tests/test_index_speed.py` checks timings, `--profile`, graph equality, and determinism.
+`stats.timings` on the `CG_JOBS=1` repo index: `discover` 0.633 s, `parse_extract` 8.552 s, `resolve` 86.729 s, `framework` 11.226 s, `db_write` 0.532 s, `completeness` 6.346 s, `starters` 0.246 s, `total` 114.407 s. Python `parse_extract` was 5.979 s. `cg index --profile` prints that breakdown and a cProfile hotspot list. `tests/test_index_speed.py` checks timings, `--profile`, graph equality (`CG_JOBS=1` vs `4`) on the bookstore examples, and determinism.

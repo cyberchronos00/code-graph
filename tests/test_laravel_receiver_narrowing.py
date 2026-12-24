@@ -103,7 +103,7 @@ def _writes(st):
 def test_this_call_in_inherited_job_handle_reaches_only_the_jobs_override(tmp_path):
     st = build(tmp_path)
     edges = st.q("SELECT attrs FROM edges WHERE kind='CALLS' AND src LIKE '%QueuedService::handle' AND dst LIKE '%::execute'")
-    assert edges and '"this": true' in edges[0]["attrs"]
+    assert edges and '"this":true' in edges[0]["attrs"]
     tg = Q.downstream(st, "route:DELETE /contacts/{contact}")["table_groups"]
     assert tg["event"] == ["contacts"] and not tg["override"]     # a queued job counts as the event channel
     assert not any("wallet_currency" in v for v in tg.values())

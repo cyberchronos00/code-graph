@@ -27,10 +27,19 @@ MAX_JOBS = 8
 
 _POOLS: list = []
 _PROCS: list[subprocess.Popen] = []
+_JOBS_OVERRIDE: int | None = None
+
+
+def set_jobs(n: int | None) -> None:
+    """CLI ``--jobs N`` override for this process. ``None`` clears it."""
+    global _JOBS_OVERRIDE
+    _JOBS_OVERRIDE = None if n is None else max(1, int(n))
 
 
 def job_count() -> int:
     """Configured worker count, at least 1."""
+    if _JOBS_OVERRIDE is not None:
+        return _JOBS_OVERRIDE
     raw = cg_env("JOBS")
     if raw is not None and str(raw).strip() != "":
         try:

@@ -1086,7 +1086,7 @@ def callers(symbol: str, min_confidence: str = "heuristic", limit: int = 60) -> 
             seen.add((r["src"], r["kind"], r["file"], r["line"]))
             uniq.append(r)
     rows = uniq
-    is_cand = [bool(r["attrs"] and '"binding": "candidate"' in r["attrs"]) for r in rows]
+    is_cand = [bool(r["attrs"] and json.loads(r["attrs"]).get("binding") == "candidate") for r in rows]
     res = [r for r, cd in zip(rows, is_cand) if not cd]
     cands = [r for r, cd in zip(rows, is_cand) if cd]
     # selector-only candidates (receiver type unknown) are counted apart from resolved callers (#204)

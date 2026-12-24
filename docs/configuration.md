@@ -224,7 +224,7 @@ Starter cards are built in this order: `serve --presets FILE` or `viz.presets`; 
 | `CG_NO_USAGE_LOG=1` | do not append MCP tool calls to the usage log |
 | `CG_CACHE=DIR` | cache root (else `%LOCALAPPDATA%\cg` on Windows, `$XDG_CACHE_HOME/cg`, `~/.cache/cg`). `cg clean` empties it ([clean](cli.md#clean)) |
 | `CG_NODE=PATH` | JavaScript runtime for the TypeScript extractor (Node.js or Bun; a path or a name on PATH); else `node`, then `bun` on PATH ([Installing and updating cg](install.md#javascript-runtime)) |
-| `CG_JOBS=N` | extraction workers for `cg index` (Python parse workers; Kotlin / Swift / Java / Go / C# parse threads; PHP / Dart file shards). Unset: `min(CPU count, 8)`. `1` forces sequential execution. Fewer than 24 files stay sequential. TypeScript stays one program; Rust module discovery stays sequential. Also passed to scip-clang when set ([native](native.md)). The removed `CODEGRAPH_JOBS` name is ignored |
+| `CG_JOBS=N` | extraction workers for `cg index` (Python parse workers; Kotlin / Swift / Java / Go / C# parse threads; PHP / Dart file shards). Unset: `min(CPU count, 8)`. `1` forces sequential execution. Fewer than 24 files stay sequential. `--jobs N` on `cg index` overrides this for one run. TypeScript stays one program; Rust module discovery stays sequential. Also passed to scip-clang when set ([native](native.md)). The removed `CODEGRAPH_JOBS` name is ignored |
 | `CG_RUST_SCIP=0`, `CG_C_SCIP=0`, `CG_COMPDB`, `CG_CFAMILY`, … | Rust / C / C++ options ([environment variables](native.md#environment-variables)) |
 | `CG_GO_SCIP=0` | force the Go heuristic layer. Exact mode is on by default when `go` and `scip-go` are installed ([Go exact mode](go.md#exact-mode)) |
 | `CG_GO_SCIP_FILE` | prebuilt scip-go index |

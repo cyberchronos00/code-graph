@@ -54,7 +54,7 @@ def test_moya_call_sites():
     assert ("method:TodoClient.all", "http:GET /todos") in hc                  # requestPublisher, stored property
     assert ("method:TodoClient.remove", "http:DELETE /todos/{id}") in hc
     attrs = db().execute("select attrs from edges where kind='HTTP_CALLS' and src='method:GitHubClient.loadZen'").fetchone()[0]
-    assert '"target": "GitHub.zen"' in attrs and '"client": "moya"' in attrs
+    assert '"target":"GitHub.zen"' in attrs and '"client":"moya"' in attrs
 
 
 def test_moya_links_to_vapor_routes():

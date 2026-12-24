@@ -123,10 +123,10 @@ def test_nitro_object_form_config_handlers_layers_and_proxy_rules(indexed):
     # handlers registered in nuxt.config
     assert ("route:GET /api/feed", "function:server/handlers/feed.ts#default", "ROUTES_TO", "exact") in edges
     assert ("route:ANY /rss.xml", "function:server/handlers/rss.ts#default", "ROUTES_TO", "exact") in edges
-    assert '"registered_in": "serverHandlers"' in attrs["route:GET /api/feed"]
+    assert '"registered_in":"serverHandlers"' in attrs["route:GET /api/feed"]
     # routeRules proxy
     legacy = attrs["route:ANY /api/legacy/{path*}"]
-    assert '"proxy": true' in legacy and '"proxy_rule": "/api/legacy/**"' in legacy
+    assert '"proxy":true' in legacy and '"proxy_rule":"/api/legacy/**"' in legacy
     # early return outside /api/admin: attached only below that prefix, heuristic
     admin = "function:server/middleware/admin-only.ts#default"
     assert ("route:GET /api/admin/users", admin, "USES_MIDDLEWARE", "heuristic") in edges

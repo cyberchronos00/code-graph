@@ -219,7 +219,8 @@ def _index_project(root: str | Path, db_path: str | Path, name: str | None = Non
     project.detected = detect(project.root)
     # one file scan up front: coverage counts + the generated / copied / vendored classification every walk consults
     from .core.generated import Classifier, apply as apply_generated
-    from .core.paths import rules as path_rules
+    from .core.paths import rules as path_rules, clear_path_cache
+    clear_path_cache()
     from .coverage import scan_tree
     t_scan = time.time()
     clf = Classifier(project.root, cfg, include=include_generated)

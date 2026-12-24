@@ -392,7 +392,9 @@ def _main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("index", help="detect languages / frameworks under ROOT and build the graph DB (stats JSON on stdout, coverage on stderr)"); p.add_argument("root"); p.add_argument("--db", required=True); p.add_argument("--name"); p.add_argument("--scip", action="append"); p.add_argument("--gates", help="gate scenarios JSON (e.g. examples/bookstore.gates.json)"); p.add_argument("--allow-incomplete", action="store_true", help="exit 0 even when most supported source files could not be indexed (missing PHP / Node / Dart toolchain); the WARNING / ERROR lines still print")
     p.add_argument("--profile", nargs="?", const="-", metavar="PATH",
-                   help="run cProfile over the index; print stats.timings and top hotspots (write the report to PATH when given)")
+                   help="run cProfile over the index; print stats.timings and top hotspots (write the report to PATH when given; .prof writes a binary profile)")
+    p.add_argument("--jobs", type=int, metavar="N",
+                   help="extraction workers for this index (overrides CG_JOBS; 1 forces sequential)")
     p.add_argument("--json", action="store_true", help="stats JSON on stdout (the default; accepted for uniformity)")
     p.add_argument("--python-root", action="append", metavar="DIR",
                    help="Python source root, relative to ROOT (repeatable); replaces detection and python.source_roots in .cg.yaml")
@@ -972,6 +974,12 @@ def _main(argv=None):
                   "run `cg doctor` for details; upgrading cg (`uv tool upgrade cg-code-graph`) usually fixes it", file=sys.stderr)
             return 2
         from .config import ConfigError, load as load_config
+        from .core.jobs import set_jobs
+        if getattr(a, "jobs", None) is not None:
+            if a.jobs < 1:
+                print("cg index: --jobs must be >= 1", file=sys.stderr)
+                return 2
+            set_jobs(a.jobs)
         try:
             cfg = load_config(a.root) if not a.no_apps else {}
             if getattr(a, "incremental", False) and not cfg.get("apps"):
@@ -999,7 +1007,10 @@ def _main(argv=None):
                     dest = a.profile
                     if dest and dest != "-":
                         from pathlib import Path as _P
-                        _P(dest).write_text(report, encoding="utf-8")
+                        if str(dest).endswith(".prof"):
+                            pr.dump_stats(dest)
+                        else:
+                            _P(dest).write_text(report, encoding="utf-8")
                         print(f"cg index: profile written to {dest}", file=sys.stderr)
                     print(report, file=sys.stderr)
                 else:
@@ -1028,7 +1039,10 @@ def _main(argv=None):
                 dest = a.profile
                 if dest and dest != "-":
                     from pathlib import Path as _P
-                    _P(dest).write_text(report, encoding="utf-8")
+                    if str(dest).endswith(".prof"):
+                        pr.dump_stats(dest)
+                    else:
+                        _P(dest).write_text(report, encoding="utf-8")
                     print(f"cg index: profile written to {dest}", file=sys.stderr)
                 print(report, file=sys.stderr)
             else:

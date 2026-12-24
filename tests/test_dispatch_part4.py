@@ -292,8 +292,8 @@ def test_dart_generic_chain_and_inherited_static():
         assert not _has(calls, fn, "method:lib/main.dart#Engine.run")
     assert _has(calls, "e", "method:lib/main.dart#BaseClass.helper")
     assert not _has(calls, "e", "method:lib/main.dart#Other.helper")
-    assert '"recv": ["class:lib/main.dart#SubClass"]' in (calls["e"].get("method:lib/main.dart#BaseClass.helper") or "")
-    assert '"recv": ["class:lib/main.dart#OtherClass"]' in (calls["i"].get("method:lib/main.dart#BaseClass.helper") or "")
+    assert '"recv":["class:lib/main.dart#SubClass"]' in (calls["e"].get("method:lib/main.dart#BaseClass.helper") or "")
+    assert '"recv":["class:lib/main.dart#OtherClass"]' in (calls["i"].get("method:lib/main.dart#BaseClass.helper") or "")
     assert "recv" not in (calls["j"].get("method:lib/main.dart#BaseClass.helper") or "")
     assert _has(calls, "k", "method:lib/main.dart#TurboEngine.run")
     # no type argument: T is unknown, so get().run() does not bind
@@ -324,9 +324,9 @@ def test_php_static_templates_and_chains():
     assert not _has(calls, "i", "method:SubFluent::ping")
     assert _has(calls, "j", "method:Sub::ping")
     assert not _has(calls, "j", "method:Base::ping")
-    assert '"recv": ["class:Sub"]' in (calls["j"].get("method:Base::make") or "")
-    assert '"recv": ["class:Sub"]' in (calls["k"].get("method:Base::shared") or "")
-    assert '"recv": ["class:Other"]' in (calls["l"].get("method:Base::shared") or "")
+    assert '"recv":["class:Sub"]' in (calls["j"].get("method:Base::make") or "")
+    assert '"recv":["class:Sub"]' in (calls["k"].get("method:Base::shared") or "")
+    assert '"recv":["class:Other"]' in (calls["l"].get("method:Base::shared") or "")
     assert "recv" not in (calls["m"].get("method:Base::shared") or "")
     for fn in ("n", "o"):
         assert _has(calls, fn, "method:TurboEngine::run"), (fn, calls.get(fn))
