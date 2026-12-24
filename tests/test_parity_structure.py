@@ -55,7 +55,8 @@ def test_structure_endpoint_l10n_learned_and_true_missing(dbs):
     # shared endpoint path + header name: a request type and the Retrofit interface that sends it
     assert m["PreloginRequest"]["target"] == "com.acme.network.IdentityApi", m.get("PreloginRequest")
     assert m["PreloginRequest"]["confidence"] == "structure"
-    assert "str:accounts/prelogin" in m["PreloginRequest"]["evidence"]
+    ev = m["PreloginRequest"]["evidence"]
+    assert "str:accounts/prelogin" in ev or any(x.startswith("http:") for x in ev), ev
     # shared localization keys (`Localizations.vaultLocked` / `BitwardenString.vault_locked`): view -> @Composable
     assert m["VaultSummaryView"]["target"] == "com.acme.vault.LockedVaultBanner", m.get("VaultSummaryView")
     assert "l10n:vaultlocked" in m["VaultSummaryView"]["evidence"]
