@@ -64,7 +64,7 @@ function edge(a: GraphKind, b: GraphKind) {
         :cy="point.y"
         :r="point.r * 2.1"
         :fill="aura(point.kind)"
-        fill-opacity="0.35"
+        :fill-opacity="dark ? 0.35 : 0.18"
       />
       <circle
         :cx="point.x"

@@ -1,8 +1,6 @@
 <script setup lang="ts">
-import type { ContentNavigationItem } from '@nuxt/content'
-
-const navigation = inject<Ref<ContentNavigationItem[]>>('navigation')
 const { header } = useAppConfig()
+const version = useRuntimeConfig().public.version
 </script>
 
 <template>
@@ -12,6 +10,12 @@ const { header } = useAppConfig()
         <span class="text-primary">cg</span>
         <span class="text-muted font-normal"> / </span>
         code-graph
+      </span>
+      <span
+        v-if="version"
+        class="ms-2 hidden rounded-full border border-default px-2 py-0.5 font-mono text-[11px] text-muted sm:inline"
+      >
+        v{{ version }}
       </span>
     </template>
 
@@ -23,7 +27,7 @@ const { header } = useAppConfig()
 
     <template #right>
       <UButton
-        to="/docs/install"
+        to="/docs/quickstart"
         color="neutral"
         variant="ghost"
         class="hidden sm:inline-flex"
@@ -48,10 +52,7 @@ const { header } = useAppConfig()
     </template>
 
     <template #body>
-      <UContentNavigation
-        highlight
-        :navigation="navigation"
-      />
+      <DocsSidebar />
     </template>
   </UHeader>
 </template>

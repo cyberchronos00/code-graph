@@ -34,6 +34,7 @@ const poster = computed(() =>
     v-else
     :to="props.href"
     :target="props.target"
+    class="text-primary font-medium underline decoration-primary/40 underline-offset-3 hover:decoration-primary focus-visible:rounded-xs outline-primary/25 focus-visible:outline-3"
   >
     <slot mdc-unwrap="p" />
   </ULink>

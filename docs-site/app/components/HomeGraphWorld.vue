@@ -132,7 +132,7 @@ for (const node of graph.nodes) {
     color: new Color(tone.aura),
     transparent: true,
     depthWrite: false,
-    opacity: colorMode.value === 'dark' ? 0.55 : 0.4,
+    opacity: colorMode.value === 'dark' ? 0.55 : 0.2,
     toneMapped: false
   })
   const aura = new Sprite(auraMaterial)
@@ -219,7 +219,7 @@ function applyTheme(dark: boolean) {
   for (let i = 0; i < auras.length; i++) {
     const kind = meshes[i]!.userData.kind as GraphKind
     auraMaterials[i]!.color.set(toneForKind(kind, dark).aura)
-    auraMaterials[i]!.opacity = dark ? 0.55 : 0.4
+    auraMaterials[i]!.opacity = dark ? 0.55 : 0.2
   }
   pulseMaterials.forEach((material, index) => {
     const violet = pulses[index]!.violet
@@ -228,6 +228,7 @@ function applyTheme(dark: boolean) {
       : (dark ? cgGraph.pulse.dark : cgGraph.pulse.light))
   })
   paintLinks(dark)
+  linkMaterial.opacity = dark ? 0.85 : 0.42
 }
 
 group.scale.setScalar(1.72)
