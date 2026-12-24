@@ -45,9 +45,26 @@ cg os-apis credential-access --db out/graph.db --samples ./samples
 
 The reply lists each matching `library:` API, then the binaries and source paths that reach it, with the evidence chain. `--match-dir` / `--samples` hashes files under that directory and joins a graph `binary:` node when the basename and SHA-256 both match (hash-only match is accepted when the name differs). MCP tool: `dfir`.
 
+Sample `cg dfir crypto` output on a tiny fixture (`sample.dll` importing `CryptEncrypt`, plus a Python `ctypes` caller):
+
+```text
+dfir category: crypto  (1 APIs, 4 paths)
+crypto: library:advapi32.dll#CryptEncrypt
+    binary binary:sample.dll  sample.dll:1
+      -IMPORTS[exact @ sample.dll:1]->
+    module module:app  app.py:1
+      -CALLS_LIBRARY[resolved @ app.py:3]->
+      -CONTAINS[exact @ app.py:2]->
+    function function:app.encrypt  app.py:2
+      -CALLS_LIBRARY[resolved @ app.py:3]->
+    function function:app.encrypt  app.py:2
+      -CONTAINS[resolved @ ?:?]->
+      -LOADS_LIBRARY[resolved @ app.py:3]->
+```
+
 ## Stage 4 — optional Ghidra headless
 
-Opt-in: `cg index ROOT --db DB --ghidra` or `CG_GHIDRA=1`. `cg doctor` reports whether `analyzeHeadless` is available (`CG_GHIDRA_HOME`, `GHIDRA_HOME`, or `PATH`). When Ghidra runs, internal binary `CALLS` edges and resolved import names are added. When Ghidra is absent the pass records `status: skipped` and Stages 1–3 stay unchanged.
+Opt-in: `cg index ROOT --db DB --ghidra` or `CG_GHIDRA=1`. `cg doctor` reports whether `analyzeHeadless` is available (`CG_GHIDRA_HOME`, `GHIDRA_HOME`, or `PATH`). `CG_GHIDRA_TIMEOUT` caps each headless run (default `180` seconds). When Ghidra runs, internal binary `CALLS` edges and resolved import names are added. When Ghidra is absent the pass records `status: skipped` and Stages 1–3 stay unchanged.
 
 ## Optional extras
 

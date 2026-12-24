@@ -52,59 +52,94 @@ A registry entry may set `tools` (written by `cg install --migrate` from that ho
 
 ## Tools
 
-| tool | what it returns |
-|---|---|
-| `how` | which tool answers a plain question, with its arguments (top 1-3) and the CLI command: `how(question="who writes orders.status?")` |
-| `diff_impact` | what a diff of the server's checkout affects: changed symbols, callers, callees, tests, siblings not changed, possible duplicates (`base`, `head`, `siblings`, `siblings_limit`, `overlay`, `duplicates`) |
-| `brief` | start here for an unfamiliar task or issue, before grep: budgeted starting points, connections, reuse, tests and snippets (`files`, `symbols`, `max_lines`, `include_snippets`) |
-| `onboard` | start here on an unfamiliar repository: compact architectural map (stack, modules, entrypoints, hubs, tests) inside `budget` tokens (default 1200; `format` `markdown` or `json`) |
-| `pack` | token-budgeted context for a `target` symbol, `file` or `diff` / `since`: definition, 1-hop signatures, covering tests, omission counts and coverage confidence (`budget`, default 4000; `format` `markdown` or `json`) |
-| `check` | end of task, before opening a PR: pass/fail gate of what the diff changed, what it affects, new findings versus already on base (`base`, `head`, `scope`, `new_only`, `all`, `json`). `diff` / `since` run the structural diff gate (`fail_on`, `format` `text`\|`json`\|`sarif`, `auto_refresh`), including new enum / union cases that hit a catch-all |
-| `explore` | start here for a broad question: matching symbols' source, entry points, call paths and blast radius, within a token budget |
-| `reaches` | what depends on the targets, grouped by entry classification; `connection` keeps one database connection and an edge on another one shows `conn=<name>` ([connections](cli.md#database-connections)) |
-| `impact` | callers of a method up to entry points; overrides listed apart from callers; a `connections:` line when the method uses a non-default database connection |
-| `callers` | direct callers; `ref@file:line` when code takes the function as a value |
-| `siblings` | hierarchy, the same method on sibling classes, shared resources |
-| `reuse` | existing components, composables, services and functions that already do what you describe (`text`), or code like a symbol or draft file (`like`); call it before writing a new one ([reuse](reuse.md)) |
-| `primitives` | ranked shared helpers, wrappers, UI components, stores and base classes (`path`, `kind`, `category`, `query`, `limit`, `min_callers`, `format` `text`\|`json`); call it before writing a new abstraction ([CLI](cli.md#primitives)) |
-| `overlap` | symbol-level overlap across git branches: direct collisions, 1-hop caller / contract overlaps, benign same-file edits, merge order (`branches`, `base`, `all`, `pattern`, `format` `text`\|`json`) ([CLI](cli.md#overlap)) |
-| `stale` | the oldest code by last real change, labelled likely stable / likely left behind / likely unused; candidates to check, not to delete ([stale](stale.md)) |
-| `downstream` | forward dependencies (calls, HTTP, routes, tables) |
-| `path` | one shortest evidence chain between two specs |
-| `node` | one node and its edges; an ambiguous name lists candidates |
-| `snippet` | that symbol's source: `path:start-end`, then numbered lines |
-| `search` | name / FQN substring, plus route guard and auth names |
-| `routes` | routes with guards; filter by writes, reaches, missing or unguarded ([routes and guards](cli.md#routes-and-guards)) |
-| `verify` | a ```` ```cg-plan ```` block from an issue / PR (number or URL through gh, a file, or `issue_text` / `pr_text`) checked against the graph plus the PR overlay: the "Plan check" Markdown table; `draft=true` proposes a block ([verify](verify.md)) |
-| `writers` / `readers` | writers or readers of a table, a column (`table.column`, `column:table.column`), a stored property (`Type.prop`, `Class::$prop`) or, for `readers`, a constant / enum case (`Class::NAME`, `NAME`; several matches list the candidates); the same specs, groups and errors as `cg writers` / `cg readers` ([spec forms](cli.md#readers-and-writers-specs)); `connection` keeps one database connection |
-| `roundtrip` | heuristic: a lossy write of `Type.prop` read back into UI state (`format` `text`\|`json`; findings labelled `heuristic`) |
-| `lint_async_state` | heuristic async-state lints (`stale-async-result`, `two-writers`, `incomplete-cache-key`, `echo-suppression`; `format` `text`\|`json`) |
-| `api_calls` | client HTTP calls, request keys and the matched route. `route:VERB /path` matches that route only (exact; `*` or `route:*` widens). An unknown route returns `no such route` and the nearest routes |
-| `channels` | broadcast channels ([Channels and tests](channels-and-tests.md)) |
-| `bridges` | web / native bridge endpoints ([Web / native bridges](bridges.md)) |
-| `protocol_links` | protocol endpoints and their checks ([Protocol links](protocols.md)) |
-| `llm_tools` | LLM and MCP tools, resources and prompts ([AI tools](ai-tools.md)) |
-| `external_systems` | databases, caches, brokers, remote-access hosts (SSH / SFTP / FTP / SMB, …), mail transports (SMTP / IMAP / POP3), directory and authentication services (LDAP / LDAPS, Kerberos, RADIUS, OIDC, SAML), network / telemetry / device protocols (DNS, SNMP, syslog, StatsD, OTLP, GELF, Fluentd, NTP, Modbus, OPC UA, BACnet, XMPP, IRC, SIP) and other systems. `protocol` (`mail` lists SMTP / IMAP / POP3 and API mail providers; `ldap` also lists LDAPS; `auth` / `directory` group those services), `source`, `tls_off`, `host`, `transport` (`udp` / `tcp` / `tls` / `grpc` / `http`; `udp` / `tcp` use the TCP / UDP split) ([External systems](external.md)) |
-| `attack_surface` | findings and the inbound / outbound surface; same filters as `cg surface` (`inbound`, `outbound`, `protocol`, `finding`, `min_confidence`). Findings link to `external_systems` / `protocol_links` details ([Attack surface](surface.md)) |
-| `dfir` | binaries and source paths that reach an OS API category, with call paths; `match_dir` / `samples` joins graph binaries to files on disk by name and SHA-256 ([Native binaries](native-binaries.md)) |
-| `observed_routes` | observed proxy routes linked to frontend call sites; observed-but-unlinked routes and unobserved client calls ([Live web targets](live-web-targets.md)) |
-| `client_flows` | client-side source-to-sink paths (`category` `dom-xss` / `open-redirect` / `tainted-fetch`) labelled exact / resolved / heuristic ([Live web targets](live-web-targets.md)) |
-| `live_web` | observed vs linked vs unlinked routes and source-to-sink paths; authorized testing only ([Live web targets](live-web-targets.md)) |
-| `tests_covering` | tests that reach a symbol, route or table |
-| `affected` | tests and entry points reached by changed files or a git diff ([CLI reference](cli.md#affected)) |
-| `tests_for` | covering tests, match reasons, runner-ready commands and uncovered symbols for a diff, `since` SHA, symbols or files ([CLI reference](cli.md#tests-for)) |
-| `branches` | `switch` / `when` / `match` sites over an enum, sealed type or union: explicit cases, missing cases, catch-all (`catch_all_only`, `format` `text`\|`json`) ([CLI reference](cli.md#branches)) |
-| `resolutions` | where a concept's value is decided ([Value facts](value-facts.md)) |
-| `plan_list` `plan_load` `plan_validate` `plan_baseline` | plan files under the plans directory |
-| `plan_check` | compact plan report; `details=true` adds file:line and chains |
-| `index` | re-index into temp files, then swap the DBs; `.cg.yaml` is re-read |
-| `doctor` | the `cg doctor` report; no graph needed. `ci=true` is the `cg doctor --ci` profile |
-| `coverage` | languages, files, blind spots ([Completeness](completeness.md)) |
-| `platforms` / `platform_divergence` | build targets, and variants that leave one uncovered |
-| `starters` | starter queries that resolve to nodes in this graph |
-| `stats` | node and edge counts |
-| `status` | whether the graph matches the working tree: indexed git HEAD, dirty files, freshness |
-| `graphs` | registered graphs: name, roots, languages, indexed commit, freshness |
+Every tool except `how`, `doctor`, `index` and `graphs` takes an optional `db` (string): a `.cg.yaml` `dbs:` alias or a path. In multi-graph mode every tool also takes optional `graph` (registered graph name). In registry mode every tool also takes optional `repo`. Overlay-capable tools (`impact`, `callers`, `search`, `node`, `snippet`, `readers`, `writers`, `tests_covering`, `reaches`, `downstream`, `siblings`) take optional `overlay` (bool).
+
+### Start / Explore
+
+| tool | parameters | what it returns |
+|---|---|---|
+| `how` | `question` (str, required) | which tool answers a plain question, with its arguments (top 1-3) and the CLI command |
+| `brief` | `task` (str, default `""`), `query` (alias of `task`), `files`, `symbols`, `max_lines` (int, default 200), `include_snippets` (bool, default true), `json` (bool, default false) | budgeted starting points, connections, reuse, tests and snippets |
+| `onboard` | `budget` (int, default 1200), `format` (`markdown`\|`json`, default `markdown`) | compact architectural map |
+| `pack` | `target`, `file`, `diff`, `since` (all optional str), `budget` (int, default 4000), `format` (default `markdown`) | token-budgeted context slice |
+| `explore` | `query` (str, required), `budget_tokens` (int, default 3000), `max_symbols` (int, default 4) | source, entry points, call paths and blast radius |
+| `search` | `name` (str, required), `kind` (str, optional), `limit` (int, default 20), `platform` (optional) | name / FQN substring, plus route guard and auth names |
+| `node` | `id_or_symbol` (str, required) | one node and its edges; an ambiguous name lists candidates |
+| `snippet` | `id_or_symbol` (str, required), `context` (int, default 0), `max_lines` (int, default 200) | that symbol's source |
+| `starters` | (none besides `db`) | starter queries that resolve in this graph |
+| `reuse` | `text` (str, default `""`), `like` (str, default `""`), `limit` (int, default 10) | existing code that already does what you describe ([reuse](reuse.md)) |
+| `primitives` | `path`, `kind`, `category`, `query` (str, default `""`), `limit` (int, default 20), `min_callers` (int, default 2), `format` (default `text`) | ranked shared helpers ([CLI](cli.md#primitives)) |
+
+### Impact / Callers
+
+| tool | parameters | what it returns |
+|---|---|---|
+| `reaches` | `targets` (list[str], required), `min_confidence` (str, default `heuristic`), `group_by` (str, default `module`), `include_gated` (bool, default true), `max_per_group` (int, default 25), `paths` (bool, default true), `platform`, `connection` | dependents grouped by entry classification ([connections](cli.md#database-connections)) |
+| `impact` | `method` (str; `symbol` accepted), `min_confidence` (default `heuristic`), `max_items` (int, default 60), `platform`, `paths` (bool, default true), `compact` (bool, default false), `exclude_pk` (bool, default false) | callers up to entry points |
+| `callers` | `symbol` (str, required), `min_confidence` (default `heuristic`), `limit` (int, default 60) | direct callers |
+| `siblings` | `symbol` (str, required), `limit` (int, default 15) | hierarchy, the same method on sibling classes, shared resources |
+| `downstream` | `target` (str, required), `max_per_kind` (int, default 25), `paths` (bool, default true), `min_confidence` (default `heuristic`), `platform` | forward dependencies |
+| `path` | `source` (str, required), `target` (str, required), `min_confidence` (default `heuristic`), `platform` | one shortest evidence chain |
+| `writers` | `table` (str, required), `limit` (int, default 60), `connection` | writers of a table, column or stored property |
+| `readers` | `prop` (str, required), `limit` (int, default 60), `connection` | readers of a table, column, stored property or constant |
+| `tests_covering` | `target` (str, required), `min_confidence` (default `heuristic`), `paths` (bool, default true), `max_depth` (int, default 3), `unit_only` (bool, default false), `exclude_roots`, `through_roots` (bool, default false) | tests that reach a symbol, route or table |
+| `affected` | `files` (list[str], optional), `base` (optional), `max_depth` (int, default 3), `unit_only`, `quiet` | tests and entry points reached by changed files ([CLI reference](cli.md#affected)) |
+| `tests_for` | `diff`, `since`, `symbol` (list[str], optional), `file` (list[str], optional), `depth` (int, default 3), `format` (default `text`) | covering tests and runner-ready commands ([CLI reference](cli.md#tests-for)) |
+| `branches` | `symbol` (str, required), `catch_all_only` (bool, default false), `format` (default `text`) | switch / match sites ([CLI reference](cli.md#branches)) |
+| `resolutions` | `concept` (str, required), `within`, `client` (bool, default true), `detail` (bool, default false), `max_chars` | where a concept's value is decided ([Value facts](value-facts.md)) |
+| `overlap` | `branches`, `base` (str, default `""`), `all` (bool, default false), `pattern`, `format` (default `text`) | symbol-level overlap across git branches ([CLI](cli.md#overlap)) |
+| `stale` | `older_than` (str, default `6m`), `kind` (str, default `""`), `limit` (int, default 50), `root` (str, default `""`) | oldest code by last real change ([stale](stale.md)) |
+| `roundtrip` | `prop` (str, default `""`), `include_tests` (bool, default false), `format` (default `text`) | heuristic lossy-write / UI-seed pairs |
+| `lint_async_state` | `include_tests` (bool, default false), `limit` (int, default 80), `rules` (str, default `""`), `format` (default `text`) | heuristic async-state lints |
+
+### Security / Surface / Live Web
+
+| tool | parameters | what it returns |
+|---|---|---|
+| `routes` | `writes` (str, optional: `*` or a table name), `reaches` (list[str], optional), `missing` (str, optional), `unguarded` (bool, default false), `strict` (bool, default false), `auth_pattern`, `max_items` (int, default 40), `paths` (bool, default true), `min_confidence` (default `heuristic`), `platform` | routes with guards ([routes and guards](cli.md#routes-and-guards)) |
+| `api_calls` | `filter` (str, default `all`), `max_items` (int, default 60) | client HTTP calls, request keys and the matched route |
+| `channels` | `pattern` (optional), `source` (bool, default true) | broadcast channels ([Channels and tests](channels-and-tests.md)) |
+| `bridges` | `pattern`, `protocol`, `unmatched` (bool, default false) | web / native bridge endpoints ([Web / native bridges](bridges.md)) |
+| `protocol_links` | `pattern`, `protocol`, `side`, `unmatched`, `listeners` (bool, default false), `broker` | protocol endpoints and their checks ([Protocol links](protocols.md)) |
+| `llm_tools` | `pattern`, `framework`, `unmatched` (bool, default false), `agent` | LLM and MCP tools, resources and prompts ([AI tools](ai-tools.md)) |
+| `external_systems` | `pattern`, `protocol`, `source`, `tls_off` (bool, default false), `host`, `transport` | external systems ([External systems](external.md)) |
+| `attack_surface` | `inbound`, `outbound`, `protocol`, `finding`, `min_confidence` (default `heuristic`), `show_ignored`, `strict`, `max_items` (int, default 60) | findings and the inbound / outbound surface ([Attack surface](surface.md)) |
+| `observed_routes` | `max_items` (int, default 80) | observed proxy routes linked to frontend call sites ([Live web targets](live-web-targets.md)) |
+| `client_flows` | `category` (str, default `all`: `dom-xss` / `open-redirect` / `tainted-fetch`), `max_items` (int, default 60) | client-side source-to-sink paths |
+| `live_web` | (none besides `db`) | observed vs linked vs unlinked routes and source-to-sink paths; authorized testing only |
+| `platforms` | (none besides `db`) | build targets and platform-specific code |
+| `platform_divergence` | `target`, `kind`, `max_items` (int, default 40) | variants that leave one target uncovered |
+
+### DFIR / Binaries
+
+| tool | parameters | what it returns |
+|---|---|---|
+| `dfir` | `category` (str, default `all`), `match_dir`, `samples`, `max_items` (int, default 60) | binaries and source paths that reach an OS API category ([Native binaries](native-binaries.md)) |
+
+### Plans / Verify
+
+| tool | parameters | what it returns |
+|---|---|---|
+| `diff_impact` | `base` (str, default `origin/main`), `head` (str, default `""`), `siblings` (bool, default true), `siblings_limit` (int, default -1), `tests` (bool, default true), `depth` (int, default 1), `limit` (int, default 50), `overlay` (bool, default true), `duplicates` (bool, default true), `new_only` (bool, default false) | review scope of a diff |
+| `check` | `base`, `head`, `scope` (str, default `""`), `new_only`, `all`, `json`, `diff`, `since`, `fail_on` (default `error`), `format` (default `text`), `auto_refresh` (bool, default false) | pre-PR pass/fail gate |
+| `verify` | `issue`, `pr`, `issue_text`, `pr_text` (str, default `""`), `draft` (bool, default false), `root`, `base`, `overlay` (bool, default true), `strict`, `all_changes`, `siblings_limit` (int, default -1), `full`, `new_only` | check a `cg-plan` block ([verify](verify.md)) |
+| `plan_list` | (none besides `db`) | plan files under the plans directory |
+| `plan_load` | `name` (str, required) | one plan's planned nodes, edges and forbidden paths |
+| `plan_validate` | `name` (str, required) | plan schema and whether its nodes resolve |
+| `plan_check` | `name` (str, required), `verify` (bool, default false), `details` (bool, default false), `max_items` (int, default 5), `review` (bool, default true), `max_chars` | compact plan report; `details=true` adds file:line and chains |
+| `plan_baseline` | `name` (str, required) | fingerprints a plan's targets for `plan_check(verify=true)` |
+
+### Repo / Admin
+
+| tool | parameters | what it returns |
+|---|---|---|
+| `index` | `root`, `gates`, `repo` (all optional) | re-index into temp files, then swap the DBs; `.cg.yaml` is re-read |
+| `doctor` | `root`, `scip`, `json_output` (bool, default false), `ci` (bool, default false) | the `cg doctor` report; no graph needed |
+| `coverage` | `path`, `all_files` (bool, default false), `json_output` (bool, default false) | languages, files, blind spots ([Completeness](completeness.md)) |
+| `stats` | (none besides `db`) | node and edge counts |
+| `status` | (none besides `db`) | whether the graph matches the working tree |
+| `graphs` | (none) | registered graphs: name, roots, languages, indexed commit, freshness |
+| `repos` | (none besides `db`) | repos a shared multi-repo server can query |
 
 Argument lists match the CLI (`cg <cmd> -h`). `reaches`, `impact`, `downstream`, `path`, `routes` and `search` take `platform` (`windows`, `linux`, `macos`, `ios`, `android`, `web`, `jvm`). Rust and C / C++ specs: [Rust, C and C++ query specs](native.md#query-specs). On a combined graph, `repo:Class.method` selects one repo ([workspace linking](cli.md#workspace)). `index` with no arguments re-indexes every linked repo (two or more) and rebuilds the one combined link; `repo` or `root` narrows it. A root that matches nothing, an unknown repo, or a result with 0 nodes is refused and the current graph stays. `brief` is the edit-ready pack for a task ([CLI reference](cli.md#brief)). `onboard` is the compact repo map for an unfamiliar checkout ([CLI reference](cli.md#onboard)). `pack` is the token-budgeted slice for a known symbol, file or diff ([CLI reference](cli.md#pack-context)). `primitives` ranks shared helpers already reused across files ([CLI reference](cli.md#primitives)). `overlap` compares parallel branches at symbol level ([CLI reference](cli.md#overlap)). `check` is the pre-PR pass/fail gate ([CLI reference](cli.md#check)). `explore` ends with the fine-grained calls to make next ([CLI reference](cli.md#explore)).
 

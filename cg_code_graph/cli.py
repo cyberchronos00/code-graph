@@ -1362,8 +1362,12 @@ def _main(argv=None):
         print(json.dumps(res, indent=1, default=str) if a.json else PA.render(res, max_items=a.max_items))
         return
     if a.cmd == "serve":
-        from .viz.server import serve
-        serve(a.db, a.host, a.port, plans=a.plans_dir, presets=a.presets)
+        from .viz.server import GraphDatabaseError, serve
+        try:
+            serve(a.db, a.host, a.port, plans=a.plans_dir, presets=a.presets)
+        except GraphDatabaseError as ex:
+            print(str(ex), file=sys.stderr)
+            return 1
         return
     if a.cmd == "diff-impact":
         return diff_impact_cmd(a)

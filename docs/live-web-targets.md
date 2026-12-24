@@ -8,7 +8,7 @@ The traffic importer is **strictly read-only**. It reads export files you provid
 
 When a source map is missing or has no `sourcesContent`, cg indexes the minified bundle and marks those nodes `attrs.minified = true`, so coverage stays honest.
 
-OWASP Juice Shop (or any other live app) was not run in this change; the fixtures below are hermetic.
+The fixtures used in tests are hermetic. Related reference: [CLI](cli.md), [MCP](mcp.md), [schema](schema.md), [configuration](configuration.md).
 
 ## Rebuild from source maps
 
@@ -41,6 +41,7 @@ cg sourcemaps dist/app.min.js -o out/rebuilt --index --db out/web.db
 ```bash
 cg import-traffic burp.xml --db out/web.db
 cg import-traffic zap.har --db out/web.db --source zap
+cg import-traffic export.har --db out/web.db --source har
 cg import-traffic caido.json --db out/web.db --source caido
 cg import-traffic --caido-api http://127.0.0.1:8080/api/requests --db out/web.db
 ```
@@ -49,6 +50,7 @@ cg import-traffic --caido-api http://127.0.0.1:8080/api/requests --db out/web.db
 
 - Burp Suite XML (`<items><item>…`, including base64 `request` / `response`)
 - OWASP ZAP HAR and exported API JSON
+- HAR (`--source har`)
 - Caido JSON or HAR, and `--caido-api` **only** when the host is `localhost` / `127.0.0.1` / `::1`
 
 Concrete URLs collapse to templates: numeric ids, UUIDs, and long hex tokens become `{id}`. Each `observed_route` node stores method, a representative status, query keys, body keys, `attrs.source` (`burp` | `zap` | `caido`), and the observed request count. Request and response bodies are not stored.
@@ -66,21 +68,24 @@ Matching reuses the same path / method rules as `cg link`. The report lists:
 - **observed-but-unlinked** routes: the proxy saw them; the shipped bundle never calls them
 - **unobserved** client calls: the bundle calls them; the export has no matching traffic
 
-MCP: `observed_routes()`.
+MCP: `observed_routes()`. CLI flags: [CLI reference](cli.md).
 
 ## Client-side source-to-sink flows
 
 ```bash
 cg client-flows --db out/web.db
+cg client-flows --db out/web.db --scan
 cg client-flows --db out/web.db --category dom-xss --json
 cg live-web --db out/web.db
 ```
+
+`--scan` re-scans the indexed sources and records flows. `--category` is `all` (default), `dom-xss`, `open-redirect` or `tainted-fetch`.
 
 Sources include `location` / `location.hash` / `.search` / `.href`, `document.referrer`, `postMessage` `event.data`, `localStorage` / `sessionStorage` reads, `document.cookie`, form `.value`, and `URLSearchParams`. Sinks include `innerHTML` / `outerHTML` / `insertAdjacentHTML`, `document.write`, `eval` / `new Function`, `setTimeout` / `setInterval` with a string, `location` assignment / `location.replace` / `window.open`, and `fetch` / XHR URLs.
 
 Each path is `dom-xss`, `open-redirect`, or `tainted-fetch`, labelled `exact`, `resolved`, or `heuristic`, with `file:line` evidence. Assignments through `textContent` or `DOMPurify.sanitize` are not reported.
 
-MCP: `client_flows()`, `live_web()`. The visual view groups `observed_route` and client source / sink nodes and draws `MATCHES_OBSERVED` / `FLOWS_TO`.
+MCP tools: `observed_routes`, `client_flows`, `live_web` ([MCP server](mcp.md)). The visual view groups `observed_route` and client source / sink nodes and draws `MATCHES_OBSERVED` / `FLOWS_TO`.
 
 ## Schema
 

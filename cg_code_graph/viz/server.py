@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import sqlite3
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -21,6 +22,45 @@ from urllib.parse import parse_qs, urlparse
 
 from ..core.store import GraphStore
 from . import graph as G
+
+# Tables every initialized graph writes. A missing file or a SQLite DB without
+# these is not a code-graph database; opening it with GraphStore would create a
+# 0-byte file or crash on `no such table: meta`.
+_GRAPH_TABLES = ("meta", "nodes", "edges")
+
+
+class GraphDatabaseError(ValueError):
+    """`--db` is missing or is not an initialized code-graph SQLite file."""
+
+
+def graph_database_error(path: str) -> str | None:
+    """Plain-language error when `path` cannot be served, else None. Never creates a file."""
+    p = Path(path)
+    shown = str(path)
+    if not p.exists():
+        return f"Error: graph database not found at {shown}. Run 'cg index ...' first."
+    if not p.is_file():
+        return f"Error: graph database path is not a file: {shown}. Run 'cg index ...' first."
+    try:
+        conn = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return f"Error: {shown} is not a valid code-graph database. Run 'cg index ...' first."
+    missing = [name for name in _GRAPH_TABLES if name not in tables]
+    if missing:
+        return (f"Error: {shown} is not a valid code-graph database "
+                f"(missing {', '.join(missing)}). Run 'cg index ...' first.")
+    return None
+
+
+def require_graph_database(path: str) -> None:
+    err = graph_database_error(path)
+    if err:
+        raise GraphDatabaseError(err)
+
 
 STATIC = Path(__file__).parent / "static"
 # Canned queries for the bundled sample apps (examples/bookstore-*), shown when they resolve in the served graph. Your
@@ -190,6 +230,7 @@ def make_handler(app: App):
 
 def serve(db: str, host="127.0.0.1", port=8177, roots: dict[str, str] | None = None, plans: str | list[str] | None = None,
           presets: str | None = None):
+    require_graph_database(db)
     app = App(str(Path(db).resolve()), roots, plans, presets)
     httpd = ThreadingHTTPServer((host, port), make_handler(app))
     print(f"code-graph view: http://{host}:{port}/  (db {app.db}; Ctrl-C to stop)", flush=True)

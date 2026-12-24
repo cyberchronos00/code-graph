@@ -6,6 +6,8 @@ New here? [Quick start](quickstart.md) indexes a sample app and runs the first q
 
 ## Install
 
+Install `uv` or `pipx` first if they are missing ([uv](https://docs.astral.sh/uv/getting-started/installation/), [pipx](https://pipx.pypa.io/stable/installation/)). After either installer finishes, refresh PATH (`uv tool update-shell` or `pipx ensurepath`) and open a new shell so `cg` is found.
+
 ::tabs{default-value="0"}
 
 :::tabs-item{label="uv"}
@@ -68,6 +70,14 @@ install.sh --version vX.Y.Z
 
 ::
 
+Confirm the install:
+
+```console
+cg --version
+```
+
+A successful install prints `cg 0.52.0` (or a newer release). If the shell reports `cg: command not found`, PATH is stale: run `uv tool update-shell` or `pipx ensurepath`, open a new terminal, or use `python -m cg_code_graph --version`.
+
 ### Virtual environment
 
 Inside a venv, pip works too. The script lands on that venv's PATH.
@@ -75,6 +85,8 @@ Inside a venv, pip works too. The script lands on that venv's PATH.
 ```console
 pip install cg-code-graph
 ```
+
+On many Linux distributions, `pip install` outside a venv fails with `externally-managed-environment`. Use `uv`, `pipx`, or a virtual environment instead of `--break-system-packages`.
 
 ### pip install --user
 
@@ -161,10 +173,16 @@ pipx uninstall cg-code-graph
 
 :::tabs-item{label="script"}
 
-Update, shell then PowerShell.
+If you installed with `curl … | sh` and do not have a local `install.sh`, re-run the same curl command to update:
 
 ```console
-install.sh --update
+curl -fsSL https://raw.githubusercontent.com/cyberchronos00/code-graph/main/install.sh | sh
+```
+
+If you saved the script, update or uninstall from that file:
+
+```console
+sh install.sh --update
 ```
 
 ```console
@@ -174,12 +192,14 @@ install.ps1 -Update
 Uninstall, shell then PowerShell.
 
 ```console
-install.sh --uninstall
+sh install.sh --uninstall
 ```
 
 ```console
 install.ps1 -Uninstall
 ```
+
+On Windows, re-run the PowerShell install command to update when you do not have a local `install.ps1`.
 
 :::
 
@@ -187,7 +207,9 @@ install.ps1 -Uninstall
 
 The old package name `codegraph` (through v0.9.0) is removed by the install scripts. By hand: uninstall `codegraph`, then install `cg-code-graph`.
 
-## Upgrading to 0.17
+## Older upgrades
+
+### Upgrading to 0.17
 
 0.17 renames the import package to `cg_code_graph`. Two other PyPI projects (`codegraph` and `codegraph-py`) already ship a top-level `codegraph` package, and another project uses the older environment prefix, so this project no longer uses either.
 
