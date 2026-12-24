@@ -137,14 +137,13 @@ Bootstrap into user directories (no sudo for the toolchains themselves). `instal
 cg setup php
 
 # Swift: swiftly into the user directory, then opt in
-# https://www.swift.org/install/linux/
+cg setup swift                          # or: install.sh --with swift
 export PATH="$HOME/.local/share/swiftly/bin:$PATH"
-swiftly install latest
 export CG_SWIFT_INDEX=1                 # SwiftPM root Package.swift
 # or: export CG_SWIFT_INDEX_STORE=/path/to/Index.noindex/DataStore
 
-# Kotlin / Java: JDK 17+ and scip-java (coursier or the checksum-verified launchers)
-install.sh --with kotlin                # same path as --with java
+# Kotlin / Java: user-directory JDK 17+ and scip-java (coursier or the checksum-verified launchers)
+cg setup kotlin                         # same path as cg setup java / install.sh --with kotlin
 export CG_KOTLIN_SCIP=1                 # or CG_JAVA_SCIP=1; one scip-java run serves both
 
 # Rust exact mode

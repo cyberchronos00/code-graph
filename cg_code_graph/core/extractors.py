@@ -102,6 +102,7 @@ def workdir(lang: str) -> Path:
         # when the key still matches, otherwise cache_dir already points at a fresh directory.
         shutil.rmtree(d, ignore_errors=True)
     _sync(spec, d)
+    touch_used(d)
     return d
 
 
@@ -226,30 +227,59 @@ def ensure(lang: str, dart: str | None = None) -> Path:
     else:
         done = lambda: _installed(d, spec)
     if done():
+        touch_used(d)
         return d
     with install_lock(d):
         if not done():                 # another process may have finished the install while this one waited
             _run(install_command(lang, dart), d, spec)
+    touch_used(d)
     return d
 
 
 CACHE_DIR_RE = re.compile(r"^(?P<lang>[a-z]+)-[0-9a-f]{12}$")
+LAST_USED = ".last_used"
+DEFAULT_MAX_AGE_DAYS = 30
 
 
-def prune(dry_run: bool = False) -> list[tuple[Path, int]]:
+def touch_used(d: Path) -> None:
+    """Record that this extractor install directory was used, for `cg setup --prune`.
+    Package directories in a development checkout are left alone."""
+    try:
+        if d.is_dir() and cache_root() in d.resolve().parents:
+            (d / LAST_USED).touch()
+    except OSError:
+        pass
+
+
+def _recently_used(p: Path, max_age_days: float, now: float) -> bool:
+    stamp = p / LAST_USED
+    try:
+        mtime = stamp.stat().st_mtime
+    except OSError:
+        return False
+    return 0 <= (now - mtime) <= max_age_days * 86400
+
+
+def prune(dry_run: bool = False, max_age_days: float = DEFAULT_MAX_AGE_DAYS, force_all: bool = False,
+          now: float | None = None) -> list[tuple[Path, int]]:
     """`cg setup --prune`: remove extractor installs (`<language>-<lock hash>` directories) this version of cg does
-    not use: left behind by updates that changed a lock file. Another installed cg version that still uses one
-    reinstalls it on its next index. A directory whose install lock is held is kept."""
+    not use: left behind by updates that changed a lock file. A directory used within `max_age_days` (`.last_used`
+    stamp) is kept so a second installed cg version is not wiped. `--all` (`force_all`) removes every non-current
+    install. A directory whose install lock is held is kept."""
+    import time
     root = cache_root()
     keep = {cache_dir(lang).name for lang in SPECS}
     out = []
     if not root.is_dir():
         return out
+    now = time.time() if now is None else now
     for p in sorted(root.iterdir()):
         m = CACHE_DIR_RE.match(p.name)
         if not p.is_dir() or p.is_symlink() or not m or m.group("lang") not in SPECS or p.name in keep:
             continue
         if cache._held(p / ".install.lock"):
+            continue
+        if not force_all and _recently_used(p, max_age_days, now):
             continue
         size = cache._size(p)
         if not dry_run:

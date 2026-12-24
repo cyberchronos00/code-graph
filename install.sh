@@ -172,40 +172,21 @@ with_c() {
 }
 
 with_kotlin() {
-  # `java` and `kotlin` share this install: scip-java plus a JDK 17+ hint. Heuristic Java does not need either.
+  # `java` and `kotlin` share this install: user-directory JDK, coursier, scip-java. Heuristic Java needs none of it.
   label="${1:-kotlin}"
   say "$label: scip-java needs JDK 17+ (17, 21 or 25). Heuristic Java indexing does not run the build."
-  if ! command -v java >/dev/null 2>&1 && [ -z "${JAVA_HOME:-}" ]; then
-    say "$label: no JDK found. Install JDK 17+ (no sudo: https://adoptium.net archive into ~/tools, or sdk install java 17-tem;"
-    say "        with your package manager this needs sudo, e.g. sudo apt install openjdk-17-jdk-headless)"
-  fi
-  if command -v scip-java >/dev/null 2>&1 || [ -x "$HOME/.local/bin/scip-java" ]; then say "$label: scip-java already installed"
-  elif command -v cs >/dev/null 2>&1; then say "$label: installing scip-java with coursier"; run cs install scip-java
-  else
-    say "$label: scip-java not found. Install coursier (https://get-coursier.io, no sudo), then: cs install scip-java"
-  fi
-  # scip-java 0.13.1 (Kotlin 2.2.0 - 2.2.10) and 0.14.2 (Kotlin 2.2.20+) next to the coursier one (0.12, Kotlin <= 2.1):
-  # cg picks the release that fits the build's Kotlin version (docs/kotlin.md#exact-mode)
-  install_scip_java_launcher() {
-    ver="$1"; range="$2"
-    dest="$HOME/.local/bin/scip-java-$ver"
-    if [ -x "$dest" ] || [ -x "$HOME/tools/scip-java-$ver/scip-java" ]; then say "$label: scip-java $ver already installed"
-    elif command -v curl >/dev/null 2>&1; then
-      say "$label: installing the scip-java $ver launcher ($range) as $dest"
-      base="https://github.com/scip-code/scip-java/releases/download/v$ver/scip-java-v$ver"
-      run mkdir -p "$HOME/.local/bin"
-      run curl -fsSL -o "$dest.part" "$base"
-      run curl -fsSL -o "$dest.sha256" "$base.sha256"
-      if [ "$DRY" != 1 ]; then
-        want=$(cut -d' ' -f1 < "$dest.sha256"); got=$( (sha256sum "$dest.part" 2>/dev/null || shasum -a 256 "$dest.part") | cut -d' ' -f1)
-        rm -f "$dest.sha256"
-        if [ -n "$want" ] && [ "$want" = "$got" ]; then chmod +x "$dest.part" && mv "$dest.part" "$dest"
-        else rm -f "$dest.part"; say "$label: scip-java $ver checksum mismatch, not installed"; fi
-      fi
-    fi
+  say "$label: installing a user-directory JDK / coursier / scip-java when they are missing (no sudo)"
+  CG="$(cg_bin)"
+  run "$CG" setup "$label" || {
+    say "$label: cg setup $label did not finish. Fallback: install JDK 17+ from https://adoptium.net into ~/tools,"
+    say "        coursier from https://get-coursier.io, then: cs install scip-java"
   }
-  install_scip_java_launcher "$SCIP_JAVA_13" "Kotlin 2.2.0 - 2.2.10"
-  install_scip_java_launcher "$SCIP_JAVA_14" "Kotlin 2.2.20+"
+  # keep the dry-run listing the checksum-verified launchers even when cg is not on PATH yet
+  if [ "$DRY" = 1 ]; then
+    say "$label: would install scip-java $SCIP_JAVA_13 (Kotlin 2.2.0 - 2.2.10) and $SCIP_JAVA_14 (Kotlin 2.2.20+)"
+    say "$label: releases/download/v$SCIP_JAVA_13/scip-java-v$SCIP_JAVA_13.sha256 scip-java-$SCIP_JAVA_13"
+    say "$label: releases/download/v$SCIP_JAVA_14/scip-java-v$SCIP_JAVA_14.sha256 scip-java-$SCIP_JAVA_14"
+  fi
   say "$label: exact mode runs the project's Gradle / Maven build; opt in per run with CG_KOTLIN_SCIP=1 or CG_JAVA_SCIP=1 (one scip-java run serves both)"
 }
 
@@ -277,7 +258,13 @@ with_csharp() {
 with_swift() {
   if command -v swift >/dev/null 2>&1; then say "swift: $(swift --version 2>&1 | head -1)"
   elif [ "$(uname -s)" = Darwin ]; then say "swift: install the Xcode command line tools: xcode-select --install"
-  else say "swift: install a Swift toolchain for this user with swiftly (https://www.swift.org/install/linux/, no sudo for the toolchain itself)"
+  else
+    say "swift: installing swiftly and a Swift toolchain into the user directory (no sudo)"
+    CG="$(cg_bin)"
+    run "$CG" setup swift || {
+      say "swift: swiftly install did not finish. Install with swiftly (https://www.swift.org/install/linux/)"
+      say "      or decline and keep heuristic Swift indexing"
+    }
   fi
   say "swift: exact mode builds the SwiftPM package with an index store; opt in with CG_SWIFT_INDEX=1"
 }

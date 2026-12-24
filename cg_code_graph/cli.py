@@ -197,12 +197,12 @@ def _impact_labels(rows: list[dict], name_of, group_of) -> list[str]:
     return labels
 
 
-def _version_text(version: str) -> str:
-    """`cg X.Y.Z`, plus a second line when the cached newer-release check (written by `cg doctor`) knows of a newer
-    release. Reads the cache only: never connects (#98)."""
+def _version_text(version: str, check_updates: bool = False) -> str:
+    """`cg X.Y.Z`, plus a second line when a newer release is known. Default: cache only, never connects.
+    `--check-updates` / `CG_CHECK_UPDATES=1` may fetch PyPI (cached for a day) (#98)."""
     try:
         from .update_check import check, notice
-        n = notice(check(version, network=False))
+        n = notice(check(version, check_updates=check_updates, network=None if check_updates else False))
     except Exception:
         n = None
     return f"cg {version}" + (f"\n{n}" if n else "")
@@ -385,10 +385,12 @@ def _main(argv=None):
     from . import __version__
     ap = _CgParser(prog="cg")
     args_in = sys.argv[1:] if argv is None else list(argv)
-    if args_in[:1] == ["--version"]:
-        print(_version_text(__version__))   # printed here: argparse's version action re-wraps a second line
+    if args_in[:1] == ["--version"] or (args_in[:1] == ["--check-updates"] and "--version" in args_in):
+        print(_version_text(__version__, check_updates="--check-updates" in args_in))
         return 0
     ap.add_argument("--version", action="version", version=f"cg {__version__}")
+    ap.add_argument("--check-updates", action="store_true",
+                    help="opt-in newer-release check (PyPI, cached 24h). Also CG_CHECK_UPDATES=1. Off by default.")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("index", help="detect languages / frameworks under ROOT and build the graph DB (stats JSON on stdout, coverage on stderr)"); p.add_argument("root"); p.add_argument("--db", required=True); p.add_argument("--name"); p.add_argument("--scip", action="append"); p.add_argument("--gates", help="gate scenarios JSON (e.g. examples/bookstore.gates.json)"); p.add_argument("--allow-incomplete", action="store_true", help="exit 0 even when most supported source files could not be indexed (missing PHP / Node / Dart toolchain); the WARNING / ERROR lines still print")
     p.add_argument("--profile", nargs="?", const="-", metavar="PATH",
@@ -429,6 +431,8 @@ def _main(argv=None):
     p.add_argument("--ci", action="store_true",
                    help="CI / cloud-agent image profile: exact vs heuristic vs unavailable, whether heuristic is the "
                         "supported fallback, and the bootstrap command for exact mode")
+    p.add_argument("--check-updates", action="store_true",
+                   help="opt-in: ask PyPI whether a newer cg release exists (cached 24h). Also CG_CHECK_UPDATES=1")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("clean", help="remove cache entries: one project's (ROOT), stale ones (--stale) or all (--all); "
                                      "--db also deletes a graph DB")
@@ -442,16 +446,21 @@ def _main(argv=None):
     p.add_argument("--dry-run", action="store_true", help="list what would be removed, delete nothing")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("setup", help="install the Node / PHP / Dart extractor dependencies (into the user cache; "
-                                     "otherwise done on the first index). `java` prints the JDK 17+ / scip-java hint; "
-                                     "`go` installs scip-go; `csharp` installs scip-dotnet; `ci` prints the CI / cloud-agent Linux bootstrap recipe")
+                                     "otherwise done on the first index). `java` / `kotlin` install a user-directory "
+                                     "JDK and scip-java; `swift` installs swiftly; `go` installs scip-go; `csharp` "
+                                     "installs scip-dotnet; `ci` prints the CI / cloud-agent Linux bootstrap recipe")
     p.add_argument("languages", nargs="*", metavar="LANG",
-                   help="typescript, php, dart, java, go, csharp, ci (default: typescript, php, dart whose toolchain is installed). "
+                   help="typescript, php, dart, java, kotlin, swift, go, csharp, ci (default: typescript, php, dart whose toolchain is installed). "
                         "`ci` may be followed by languages to limit the recipe")
     p.add_argument("--quiet", action="store_true")
     p.add_argument("--prune", action="store_true",
                    help="remove extractor installs this version does not use (left by updates that changed a lock "
-                        "file) instead of installing")
+                        "file) instead of installing. Directories used in the last --max-age-days are kept")
     p.add_argument("--dry-run", action="store_true", help="with --prune: list what would be removed")
+    p.add_argument("--max-age-days", type=float, default=30,
+                   help="with --prune: keep installs whose .last_used stamp is newer than this (default 30)")
+    p.add_argument("--all", action="store_true",
+                   help="with --prune: remove every non-current install, including recently used ones")
     p = sub.add_parser("coverage", help="which source files / languages the index covers: exact, heuristic, skipped (indexer missing) or unsupported")
     p.add_argument("--db", required=True); p.add_argument("--json", action="store_true")
     p.add_argument("--details", action="store_true", help="the full report: file lists (the first 5 per bucket), fix hints, "
@@ -1062,7 +1071,7 @@ def _main(argv=None):
         return 3 if inc and inc.get("fatal") and not a.allow_incomplete else None
     if a.cmd == "doctor":
         from .doctor import render, render_ci, report
-        r = report(a.root, scip=a.scip, ci=a.ci)
+        r = report(a.root, scip=a.scip, ci=a.ci, check_updates=a.check_updates)
         if a.json:
             print(json.dumps(r, indent=2))
         elif a.ci:
@@ -1107,21 +1116,24 @@ def _main(argv=None):
         return 1 if errors else 0
     if a.cmd == "setup" and a.prune:
         from .core import cache as _cache, extractors as _ex
-        gone = _ex.prune(dry_run=a.dry_run)
+        gone = _ex.prune(dry_run=a.dry_run, max_age_days=a.max_age_days, force_all=a.all)
         verb = "would remove" if a.dry_run else "removed"
         for pth, size in gone:
             print(f"{verb} {pth} ({_cache.human(size)})")
-        print(f"cg setup --prune: {verb} {len(gone)} unused extractor install(s), "
-              f"{_cache.human(sum(sz for _, sz in gone))}; kept {', '.join(_ex.cache_dir(x).name for x in _ex.SPECS)}")
+        kept = ', '.join(_ex.cache_dir(x).name for x in _ex.SPECS)
+        age = "all non-current" if a.all else f"unused for {a.max_age_days:g} day(s) or never stamped"
+        print(f"cg setup --prune: {verb} {len(gone)} extractor install(s) ({age}), "
+              f"{_cache.human(sum(sz for _, sz in gone))}; kept current {kept}")
         return 0
     if a.cmd == "setup":
         from .doctor import setup, setup_ci
         langs = list(a.languages or [])
         if langs and langs[0] == "ci":
             return setup_ci(langs[1:] or None, quiet=a.quiet)
-        bad = [x for x in langs if x not in ("typescript", "php", "dart", "java", "go", "csharp", "ci")]
+        bad = [x for x in langs if x not in ("typescript", "php", "dart", "java", "kotlin", "swift", "go", "csharp", "ci")]
         if bad:
-            print(f"cg setup: unknown language {bad[0]!r} (typescript, php, dart, java, go, csharp, ci)", file=sys.stderr)
+            print(f"cg setup: unknown language {bad[0]!r} (typescript, php, dart, java, kotlin, swift, go, csharp, ci)",
+                  file=sys.stderr)
             return 2
         if "ci" in langs:
             print("cg setup: put `ci` first (`cg setup ci` or `cg setup ci swift php`)", file=sys.stderr)
